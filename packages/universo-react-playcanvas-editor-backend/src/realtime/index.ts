@@ -27,6 +27,7 @@ import { createRealtimeSocketHandlers } from './socketHandlers.js'
 import { createPlayCanvasEditorFullBootRuntime } from './runtimeAttachment.js'
 import { createShareDbRuntime } from './shareDbRuntime.js'
 import * as realtimeRegistry from './registry.js'
+import { onSocketClose } from './socketClose.js'
 
 export interface PlayCanvasEditorRealtimeDocument {
     collection: RealtimeCollection
@@ -65,6 +66,23 @@ export interface PlayCanvasEditorRealtimeDocumentPort {
         numericSceneId: number
         numericUserId: number
     }): Promise<PlayCanvasEditorRealtimeDocument | null>
+    /** Holds the host's shared lifecycle lock from scene snapshot read through ShareDB seeding. */
+    withSceneDocumentReadLock?<T>(
+        input: { metahubId: string; projectId: string; sceneId: string; userId: string },
+        work: () => Promise<T>
+    ): Promise<T>
+    /**
+     * Loads a bounded asset snapshot batch from one authorized project/scene
+     * read. Implementations may omit this port and use serialized `loadDocument`
+     * calls when bulk reads are unavailable.
+     */
+    loadAssetDocuments?(input: {
+        metahubId: string
+        projectId: string
+        sceneId: string
+        userId: string
+        documentIds: readonly string[]
+    }): Promise<readonly (PlayCanvasEditorRealtimeDocument | null)[]>
     persistDocument(input: {
         metahubId: string
         projectId: string
@@ -101,6 +119,14 @@ export interface PlayCanvasEditorRealtimeDocumentPort {
         sceneId: string
         userId: string
     }): Promise<readonly PlayCanvasEditorRealtimeAssetDocument[]>
+    /** Checks only the requested durable asset ids without enumerating the full project asset index. */
+    listExistingAssetDocumentIds?(input: {
+        metahubId: string
+        projectId: string
+        sceneId: string
+        userId: string
+        documentIds: readonly number[]
+    }): Promise<readonly number[]>
     /**
      * Id-only fallback for hosts that cannot cheaply provide messenger
      * descriptors. `listAssetDocuments` is preferred because the upstream
@@ -350,7 +376,14 @@ export const isPlayCanvasRealtimeControlFrame = (value: unknown): boolean => {
 
 export const createShareDbWebSocket = (socket: WebSocket, onControlFrame?: (name: string, payload: unknown) => void): WebSocket => {
     const filteredSocket = Object.create(socket) as WebSocket
+    const closeListenerDisposers = new WeakMap<EventListenerOrEventListenerObject, () => void>()
     const addEventListener: WebSocket['addEventListener'] = (type, listener, options) => {
+        if (type === 'close' && listener) {
+            const wrapped: EventListener =
+                typeof listener === 'function' ? (event) => listener.call(socket, event) : (event) => listener.handleEvent(event)
+            closeListenerDisposers.set(listener, onSocketClose(socket, wrapped))
+            return
+        }
         if (type !== 'message') {
             socket.addEventListener(type, listener, options)
             return
@@ -399,7 +432,16 @@ export const createShareDbWebSocket = (socket: WebSocket, onControlFrame?: (name
         }) as Parameters<WebSocket['addEventListener']>[1]
         socket.addEventListener(type, wrapped, options)
     }
+    const removeEventListener: WebSocket['removeEventListener'] = (type, listener, options) => {
+        if (type === 'close' && listener) {
+            closeListenerDisposers.get(listener)?.()
+            closeListenerDisposers.delete(listener)
+            return
+        }
+        socket.removeEventListener(type, listener, options)
+    }
     filteredSocket.addEventListener = addEventListener
+    filteredSocket.removeEventListener = removeEventListener
     return filteredSocket
 }
 
@@ -581,6 +623,8 @@ export const createAllowedShareDbDocumentKeys = realtimeRegistry.createAllowedSh
 export const addAllowedShareDbDocumentKeys = realtimeRegistry.addAllowedShareDbDocumentKeys
 export const isAllowedShareDbDocument = realtimeRegistry.isAllowedShareDbDocument
 export const registerRealtimeAssetDocumentSeeder = realtimeRegistry.registerRealtimeAssetDocumentSeeder
+export const registerRealtimeSceneDocumentSeeder = realtimeRegistry.registerRealtimeSceneDocumentSeeder
+export const synchronizeRealtimeSceneDocument = realtimeRegistry.synchronizeRealtimeSceneDocument
 export const getGrantedRealtimeAssetDocumentIds = realtimeRegistry.getGrantedRealtimeAssetDocumentIds
 export const captureRealtimeAssetDocumentGrantVersions = realtimeRegistry.captureRealtimeAssetDocumentGrantVersions
 export const grantRealtimeAssetDocuments = realtimeRegistry.grantRealtimeAssetDocuments
@@ -617,6 +661,7 @@ const isSafePipelineJobId = (value: string): boolean => value.length > 0 && valu
 
 const shareDbRuntime = createShareDbRuntime({
     createPlayCanvasEditorNumericIds,
+    MAX_REALTIME_ASSET_RECONCILIATION_DOCUMENTS,
     createDefaultRealtimeSceneSettings,
     createDefaultProjectSettingsDocument,
     asRecordData,
@@ -632,6 +677,8 @@ const shareDbRuntime = createShareDbRuntime({
     isAllowedShareDbDocument,
     isDynamicallyGrantedAssetDocument,
     addAllowedShareDbDocumentKeys,
+    readRealtimeAssetDocuments,
+    parseCanonicalPlayCanvasEditorDocumentId,
     repairSnapshotForJson0ListOperations
 })
 export const createDefaultRealtimeDocument = shareDbRuntime.createDefaultRealtimeDocument
@@ -723,6 +770,7 @@ const runtimeAttachment = createPlayCanvasEditorFullBootRuntime({
     assertPlayCanvasEditorRealtimeWorkerTopology,
     PLAYCANVAS_EDITOR_REALTIME_ASSET_RECONCILIATION_INTERVAL_MS,
     createRealtimeScopeKey,
+    createPlayCanvasEditorNumericIds,
     realtimeProjectScopeKey,
     sendMessengerEvent,
     captureRealtimeAssetDocumentGrantVersions,
@@ -750,9 +798,12 @@ const runtimeAttachment = createPlayCanvasEditorFullBootRuntime({
     clearPipelineReplayRegistry,
     createScopedShareDbBackend,
     registerRealtimeAssetDocumentSeeder,
+    registerRealtimeSceneDocumentSeeder,
+    seedShareDbDocument,
     seedShareDbAssetDocumentsInBatches,
     addAllowedShareDbDocumentKeys,
     hasCurrentFullBootAuthorization,
+    logRealtimeWarning,
     registerRealtimeSocket,
     registerMessengerSocket,
     revalidateFullBootClaims

@@ -1,6 +1,7 @@
-import { computePlayCanvasRuntimeManifestChecksum } from '@universo-react/applications-backend/shared/playCanvasRuntimeManifest'
+import { computePlayCanvasRuntimeManifestChecksum } from '@universo-react/utils/serialization/playCanvasRuntimeManifest'
 import { qSchemaTable } from '@universo-react/database'
 import { generateUuidV7, type DbExecutor } from '@universo-react/utils'
+import { withAdvisoryLock } from '@universo-react/utils/database'
 import {
     PLAYCANVAS_EDITOR_PACKAGE_NAME,
     PLAYCANVAS_PROJECT_SCHEMA_VERSION,
@@ -19,20 +20,31 @@ import {
     playCanvasProjectSnapshotSectionSchema
 } from '@universo-react/types'
 import type { MetahubSchemaService } from '../../metahubs/services/MetahubSchemaService'
-import { MetahubValidationError } from '../../shared/domainErrors'
+import { MetahubDomainError, MetahubValidationError } from '../../shared/domainErrors'
 import { toJsonbValue } from '../../shared/jsonb'
 import {
+    createSnapshotRestoreExecutor,
     deletePlayCanvasSnapshotRows,
     insertPlayCanvasSnapshotRow,
     type SnapshotRestoreTransaction
 } from '../../ddl/snapshotRestoreAdapter'
-import { PlayCanvasProjectFileService } from './PlayCanvasProjectFileService'
+import {
+    computePlayCanvasProjectFileChecksum,
+    PlayCanvasProjectFileService,
+    type PlayCanvasFileReferenceState
+} from './PlayCanvasProjectFileService'
+import {
+    projectPlayCanvasRuntimeManifestsInSnapshot,
+    type PlayCanvasRuntimeManifestMetadataNormalizer
+} from './playCanvasRuntimeManifestMetadata'
+import { buildPlayCanvasMetahubLifecycleLockKey } from './playCanvasLifecycleLocks'
 import {
     asNullableRecord,
     asRecord,
     asStringArray,
     assertSnapshotLocalFileReference,
     buildGeneratedRuntimeManifests,
+    deriveCanonicalPlayCanvasSceneScriptBindings,
     mergeFileStatus,
     readBundledScenePayload,
     remapCompatibilitySettingsDocumentIds,
@@ -54,6 +66,7 @@ export interface RestoredPlayCanvasProjectFileBackup {
     previousContent: Buffer | null
     writtenChecksum: string
     mime: string | null
+    recoveryOperationId: string
 }
 
 export interface StalePlayCanvasProjectFileCandidate {
@@ -71,7 +84,8 @@ export class PlayCanvasProjectSnapshotService {
     constructor(
         private readonly exec: DbExecutor,
         private readonly schemaService: MetahubSchemaService,
-        private readonly fileService = new PlayCanvasProjectFileService()
+        private readonly fileService = new PlayCanvasProjectFileService(),
+        private readonly normalizeRuntimeManifestMetadata?: PlayCanvasRuntimeManifestMetadataNormalizer
     ) {}
 
     async exportSnapshot(
@@ -334,20 +348,26 @@ export class PlayCanvasProjectSnapshotService {
                 })
                 .map((script) => script.id)
         )
-        const snapshotSceneScriptBindings = bindings.map(
-            (row): PlayCanvasSceneScriptBinding => ({
-                id: String(row.id),
-                sceneId: String(row.sceneId),
-                sceneEntityStableId: String(row.sceneEntityStableId),
-                scriptAssetId: String(row.scriptAssetId),
-                scriptName: String(row.scriptName),
-                attributeValues: asRecord(row.attributeValues),
-                bindingSchemaVersion: String(row.bindingSchemaVersion ?? '1'),
-                platformoEntityId: typeof row.platformoEntityId === 'string' ? row.platformoEntityId : null,
-                sortOrder: Number(row.sortOrder ?? 0),
-                enabled: row.enabled !== false
-            })
-        )
+        const scenesForBindingProjection = options.includeRuntimeManifests
+            ? snapshotScenes.filter((scene) => scene.publish)
+            : snapshotScenes
+        const scenesForBindingProjectionIds = new Set(scenesForBindingProjection.map((scene) => scene.id))
+        const snapshotSceneScriptBindingProjections = bindings
+            .filter((row) => scenesForBindingProjectionIds.has(String(row.sceneId)))
+            .map(
+                (row): PlayCanvasSceneScriptBinding => ({
+                    id: String(row.id),
+                    sceneId: String(row.sceneId),
+                    sceneEntityStableId: String(row.sceneEntityStableId),
+                    scriptAssetId: String(row.scriptAssetId),
+                    scriptName: String(row.scriptName),
+                    attributeValues: asRecord(row.attributeValues),
+                    bindingSchemaVersion: String(row.bindingSchemaVersion ?? '1'),
+                    platformoEntityId: typeof row.platformoEntityId === 'string' ? row.platformoEntityId : null,
+                    sortOrder: Number(row.sortOrder ?? 0),
+                    enabled: row.enabled !== false
+                })
+            )
         const snapshotGeneratedArtifacts = await Promise.all(
             generatedArtifacts.map(
                 async (row): Promise<PlayCanvasGeneratedArtifact> => ({
@@ -371,6 +391,36 @@ export class PlayCanvasProjectSnapshotService {
                 })
             )
         )
+        const canonicalSceneScriptBindings = deriveCanonicalPlayCanvasSceneScriptBindings(
+            scenesForBindingProjection,
+            snapshotAssets,
+            snapshotScriptAssets,
+            snapshotSceneScriptBindingProjections,
+            { requireCompleteProjection: true }
+        )
+        const snapshotSceneScriptBindings: PlayCanvasSceneScriptBinding[] = canonicalSceneScriptBindings.map((binding) => {
+            const projection = binding.projection
+            if (!projection) {
+                throw new MetahubValidationError('PlayCanvas scene script binding projection is missing', {
+                    messageCode: 'playcanvas.snapshot.sceneScriptBindingProjectionMismatch',
+                    sceneId: binding.sceneId,
+                    scriptName: binding.scriptName,
+                    reason: 'missingProjection'
+                })
+            }
+            return {
+                id: projection.id,
+                sceneId: binding.sceneId,
+                sceneEntityStableId: binding.sceneEntityStableId,
+                scriptAssetId: binding.scriptAssetId,
+                scriptName: binding.scriptName,
+                attributeValues: binding.attributeValues,
+                bindingSchemaVersion: projection.bindingSchemaVersion,
+                platformoEntityId: projection.platformoEntityId ?? null,
+                sortOrder: binding.sortOrder,
+                enabled: binding.enabled
+            }
+        })
         const snapshotSourceFiles = await Promise.all(
             sourceFiles.map(
                 async (row): Promise<PlayCanvasSourceFile> => ({
@@ -418,14 +468,15 @@ export class PlayCanvasProjectSnapshotService {
                 snapshotAssets as unknown as Record<string, unknown>[],
                 snapshotScriptAssets as unknown as Record<string, unknown>[],
                 snapshotGeneratedArtifacts as unknown as Record<string, unknown>[],
-                snapshotSceneScriptBindings as unknown as Record<string, unknown>[]
+                canonicalSceneScriptBindings,
+                this.normalizeRuntimeManifestMetadata
             )
         }
         return snapshot
     }
 
-    private async hasPlayCanvasTable(schemaName: string, tableName: string): Promise<boolean> {
-        const rows = await this.exec.query<{ exists: boolean | string | number }>(
+    private async hasPlayCanvasTable(schemaName: string, tableName: string, executor: DbExecutor = this.exec): Promise<boolean> {
+        const rows = await executor.query<{ exists: boolean | string | number }>(
             `SELECT EXISTS (
                  SELECT 1
                    FROM information_schema.tables
@@ -512,6 +563,94 @@ export class PlayCanvasProjectSnapshotService {
         return candidates
     }
 
+    async collectCurrentLocalFileReferences(
+        schemaName: string,
+        sourcePaths: readonly string[],
+        executor: DbExecutor = this.exec
+    ): Promise<Map<string, PlayCanvasFileReferenceState[]>> {
+        const paths = [...new Set(sourcePaths)]
+        const references = new Map(paths.map((sourcePath) => [sourcePath, [] as PlayCanvasFileReferenceState[]]))
+        if (paths.length === 0) return references
+
+        const rows = await executor.query<{
+            sourcePath?: string | null
+            state?: string | null
+            checksum?: string | null
+        }>(
+            `SELECT s.payload_file #>> '{path}' AS "sourcePath",
+                    CASE WHEN COALESCE(s.status, s.payload_file->>'status', 'ready') = 'missing' THEN 'missing' ELSE 'ready' END AS state,
+                    COALESCE(s.payload_file->>'hash', s.checksum::text) AS checksum
+               FROM ${qSchemaTable(schemaName, '_mhb_playcanvas_scenes')} s
+               JOIN ${qSchemaTable(schemaName, '_mhb_playcanvas_projects')} p ON p.id = s.project_id
+              WHERE s.payload_file #>> '{path}' = ANY($1::text[])
+                AND s._upl_deleted = false AND s._mhb_deleted = false
+                AND p._upl_deleted = false AND p._mhb_deleted = false
+             UNION ALL
+             SELECT a.file_ref #>> '{path}' AS "sourcePath",
+                    CASE WHEN COALESCE(a.status, a.file_ref->>'status', 'ready') = 'missing' THEN 'missing' ELSE 'ready' END AS state,
+                    COALESCE(a.file_ref->>'hash', a.file_hash) AS checksum
+               FROM ${qSchemaTable(schemaName, '_mhb_playcanvas_assets')} a
+               JOIN ${qSchemaTable(schemaName, '_mhb_playcanvas_projects')} p ON p.id = a.project_id
+              WHERE a.file_ref #>> '{path}' = ANY($1::text[])
+                AND a._upl_deleted = false AND a._mhb_deleted = false
+                AND p._upl_deleted = false AND p._mhb_deleted = false
+             UNION ALL
+             SELECT ga.output_file #>> '{path}' AS "sourcePath",
+                    CASE WHEN ga.output_file->>'status' = 'missing' THEN 'missing' ELSE 'ready' END AS state,
+                    COALESCE(ga.output_file->>'hash', ga.output_checksum) AS checksum
+               FROM ${qSchemaTable(schemaName, '_mhb_playcanvas_generated_artifacts')} ga
+               JOIN ${qSchemaTable(schemaName, '_mhb_playcanvas_script_assets')} sa ON sa.id = ga.script_asset_id
+               JOIN ${qSchemaTable(schemaName, '_mhb_playcanvas_assets')} a ON a.id = sa.asset_id
+               JOIN ${qSchemaTable(schemaName, '_mhb_playcanvas_projects')} p ON p.id = a.project_id
+              WHERE ga.output_file #>> '{path}' = ANY($1::text[])
+                AND ga._upl_deleted = false AND ga._mhb_deleted = false
+                AND sa._upl_deleted = false AND sa._mhb_deleted = false
+                AND a._upl_deleted = false AND a._mhb_deleted = false
+                AND p._upl_deleted = false AND p._mhb_deleted = false`,
+            [paths]
+        )
+        if (await this.hasPlayCanvasTable(schemaName, '_mhb_playcanvas_sourcefiles', executor)) {
+            rows.push(
+                ...(await executor.query<{
+                    sourcePath?: string | null
+                    state?: string | null
+                    checksum?: string | null
+                }>(
+                    `SELECT sf.file_ref #>> '{path}' AS "sourcePath",
+                            CASE WHEN COALESCE(sf.status, sf.file_ref->>'status', 'ready') = 'missing' THEN 'missing' ELSE 'ready' END AS state,
+                            COALESCE(sf.file_ref->>'hash', sf.file_hash) AS checksum
+                       FROM ${qSchemaTable(schemaName, '_mhb_playcanvas_sourcefiles')} sf
+                       JOIN ${qSchemaTable(schemaName, '_mhb_playcanvas_projects')} p ON p.id = sf.project_id
+                      WHERE sf.file_ref #>> '{path}' = ANY($1::text[])
+                        AND sf._upl_deleted = false AND sf._mhb_deleted = false
+                        AND p._upl_deleted = false AND p._mhb_deleted = false`,
+                    [paths]
+                ))
+            )
+        }
+
+        for (const row of rows) {
+            if (typeof row.sourcePath !== 'string' || !references.has(row.sourcePath)) continue
+            if (row.state !== 'ready' && row.state !== 'missing') {
+                throw new MetahubValidationError('PlayCanvas file reference state is invalid', {
+                    messageCode: 'playcanvas.files.transactionRecoveryRequired'
+                })
+            }
+            references.get(row.sourcePath)!.push({
+                state: row.state,
+                checksum: typeof row.checksum === 'string' ? row.checksum : null
+            })
+        }
+        return references
+    }
+
+    async recoverSnapshotRestoreWritesWhileLifecycleLocked(metahubId: string, schemaName: string, executor: DbExecutor): Promise<number> {
+        return this.fileService.recoverSnapshotRestoreWrites({ metahubId, branchSlug: schemaName }, async (sourcePath) => {
+            const references = await this.collectCurrentLocalFileReferences(schemaName, [sourcePath], executor)
+            return references.get(sourcePath) ?? []
+        })
+    }
+
     async restoreSnapshot(params: {
         trx: SnapshotRestoreTransaction
         metahubId: string
@@ -520,12 +659,15 @@ export class PlayCanvasProjectSnapshotService {
         moduleIdMap: Map<string, string>
         entityIdMap: Map<string, string>
         userId: string
+        outcomeExecutor?: DbExecutor
         restoredFileBackups?: RestoredPlayCanvasProjectFileBackup[]
     }): Promise<PlayCanvasProjectSnapshotRestoreResult> {
         let section = params.snapshot
         if (!section) {
             return { projectIdMap: new Map(), sceneIdMap: new Map(), runtimeManifestChecksumMap: new Map() }
         }
+
+        section = projectPlayCanvasRuntimeManifestsInSnapshot(section, this.normalizeRuntimeManifestMetadata).snapshot
 
         const parsed = playCanvasProjectSnapshotSectionSchema.safeParse(section)
         if (!parsed.success || section.schemaVersion !== PLAYCANVAS_PROJECT_SNAPSHOT_SCHEMA_VERSION) {
@@ -535,7 +677,19 @@ export class PlayCanvasProjectSnapshotService {
             })
         }
         section = parsed.data
-        validateSnapshotReferencesBeforeRestore(section, params.moduleIdMap, params.entityIdMap)
+        const canonicalSceneScriptBindings = validateSnapshotReferencesBeforeRestore(section, params.moduleIdMap, params.entityIdMap)
+        const restoredSceneScriptBindings: PlayCanvasSceneScriptBinding[] = canonicalSceneScriptBindings.map((binding) => ({
+            id: binding.projection?.id ?? generateUuidV7(),
+            sceneId: binding.sceneId,
+            sceneEntityStableId: binding.sceneEntityStableId,
+            scriptAssetId: binding.scriptAssetId,
+            scriptName: binding.scriptName,
+            attributeValues: binding.attributeValues,
+            bindingSchemaVersion: binding.projection?.bindingSchemaVersion ?? '1',
+            platformoEntityId: binding.projection?.platformoEntityId ?? null,
+            sortOrder: binding.sortOrder,
+            enabled: binding.enabled
+        }))
 
         const scope = { metahubId: params.metahubId, branchSlug: params.schemaName }
         const now = new Date()
@@ -544,9 +698,13 @@ export class PlayCanvasProjectSnapshotService {
         const runtimeManifestChecksumMap = new Map<string, string>()
         const assetIdMap = new Map(section.assets.map((asset) => [asset.id, generateUuidV7()]))
         const scriptAssetIdMap = new Map(section.scriptAssets.map((script) => [script.id, generateUuidV7()]))
-        const bindingIdMap = new Map(section.sceneScriptBindings.map((binding) => [binding.id, generateUuidV7()]))
+        const bindingIdMap = new Map(restoredSceneScriptBindings.map((binding) => [binding.id, generateUuidV7()]))
         const artifactIdMap = new Map(section.generatedArtifacts.map((artifact) => [artifact.id, generateUuidV7()]))
         const sourceFileIdMap = new Map((section.sourceFiles ?? []).map((sourceFile) => [sourceFile.id, generateUuidV7()]))
+        const outcomeExecutor =
+            params.outcomeExecutor ??
+            ((params.trx as unknown as Partial<DbExecutor>).registerTransactionOutcomeHook ? (params.trx as unknown as DbExecutor) : null)
+        let recoveryHookRegistered = false
 
         const requireMapped = (map: Map<string, string>, value: string, messageCode: string): string => {
             const mapped = map.get(value)
@@ -609,11 +767,134 @@ export class PlayCanvasProjectSnapshotService {
             }
         }
 
+        const plannedFileReferences: Array<PlayCanvasFileReference | null> = []
+        for (const scene of section.scenes) {
+            plannedFileReferences.push(
+                remapScenePayloadFile(
+                    scene.payloadFile,
+                    scene.projectId,
+                    requireMapped(projectIdMap, scene.projectId, 'playcanvas.snapshot.missingProjectReference'),
+                    requireMapped(sceneIdMap, scene.id, 'playcanvas.snapshot.missingSceneReference')
+                )
+            )
+        }
+        for (const asset of section.assets) {
+            plannedFileReferences.push(
+                remapFile(
+                    asset.file,
+                    asset.projectId,
+                    requireMapped(projectIdMap, asset.projectId, 'playcanvas.snapshot.missingProjectReference')
+                )
+            )
+        }
+        for (const artifact of section.generatedArtifacts) {
+            const script = section.scriptAssets.find((candidate) => candidate.id === artifact.scriptAssetId)
+            const asset = script ? section.assets.find((candidate) => candidate.id === script.assetId) : null
+            if (!asset) continue
+            plannedFileReferences.push(
+                remapFile(
+                    artifact.outputFile,
+                    asset.projectId,
+                    requireMapped(projectIdMap, asset.projectId, 'playcanvas.snapshot.missingProjectReference')
+                )
+            )
+        }
+        for (const sourceFile of section.sourceFiles ?? []) {
+            plannedFileReferences.push(
+                remapFile(
+                    sourceFile.file,
+                    sourceFile.projectId,
+                    requireMapped(projectIdMap, sourceFile.projectId, 'playcanvas.snapshot.missingProjectReference')
+                )
+            )
+        }
+        const plannedFilePaths = [
+            ...new Set(
+                plannedFileReferences.flatMap((file) =>
+                    file && file.status !== 'missing' && typeof file.path === 'string' ? [file.path] : []
+                )
+            )
+        ]
+        const plannedFileContents = new Map<string, { status: 'ready' | 'missing'; hash: string | null; content: Buffer | null }>()
+        for (const file of plannedFileReferences) {
+            if (!file) continue
+            const safePath = assertSnapshotLocalFileReference(file)
+            if (!safePath) continue
+            const existing = plannedFileContents.get(safePath)
+            if (file.status === 'missing') {
+                if (existing && existing.status !== 'missing') {
+                    throw new MetahubValidationError('PlayCanvas snapshot contains conflicting file references', {
+                        messageCode: 'playcanvas.snapshot.filePathCollision',
+                        sourcePath: safePath
+                    })
+                }
+                plannedFileContents.set(safePath, { status: 'missing', hash: null, content: null })
+                continue
+            }
+            if (!file.snapshotContentBase64) {
+                throw new MetahubValidationError('PlayCanvas project snapshot local file content is required', {
+                    messageCode: 'playcanvas.snapshot.fileContentRequired',
+                    sourcePath: safePath
+                })
+            }
+            if (!file.hash) {
+                throw new MetahubValidationError('PlayCanvas project snapshot file content must include a checksum', {
+                    messageCode: 'playcanvas.snapshot.fileHashRequired',
+                    sourcePath: safePath
+                })
+            }
+            const content = Buffer.from(file.snapshotContentBase64, 'base64')
+            if (computePlayCanvasProjectFileChecksum(content) !== file.hash) {
+                throw new MetahubValidationError('PlayCanvas project snapshot file checksum does not match its content', {
+                    messageCode: 'playcanvas.snapshot.fileChecksumMismatch',
+                    sourcePath: safePath
+                })
+            }
+            if (existing && (existing.status !== 'ready' || existing.hash !== file.hash || !existing.content?.equals(content))) {
+                throw new MetahubValidationError('PlayCanvas snapshot contains conflicting file references', {
+                    messageCode: 'playcanvas.snapshot.filePathCollision',
+                    sourcePath: safePath
+                })
+            }
+            if (!existing) plannedFileContents.set(safePath, { status: 'ready', hash: file.hash, content })
+        }
+        const beforeFileReferences = await this.collectCurrentLocalFileReferences(
+            params.schemaName,
+            plannedFilePaths,
+            createSnapshotRestoreExecutor(params.trx)
+        )
+
+        const registerRecoveryHook = (): void => {
+            if (recoveryHookRegistered || !outcomeExecutor?.registerTransactionOutcomeHook) return
+            recoveryHookRegistered = true
+            outcomeExecutor.registerTransactionOutcomeHook(async (outcome) => {
+                if (!outcome.recoveryExecutor) return
+                await withAdvisoryLock(
+                    outcome.recoveryExecutor,
+                    buildPlayCanvasMetahubLifecycleLockKey(params.metahubId),
+                    async (recoveryExecutor) => {
+                        await this.fileService.recoverSnapshotRestoreWrites(scope, async (sourcePath) => {
+                            const references = await this.collectCurrentLocalFileReferences(
+                                params.schemaName,
+                                [sourcePath],
+                                recoveryExecutor
+                            )
+                            return references.get(sourcePath) ?? []
+                        })
+                    }
+                )
+            }, `playcanvas:snapshot-restore:${params.metahubId}:${params.schemaName}`)
+        }
+
+        const writtenSnapshotPaths = new Set<string>()
         const writeFile = async (file: PlayCanvasFileReference | null | undefined): Promise<PlayCanvasFileReference | null> => {
             if (!file) return null
             const safePath = assertSnapshotLocalFileReference(file)
             if (!safePath) return null
             if (file.status === 'missing') {
+                return stripSnapshotFileContent({ ...file, path: safePath })
+            }
+            if (writtenSnapshotPaths.has(safePath)) {
                 return stripSnapshotFileContent({ ...file, path: safePath })
             }
             if (!file.snapshotContentBase64) {
@@ -629,20 +910,33 @@ export class PlayCanvasProjectSnapshotService {
                 })
             }
             const buffer = Buffer.from(file.snapshotContentBase64, 'base64')
-            const previous = await this.fileService.read(scope, safePath).catch((error: NodeJS.ErrnoException) => {
-                if (error.code === 'ENOENT') return null
-                throw error
-            })
-            const written = await this.fileService.write(scope, safePath, buffer, {
-                expectedChecksum: file.hash ?? undefined,
-                expectedCurrentChecksum: previous?.checksum ?? null,
-                mime: file.mime ?? null
-            })
+            if (!outcomeExecutor && !params.restoredFileBackups) {
+                throw new MetahubDomainError({
+                    message: 'PlayCanvas snapshot restore requires an outcome hook or caller-owned rollback journal',
+                    statusCode: 503,
+                    code: 'SCHEMA_SYNC_FAILED',
+                    details: { messageCode: 'playcanvas.files.transactionOutcomeHookRequired' }
+                })
+            }
+            registerRecoveryHook()
+            const writeResult = await this.fileService.writeSnapshotRestoreFile(
+                scope,
+                safePath,
+                buffer,
+                {
+                    expectedChecksum: file.hash,
+                    mime: file.mime ?? null
+                },
+                beforeFileReferences.get(safePath) ?? []
+            )
+            const written = writeResult.file
+            writtenSnapshotPaths.add(safePath)
             params.restoredFileBackups?.push({
                 sourcePath: safePath,
-                previousContent: previous?.content ?? null,
+                previousContent: writeResult.previousContent,
                 writtenChecksum: written.checksum,
-                mime: file.mime ?? null
+                mime: file.mime ?? null,
+                recoveryOperationId: writeResult.recoveryOperationId
             })
             return stripSnapshotFileContent({ ...file, path: safePath })
         }
@@ -775,7 +1069,7 @@ export class PlayCanvasProjectSnapshotService {
             })
         }
 
-        for (const binding of section.sceneScriptBindings) {
+        for (const binding of restoredSceneScriptBindings) {
             await insertPlayCanvasSnapshotRow(params.trx, params.schemaName, '_mhb_playcanvas_scene_script_bindings', {
                 id: requireMapped(bindingIdMap, binding.id, 'playcanvas.snapshot.missingBindingReference'),
                 scene_id: requireMapped(sceneIdMap, binding.sceneId, 'playcanvas.snapshot.missingSceneReference'),

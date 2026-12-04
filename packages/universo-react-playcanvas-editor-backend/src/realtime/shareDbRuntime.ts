@@ -6,6 +6,7 @@ import type {
     RealtimeCollection,
     ShareDbDocumentMetadata
 } from './index.js'
+import { createJson0SnapshotDiff } from './sceneSnapshotOps.js'
 
 export interface ShareDbRuntimeContext {
     // The runtime facade supplies private registry operations through this seam.
@@ -16,6 +17,7 @@ export interface ShareDbRuntimeContext {
 export const createShareDbRuntime = (context: ShareDbRuntimeContext) => {
     const {
         createPlayCanvasEditorNumericIds,
+        MAX_REALTIME_ASSET_RECONCILIATION_DOCUMENTS,
         createDefaultRealtimeSceneSettings,
         createDefaultProjectSettingsDocument,
         asRecordData,
@@ -31,6 +33,8 @@ export const createShareDbRuntime = (context: ShareDbRuntimeContext) => {
         isAllowedShareDbDocument,
         isDynamicallyGrantedAssetDocument,
         addAllowedShareDbDocumentKeys,
+        readRealtimeAssetDocuments,
+        parseCanonicalPlayCanvasEditorDocumentId,
         repairSnapshotForJson0ListOperations
     } = context
     const createDefaultRealtimeDocument = (
@@ -102,6 +106,7 @@ export const createShareDbRuntime = (context: ShareDbRuntimeContext) => {
             claims: PlayCanvasEditorCompatibilityTokenClaims
             collection: RealtimeCollection
             documentId: string
+            persistedDocument?: PlayCanvasEditorRealtimeDocument | null
         }
     ): Promise<void> => {
         const numericIds = createPlayCanvasEditorNumericIds({
@@ -110,17 +115,20 @@ export const createShareDbRuntime = (context: ShareDbRuntimeContext) => {
             sceneId: input.claims.sceneId ?? input.claims.projectId,
             userId: input.claims.userId
         })
-        const persisted = await input.port.loadDocument({
-            metahubId: input.claims.metahubId,
-            projectId: input.claims.projectId,
-            sceneId: input.claims.sceneId ?? input.claims.projectId,
-            userId: input.claims.userId,
-            collection: input.collection,
-            documentId: input.documentId,
-            numericProjectId: numericIds.projectId,
-            numericSceneId: numericIds.sceneId,
-            numericUserId: numericIds.selfId
-        })
+        const persisted =
+            input.persistedDocument !== undefined
+                ? input.persistedDocument
+                : await input.port.loadDocument({
+                      metahubId: input.claims.metahubId,
+                      projectId: input.claims.projectId,
+                      sceneId: input.claims.sceneId ?? input.claims.projectId,
+                      userId: input.claims.userId,
+                      collection: input.collection,
+                      documentId: input.documentId,
+                      numericProjectId: numericIds.projectId,
+                      numericSceneId: numericIds.sceneId,
+                      numericUserId: numericIds.selfId
+                  })
         // Asset ids are authoritative durable rows. Never manufacture a default
         // ShareDB asset for a missing row: that would let a stale static claim
         // recreate deleted data. If a stale in-memory document still exists,
@@ -191,9 +199,15 @@ export const createShareDbRuntime = (context: ShareDbRuntimeContext) => {
                                 resolve()
                                 return
                             }
-                            getShareDbPersistedMetadata(backend).set(metadataKey, metadata)
+                            const seedOperation = createJson0SnapshotDiff(asRecordData(doc.data), nextData)
+                            if (seedOperation.length === 0) {
+                                getShareDbPersistedMetadata(backend).set(metadataKey, metadata)
+                                getShareDbPersistenceBlockedDocuments(backend).delete(metadataKey)
+                                resolve()
+                                return
+                            }
                             getShareDbSeedWriteKeys(backend).add(metadataKey)
-                            doc.submitOp([{ p: [], od: doc.data, oi: nextData }], (submitError) => {
+                            doc.submitOp(seedOperation, (submitError) => {
                                 if (submitError) {
                                     reject(submitError)
                                     return
@@ -202,7 +216,6 @@ export const createShareDbRuntime = (context: ShareDbRuntimeContext) => {
                             })
                             return
                         }
-                        getShareDbPersistedMetadata(backend).set(metadataKey, metadata)
                         getShareDbSeedWriteKeys(backend).add(metadataKey)
                         doc.create(nextData, (createError) => {
                             if (createError) {
@@ -243,6 +256,7 @@ export const createShareDbRuntime = (context: ShareDbRuntimeContext) => {
             claims: PlayCanvasEditorCompatibilityTokenClaims
             collection: RealtimeCollection
             documentId: string
+            persistedDocument?: PlayCanvasEditorRealtimeDocument | null
         }
     ): Promise<void> => {
         const queueKey = `${input.collection}:${input.documentId}`
@@ -254,7 +268,20 @@ export const createShareDbRuntime = (context: ShareDbRuntimeContext) => {
                 const recoveryWrite = getShareDbPersistenceRecoveryKeys(backend).has(queueKey)
                 const release = recoveryWrite ? undefined : await acquireShareDbDocumentSubmitLock(backend, queueKey)
                 try {
-                    await seedShareDbDocumentUnlocked(backend, input)
+                    const seed = () => seedShareDbDocumentUnlocked(backend, input)
+                    if (input.collection === 'scenes' && input.port.withSceneDocumentReadLock) {
+                        await input.port.withSceneDocumentReadLock(
+                            {
+                                metahubId: input.claims.metahubId,
+                                projectId: input.claims.projectId,
+                                sceneId: input.claims.sceneId ?? input.claims.projectId,
+                                userId: input.claims.userId
+                            },
+                            seed
+                        )
+                    } else {
+                        await seed()
+                    }
                 } finally {
                     release?.()
                 }
@@ -492,6 +519,21 @@ export const createShareDbRuntime = (context: ShareDbRuntimeContext) => {
                 numericSceneId: numericIds.sceneId,
                 numericUserId: numericIds.selfId
             })
+        let realtimeAssetDocumentsRead: ReturnType<typeof readRealtimeAssetDocuments> | null = null
+        const readRealtimeAssetDocumentsInFlight = (): ReturnType<typeof readRealtimeAssetDocuments> => {
+            if (realtimeAssetDocumentsRead) return realtimeAssetDocumentsRead
+            const currentRead = readRealtimeAssetDocuments({ documentPort: port }, claims)
+            realtimeAssetDocumentsRead = currentRead
+            void currentRead.then(
+                () => {
+                    if (realtimeAssetDocumentsRead === currentRead) realtimeAssetDocumentsRead = null
+                },
+                () => {
+                    if (realtimeAssetDocumentsRead === currentRead) realtimeAssetDocumentsRead = null
+                }
+            )
+            return currentRead
+        }
         const isDocumentAllowed = (collection: unknown, documentId: unknown): boolean => {
             if (collection === 'assets' && isRealtimeAssetDocumentRevoked(claims.metahubId, claims.projectId, documentId)) {
                 return false
@@ -594,24 +636,109 @@ export const createShareDbRuntime = (context: ShareDbRuntimeContext) => {
                     const readContext = context as typeof context & {
                         rejectSnapshotReadSilent: (snapshot: { id: string }, reason: string) => void
                     }
-                    void Promise.all(
-                        context.snapshots.map(async (snapshot) => {
-                            if (!isDocumentAllowed(collection, snapshot.id)) {
-                                readContext.rejectSnapshotReadSilent(snapshot, 'playcanvasEditor.fullBoot.documentNotAllowed')
-                                return
-                            }
+                    const authorizedSnapshots = context.snapshots.filter((snapshot) => {
+                        if (isDocumentAllowed(collection, snapshot.id)) return true
+                        readContext.rejectSnapshotReadSilent(snapshot, 'playcanvasEditor.fullBoot.documentNotAllowed')
+                        return false
+                    })
+                    if (collection !== 'assets' || authorizedSnapshots.length === 0) {
+                        next()
+                        return
+                    }
+
+                    void (async () => {
+                        if (port.listExistingAssetDocumentIds) {
                             try {
-                                if (collection === 'assets' && !(await loadDurableAssetDocument(snapshot.id))) {
+                                const requestedIds = authorizedSnapshots
+                                    .map((snapshot) => parseCanonicalPlayCanvasEditorDocumentId(snapshot.id))
+                                    .filter((documentId): documentId is number => documentId !== null)
+                                if (requestedIds.length > MAX_REALTIME_ASSET_RECONCILIATION_DOCUMENTS) {
+                                    throw new Error('Realtime asset availability request exceeds safety limits')
+                                }
+                                const uniqueRequestedIds = [...new Set(requestedIds)]
+                                const returnedIds = await port.listExistingAssetDocumentIds({
+                                    metahubId: claims.metahubId,
+                                    projectId: claims.projectId,
+                                    sceneId: claims.sceneId ?? claims.projectId,
+                                    userId: claims.userId,
+                                    documentIds: uniqueRequestedIds
+                                })
+                                if (!Array.isArray(returnedIds) || returnedIds.length > uniqueRequestedIds.length) {
+                                    throw new Error('Realtime asset availability response is invalid')
+                                }
+                                const requestedSet = new Set(uniqueRequestedIds)
+                                const availableIds = new Set<number>()
+                                for (const documentId of returnedIds) {
+                                    if (
+                                        !Number.isSafeInteger(documentId) ||
+                                        !requestedSet.has(documentId) ||
+                                        availableIds.has(documentId)
+                                    ) {
+                                        throw new Error('Realtime asset availability response is invalid')
+                                    }
+                                    availableIds.add(documentId)
+                                }
+                                const stillAuthorized = await ensureCurrentAuthorization()
+                                for (const snapshot of authorizedSnapshots) {
+                                    if (!stillAuthorized) {
+                                        readContext.rejectSnapshotReadSilent(snapshot, 'playcanvasEditor.fullBoot.accessDenied')
+                                        continue
+                                    }
+                                    if (!isDocumentAllowed(collection, snapshot.id)) {
+                                        readContext.rejectSnapshotReadSilent(snapshot, 'playcanvasEditor.fullBoot.documentNotAllowed')
+                                        continue
+                                    }
+                                    const documentId = parseCanonicalPlayCanvasEditorDocumentId(snapshot.id)
+                                    if (documentId === null || !availableIds.has(documentId)) {
+                                        readContext.rejectSnapshotReadSilent(snapshot, 'playcanvasEditor.fullBoot.assetNotFound')
+                                    }
+                                }
+                            } catch {
+                                for (const snapshot of authorizedSnapshots) {
+                                    readContext.rejectSnapshotReadSilent(snapshot, 'playcanvasEditor.fullBoot.assetAvailabilityCheckFailed')
+                                }
+                            }
+                            return
+                        }
+
+                        if (port.listAssetDocuments || port.listAssetDocumentIds) {
+                            try {
+                                const assetDocuments = await readRealtimeAssetDocumentsInFlight()
+                                const stillAuthorized = await ensureCurrentAuthorization()
+                                for (const snapshot of authorizedSnapshots) {
+                                    if (!stillAuthorized) {
+                                        readContext.rejectSnapshotReadSilent(snapshot, 'playcanvasEditor.fullBoot.accessDenied')
+                                        continue
+                                    }
+                                    if (!isDocumentAllowed(collection, snapshot.id)) {
+                                        readContext.rejectSnapshotReadSilent(snapshot, 'playcanvasEditor.fullBoot.documentNotAllowed')
+                                        continue
+                                    }
+                                    const documentId = parseCanonicalPlayCanvasEditorDocumentId(snapshot.id)
+                                    if (documentId === null || !assetDocuments.has(documentId)) {
+                                        readContext.rejectSnapshotReadSilent(snapshot, 'playcanvasEditor.fullBoot.assetNotFound')
+                                    }
+                                }
+                            } catch {
+                                for (const snapshot of authorizedSnapshots) {
+                                    readContext.rejectSnapshotReadSilent(snapshot, 'playcanvasEditor.fullBoot.assetAvailabilityCheckFailed')
+                                }
+                            }
+                            return
+                        }
+
+                        // Hosts without a bulk asset index still fail closed while avoiding
+                        // a burst of per-document reads against their durable storage.
+                        for (const snapshot of authorizedSnapshots) {
+                            try {
+                                if (!(await loadDurableAssetDocument(snapshot.id))) {
                                     readContext.rejectSnapshotReadSilent(snapshot, 'playcanvasEditor.fullBoot.assetNotFound')
                                 }
                             } catch {
                                 readContext.rejectSnapshotReadSilent(snapshot, 'playcanvasEditor.fullBoot.assetAvailabilityCheckFailed')
                             }
-                        })
-                    ).then(
-                        () => next(),
-                        () => next(new Error('playcanvasEditor.fullBoot.assetAvailabilityCheckFailed'))
-                    )
+                        }
+                    })().then(next, () => next(new Error('playcanvasEditor.fullBoot.assetAvailabilityCheckFailed')))
                 })
                 .catch(() => {
                     next(authorizationError())
@@ -700,27 +827,59 @@ export const createShareDbRuntime = (context: ShareDbRuntimeContext) => {
         assetDocumentIds: readonly number[],
         batchSize = 16
     ): Promise<void> => {
-        for (let index = 0; index < assetDocumentIds.length; index += batchSize) {
-            const batch = assetDocumentIds.slice(index, index + batchSize)
-            await Promise.all(
-                batch.map(async (documentId) => {
-                    try {
-                        await seedShareDbDocument(backend, {
-                            port,
-                            claims,
-                            collection: 'assets',
-                            documentId: String(documentId)
-                        })
-                    } catch (error) {
-                        // A concurrent delete can revoke a static token claim
-                        // while its initial ShareDB seed is still fetching. The
-                        // durable delete is authoritative; keep the authenticated
-                        // socket alive and let the next boot omit the document.
-                        if (isRealtimeAssetDocumentRevoked(claims.metahubId, claims.projectId, documentId)) return
-                        throw error
-                    }
+        if (assetDocumentIds.length === 0) return
+        const persistedDocuments = port.loadAssetDocuments
+            ? await port.loadAssetDocuments({
+                  metahubId: claims.metahubId,
+                  projectId: claims.projectId,
+                  sceneId: claims.sceneId ?? claims.projectId,
+                  userId: claims.userId,
+                  documentIds: assetDocumentIds.map(String)
+              })
+            : null
+        if (
+            persistedDocuments &&
+            (!Array.isArray(persistedDocuments) ||
+                persistedDocuments.length !== assetDocumentIds.length ||
+                persistedDocuments.some(
+                    (document, documentIndex) =>
+                        document !== null && (document.collection !== 'assets' || document.id !== String(assetDocumentIds[documentIndex]))
+                ))
+        ) {
+            throw new Error('Realtime bulk asset loader returned mismatched documents')
+        }
+
+        const seedAssetDocument = async (documentId: number, documentIndex: number): Promise<void> => {
+            if (isRealtimeAssetDocumentRevoked(claims.metahubId, claims.projectId, documentId)) return
+            try {
+                await seedShareDbDocument(backend, {
+                    port,
+                    claims,
+                    collection: 'assets',
+                    documentId: String(documentId),
+                    ...(persistedDocuments ? { persistedDocument: persistedDocuments[documentIndex] ?? null } : {})
                 })
-            )
+            } catch (error) {
+                // A concurrent delete can revoke a static token claim
+                // while its initial ShareDB seed is still fetching. The
+                // durable delete is authoritative; keep the authenticated
+                // socket alive and let the next boot omit the document.
+                if (isRealtimeAssetDocumentRevoked(claims.metahubId, claims.projectId, documentId)) return
+                throw error
+            }
+        }
+
+        const safeBatchSize = Number.isInteger(batchSize) && batchSize > 0 ? batchSize : 16
+        for (let index = 0; index < assetDocumentIds.length; index += safeBatchSize) {
+            const batch = assetDocumentIds.slice(index, index + safeBatchSize)
+            if (persistedDocuments) {
+                await Promise.all(batch.map((documentId, batchIndex) => seedAssetDocument(documentId, index + batchIndex)))
+            } else {
+                for (let batchIndex = 0; batchIndex < batch.length; batchIndex += 1) {
+                    const documentId = batch[batchIndex]
+                    if (documentId !== undefined) await seedAssetDocument(documentId, index + batchIndex)
+                }
+            }
         }
     }
     return {

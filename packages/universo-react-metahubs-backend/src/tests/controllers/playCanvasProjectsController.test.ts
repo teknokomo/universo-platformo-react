@@ -946,8 +946,9 @@ describe('createPlayCanvasProjectsController permissions', () => {
             capabilities: ['scene.save']
         })
         const saveEditorScene = jest.spyOn(PlayCanvasProjectsService.prototype, 'saveEditorScene').mockResolvedValue(saveResult as never)
+        const synchronizeRealtimeSceneDocument = jest.fn().mockResolvedValue(undefined)
         const createHandler = jest.fn((handler: unknown) => handler)
-        const ctrl = createPlayCanvasProjectsController(createHandler as never)
+        const ctrl = createPlayCanvasProjectsController(createHandler as never, undefined, synchronizeRealtimeSceneDocument)
         const firstRes = {
             setHeader: jest.fn(),
             status: jest.fn(),
@@ -1156,6 +1157,12 @@ describe('createPlayCanvasProjectsController permissions', () => {
         } as never)
 
         expect(saveEditorScene).toHaveBeenCalledTimes(1)
+        const sceneSaveInput = saveEditorScene.mock.calls[0]?.[3] as {
+            synchronizeRealtimeScene?: () => Promise<void>
+        }
+        expect(sceneSaveInput.synchronizeRealtimeScene).toEqual(expect.any(Function))
+        await sceneSaveInput.synchronizeRealtimeScene?.()
+        expect(synchronizeRealtimeSceneDocument).toHaveBeenCalledWith('metahub-1', projectId, sceneId)
         expect(firstRes.status).not.toHaveBeenCalledWith(409)
         expect(firstRes.json).toHaveBeenCalledWith({
             ok: true,

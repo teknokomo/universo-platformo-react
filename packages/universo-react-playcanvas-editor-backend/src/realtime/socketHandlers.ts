@@ -4,6 +4,7 @@ import type ShareDB from 'sharedb'
 import type { PlayCanvasEditorCompatibilityTokenClaims } from '@universo-react/types'
 import type { PlayCanvasEditorRealtimeRuntimeDeps, RealtimeSurface } from './index.js'
 import type { PipelineReplayResult } from './pipelineReplay.js'
+import { onSocketClose } from './socketClose.js'
 
 type RealtimeUpgradePath = { metahubId: string; projectId: string; surface: RealtimeSurface }
 type BufferedRealtimeMessageData = string | Buffer | ArrayBuffer | Buffer[]
@@ -169,7 +170,7 @@ export const createRealtimeSocketHandlers = (context: RealtimeSocketHandlerConte
 
         socket.on('message', onPendingMessage)
         const authTimer = setTimeout(() => closeUnauthorized(socket, 'playcanvasEditor.fullBoot.authTimeout'), 10_000)
-        socket.once('close', () => {
+        const removeAuthCloseCleanup = onSocketClose(socket, () => {
             clearTimeout(authTimer)
             stopHandshakeBuffer()
         })
@@ -209,6 +210,7 @@ export const createRealtimeSocketHandlers = (context: RealtimeSocketHandlerConte
                 trackAuthenticatedSocket?.(socket)
                 trackAssetReconciliationScope?.(claims, socket)
                 clearTimeout(authTimer)
+                removeAuthCloseCleanup()
                 const backend = getBackend(claims, () => hasCurrentFullBootAuthorization(deps, claims), socket)
                 const grantedAssetDocumentIds = getGrantedRealtimeAssetDocumentIds(claims.metahubId, claims.projectId)
                 const claimedAssetDocumentIds = new Set(claims.assetDocumentIds ?? [])
@@ -407,11 +409,15 @@ export const createRealtimeSocketHandlers = (context: RealtimeSocketHandlerConte
                             sendPipelineTerminalEvent(jobId, result)
                             if (protocolViolation) closePolicyViolation(socket, 'playcanvasEditor.fullBoot.protocolViolation')
                         }
-                    })().catch(() => {
+                    })().catch((error: unknown) => {
+                        const failure = error as { name?: unknown; code?: unknown; details?: { messageCode?: unknown } }
                         logRealtimeWarning('controlFrameFailed', {
                             metahubId: claims.metahubId,
                             projectId: claims.projectId,
-                            name
+                            name,
+                            error: typeof failure?.name === 'string' ? failure.name : typeof error,
+                            code: typeof failure?.code === 'string' ? failure.code : undefined,
+                            messageCode: typeof failure?.details?.messageCode === 'string' ? failure.details.messageCode : undefined
                         })
                     })
                 }
@@ -468,7 +474,7 @@ export const createRealtimeSocketHandlers = (context: RealtimeSocketHandlerConte
         let authenticatedClaims: PlayCanvasEditorCompatibilityTokenClaims | null = null
         let authenticating = false
         const authTimer = setTimeout(() => closeUnauthorized(socket, 'playcanvasEditor.fullBoot.authTimeout'), 10_000)
-        socket.once('close', () => clearTimeout(authTimer))
+        const removeAuthCloseCleanup = onSocketClose(socket, () => clearTimeout(authTimer))
         socket.on('message', async (data) => {
             try {
                 const raw = data.toString()
@@ -507,6 +513,7 @@ export const createRealtimeSocketHandlers = (context: RealtimeSocketHandlerConte
                         if (!isSocketOpen(socket)) return
                         if (!reserveAuth(socket, claims, path.surface)) return
                         clearTimeout(authTimer)
+                        removeAuthCloseCleanup()
                         authenticatedClaims = claims
                         trackAuthenticatedSocket?.(socket)
                         trackAssetReconciliationScope?.(claims, socket)
@@ -563,7 +570,7 @@ export const createRealtimeSocketHandlers = (context: RealtimeSocketHandlerConte
         const pendingMessages: string[] = []
         let pendingMessageBytes = 0
         const authTimer = setTimeout(() => closeUnauthorized(socket, 'playcanvasEditor.fullBoot.authTimeout'), 10_000)
-        socket.once('close', () => {
+        const removeAuthCloseCleanup = onSocketClose(socket, () => {
             clearTimeout(authTimer)
             pendingMessages.length = 0
             pendingMessageBytes = 0
@@ -594,6 +601,7 @@ export const createRealtimeSocketHandlers = (context: RealtimeSocketHandlerConte
                 authenticatedClaims = claims
                 trackAuthenticatedSocket?.(socket)
                 clearTimeout(authTimer)
+                removeAuthCloseCleanup()
                 socket.send(JSON.stringify({ t: 'welcome', userId }))
                 return true
             } finally {

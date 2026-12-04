@@ -7,6 +7,10 @@ Backend package for applications, connectors, memberships, runtime sync, and rel
 This package owns the application-side metadata and runtime coordination layer.
 It exposes authenticated CRUD routes, application membership guards, connector flows, runtime schema sync routes, and release-bundle export/apply endpoints.
 
+## MMOOMM Extraction Boundary
+
+Platformo owns realtime authentication, matchmaking, transport, database/ledger adapters and runtime hosting. Product Schema classes, room policy and the optional generic Editor scene metadata projector are loaded through the trusted versioned Node-side adapter boundary; MMOOMM product sources are not compiled into this package. Adapter startup verifies exact origin/revision or local path, artifact SHA-256, product/version, policy/protocol versions and Schema fingerprint before registration.
+
 ## Architecture
 
 -   Domain routes and persistence helpers are SQL-first and use `DbExecutor` or `SqlQueryable`.
@@ -89,6 +93,14 @@ The MMOOMM mining MVP (TZ DOC-2026-006) adds two routes under the same controlle
 -   `GET .../economy/mining/state` — the belt snapshot for the client poll: asteroid codes/names/positions/scales, remainders rounded to 0.1 kg, `Active`/`Depleted` statuses, and the `MiningConstants` values (auth-only, `readLimiter`).
 -   `POST .../economy/mining/fire` — a server-authoritative fire (`writeLimiter`, `editContent`): the body carries only `asteroidCode` (missing/invalid → 400 `MINING_INVALID_TARGET`; server-owned/unknown fields → 422 `MINING_INVALID_PAYLOAD`). The flow checks the flight session through the read-only room bridge, locks the asteroid row (`SELECT … FOR UPDATE`) and re-checks the remainder, validates the TZ §9.2 effective radius, enforces the per-user cooldown (advisory lock `mining:<appId>:<userId>` + latest-Mine probe, soft-deleted rows included so deletes cannot bypass it), computes 1–3 uneven chunks server-side, then runs ONE transaction: create the `Mine`-stamped `Operation` → post through the authored module (an `InventoryLedger`-only movement group, `Cost = 0`, no wallet movement) → conditional remainder/status/`LastMinedAt` update with `RETURNING` fail-closed.
 -   `OperationKind`/`AsteroidCode` are additive server-owned STRING fields stamped on every new operation (TZ §10.3); the posting module branches on the kind and keeps the legacy heuristic for pre-field rows. Idempotency reuses the trade store with the `mine` kind bound into the fingerprint — no new tables or migrations.
+
+## Realtime Product Adapter Boundary
+
+`src/realtime/applicationsRealtimeRuntime.ts` is a thin Colyseus mount facade. Cohesive modules own room option loading, signed auth/access, Schema/movement/simulation, matchmaking and the authoritative room lifecycle; product adapters supply only Schema classes and scoped room policy. Platformo retains identity, permissions, database/ledger access, origin filtering and WebSocket transport.
+
+The trusted Node loader accepts only an owner-approved `git` or `file` source entry from `PRODUCT_RUNTIME_ADAPTER_ALLOWLIST`. Git sources require the exact full commit SHA, exact HTTPS origin and no modified tracked files. Both source kinds require a SHA-256 digest over `package.json`, root adapter files and every declared package file. On Linux, files are read through component-anchored descriptors with `O_NOFOLLOW`, copied into a private snapshot, rehashed and only then imported. The snapshot is removed in `finally`; unsupported platforms or unavailable anchored reads fail closed. No package registry lookup or installation is performed.
+
+Configured adapter startup validates exact product/version/policy/protocol/Schema compatibility before server registration. Product room identity includes a bounded hash of the same descriptor, and signed room options carry the descriptor before `onJoin`. Room policy is invoked for create/join/ship-created/drop/reconnect/leave/message/dispose while Platformo keeps the 30-second reconnect reservation, one ship per user-room, single-process `LocalPresence`, auth and transport ownership.
 
 ## Database Access Rules
 

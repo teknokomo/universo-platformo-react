@@ -5,15 +5,15 @@
  * independently reviewable while preserving the service's public API.
  */
 import { createHash } from 'crypto'
-import { computePlayCanvasRuntimeManifestChecksum } from '@universo-react/applications-backend/shared/playCanvasRuntimeManifest'
+import { computePlayCanvasRuntimeManifestChecksum } from '@universo-react/utils/serialization/playCanvasRuntimeManifest'
 import { serialization } from '@universo-react/utils'
 import {
     PLAYCANVAS_PROJECT_FILE_ROOT,
     PLAYCANVAS_PROJECT_SCRIPT_MIME_TYPES,
     PLAYCANVAS_RUNTIME_MANIFEST_SCHEMA_VERSION,
     isPortablePlayCanvasRuntimeDataUrl,
-    normalizeMmoommRuntimeMetadata,
     type PlayCanvasAsset,
+    type PlayCanvasEditorScenePayload,
     type PlayCanvasFileReference,
     type PlayCanvasGeneratedArtifact,
     type PlayCanvasProject,
@@ -27,6 +27,11 @@ import {
 } from '@universo-react/types'
 import { MetahubValidationError } from '../../shared/domainErrors'
 import { assertSafeRelativePlayCanvasProjectPath } from './PlayCanvasProjectFileService'
+import { parseNativeSceneScriptBindings } from './playCanvasProjectsServiceSceneBindings'
+import {
+    projectPlayCanvasRuntimeManifestMetadata,
+    type PlayCanvasRuntimeManifestMetadataNormalizer
+} from './playCanvasRuntimeManifestMetadata'
 
 type JsonRecord = Record<string, unknown>
 export const asRecord = (value: unknown): JsonRecord =>
@@ -130,7 +135,6 @@ const isRuntimeReadyLocalFile = (file: PlayCanvasFileReference | null | undefine
 const isReadyStatus = (value: unknown): boolean => value === undefined || value === null || value === 'ready'
 const COMPATIBILITY_SETTINGS_KEY = 'playCanvasEditorCompatibility'
 const REALTIME_SETTINGS_KEY = 'playCanvasEditorRealtime'
-
 export const stripPlayCanvasEditorPrivateUserData = (settings: JsonRecord): JsonRecord => {
     const realtimeSettings = asRecord(settings[REALTIME_SETTINGS_KEY])
     if (Object.keys(realtimeSettings).length === 0) return settings
@@ -139,14 +143,6 @@ export const stripPlayCanvasEditorPrivateUserData = (settings: JsonRecord): Json
         ...settings,
         [REALTIME_SETTINGS_KEY]: portableRealtimeSettings
     }
-}
-
-const readMmoommRuntimeSceneMetadata = (scene: Record<string, unknown>): Record<string, unknown> | null => {
-    const payload = asNullableRecord(scene.payload)
-    const metadata = asNullableRecord(payload?.metadata)
-    const mmoomm = asNullableRecord(metadata?.mmoomm)
-    if (!mmoomm) return null
-    return normalizeMmoommRuntimeMetadata(mmoomm)
 }
 
 export const remapCompatibilitySettingsDocumentIds = (settings: JsonRecord, oldProjectId: string, newProjectId: string): JsonRecord => {
@@ -375,11 +371,198 @@ const assertScenePayloadFileMatchesInlinePayload = (scene: PlayCanvasScene): voi
     })
 }
 
+export interface CanonicalPlayCanvasSceneScriptBinding {
+    sceneId: string
+    projectId: string
+    sceneEntityStableId: string
+    scriptAssetId: string
+    scriptName: string
+    attributeValues: Record<string, unknown>
+    sortOrder: number
+    enabled: boolean
+    effectiveEnabled: boolean
+    projection?: PlayCanvasSceneScriptBinding
+}
+
+const canonicalScenePayload = (scene: PlayCanvasScene): PlayCanvasEditorScenePayload | null => {
+    assertScenePayloadFileMatchesInlinePayload(scene)
+    const payload = asNullableRecord(scene.payload) ?? readBundledScenePayload(scene.payloadFile)
+    if (!payload) return null
+    if (payload.entities === undefined) return null
+    if (!Array.isArray(payload.entities) || (payload.schemaVersion !== undefined && typeof payload.schemaVersion !== 'string')) {
+        throw new MetahubValidationError('PlayCanvas editor scene payload is not supported', {
+            messageCode: 'playcanvas.editor.scenePayloadUnsupported',
+            sceneId: scene.id,
+            projectId: scene.projectId
+        })
+    }
+    return {
+        schemaVersion: typeof payload.schemaVersion === 'string' ? payload.schemaVersion : '1',
+        entities: payload.entities
+    } as PlayCanvasEditorScenePayload
+}
+
+const sceneBindingKey = (sceneId: string, scriptName: string): string => JSON.stringify([sceneId, scriptName])
+
+const throwBindingProjectionMismatch = (sceneId: string, scriptName: string, reason: string, bindingId?: string): never => {
+    throw new MetahubValidationError('PlayCanvas scene script binding projection differs from canonical Scene JSON', {
+        messageCode: 'playcanvas.snapshot.sceneScriptBindingProjectionMismatch',
+        sceneId,
+        scriptName,
+        reason,
+        ...(bindingId ? { bindingId } : {})
+    })
+}
+
+/**
+ * Builds executable binding data from canonical Scene JSON and checks every
+ * supplied relational projection against it. Missing projection rows can be
+ * regenerated during restore; extra or contradictory rows are rejected.
+ */
+export const deriveCanonicalPlayCanvasSceneScriptBindings = (
+    scenes: PlayCanvasScene[],
+    assets: PlayCanvasAsset[],
+    scriptAssets: PlayCanvasScriptAsset[],
+    projections: PlayCanvasSceneScriptBinding[],
+    options: { requireCompleteProjection?: boolean } = {}
+): CanonicalPlayCanvasSceneScriptBinding[] => {
+    const sceneById = new Map(scenes.map((scene) => [scene.id, scene]))
+    const assetById = new Map(assets.map((asset) => [asset.id, asset]))
+    const scriptById = new Map(scriptAssets.map((script) => [script.id, script]))
+    const scriptAssetsByProjectName = new Map<string, PlayCanvasScriptAsset[]>()
+
+    for (const script of scriptAssets) {
+        const asset = assetById.get(script.assetId)
+        if (!asset) continue
+        const key = sceneBindingKey(asset.projectId, script.scriptName)
+        const matches = scriptAssetsByProjectName.get(key) ?? []
+        matches.push(script)
+        scriptAssetsByProjectName.set(key, matches)
+    }
+
+    const canonicalBindings: CanonicalPlayCanvasSceneScriptBinding[] = []
+    for (const scene of scenes) {
+        const payload = canonicalScenePayload(scene)
+        if (!payload) continue
+        const parsed = parseNativeSceneScriptBindings(payload, scene.id)
+        for (const binding of parsed.bindings) {
+            const matchingScripts = scriptAssetsByProjectName.get(sceneBindingKey(scene.projectId, binding.scriptName)) ?? []
+            if (matchingScripts.length === 0) {
+                throw new MetahubValidationError('PlayCanvas scene references a script asset that is not available in its project', {
+                    messageCode: 'playcanvas.runtime.scriptBindingRequired',
+                    sceneId: scene.id,
+                    projectId: scene.projectId,
+                    scriptName: binding.scriptName
+                })
+            }
+            if (matchingScripts.length > 1) {
+                throw new MetahubValidationError('PlayCanvas project contains duplicate script asset names', {
+                    messageCode: 'playcanvas.runtime.duplicateScriptBinding',
+                    sceneId: scene.id,
+                    projectId: scene.projectId,
+                    scriptName: binding.scriptName
+                })
+            }
+            const script = matchingScripts[0]
+            canonicalBindings.push({
+                sceneId: scene.id,
+                projectId: scene.projectId,
+                sceneEntityStableId: binding.sceneEntityStableId,
+                scriptAssetId: script.id,
+                scriptName: binding.scriptName,
+                attributeValues: binding.attributeValues,
+                sortOrder: binding.sortOrder,
+                enabled: binding.enabled,
+                effectiveEnabled: binding.effectiveEnabled
+            })
+        }
+    }
+
+    const canonicalByName = new Map(canonicalBindings.map((binding) => [sceneBindingKey(binding.sceneId, binding.scriptName), binding]))
+    const projectionsByName = new Map<string, PlayCanvasSceneScriptBinding>()
+    for (const projection of projections) {
+        const scene = sceneById.get(projection.sceneId)
+        if (!scene) {
+            throw new MetahubValidationError('PlayCanvas scene script binding references a missing scene', {
+                messageCode: 'playcanvas.snapshot.missingSceneReference',
+                sceneId: projection.sceneId,
+                bindingId: projection.id
+            })
+        }
+        const script = scriptById.get(projection.scriptAssetId)
+        const asset = script ? assetById.get(script.assetId) : undefined
+        if (!script || !asset) {
+            throw new MetahubValidationError('PlayCanvas scene script binding references a missing script asset', {
+                messageCode: 'playcanvas.snapshot.missingScriptReference',
+                sceneId: projection.sceneId,
+                scriptAssetId: projection.scriptAssetId,
+                bindingId: projection.id
+            })
+        }
+        if (asset.projectId !== scene.projectId) {
+            throw new MetahubValidationError('PlayCanvas scene script binding crosses project boundaries', {
+                messageCode: 'playcanvas.snapshot.bindingProjectMismatch',
+                sceneId: projection.sceneId,
+                projectId: scene.projectId,
+                scriptAssetId: projection.scriptAssetId,
+                bindingId: projection.id
+            })
+        }
+        if (script.scriptName !== projection.scriptName) {
+            throwBindingProjectionMismatch(projection.sceneId, projection.scriptName, 'scriptName', projection.id)
+        }
+
+        const key = sceneBindingKey(projection.sceneId, projection.scriptName)
+        if (projectionsByName.has(key)) {
+            throw new MetahubValidationError('PlayCanvas scene contains duplicate script bindings', {
+                messageCode: 'playcanvas.runtime.duplicateScriptBinding',
+                sceneId: projection.sceneId,
+                scriptName: projection.scriptName,
+                bindingId: projection.id
+            })
+        }
+        const canonical = canonicalByName.get(key)
+        if (canonical === undefined) {
+            throw new MetahubValidationError('PlayCanvas scene binding projection has no canonical Scene JSON binding', {
+                messageCode: 'playcanvas.snapshot.sceneScriptBindingProjectionMismatch',
+                sceneId: projection.sceneId,
+                scriptName: projection.scriptName,
+                reason: 'orphanProjection',
+                bindingId: projection.id
+            })
+        }
+        if (projection.scriptAssetId !== canonical.scriptAssetId) {
+            throwBindingProjectionMismatch(projection.sceneId, projection.scriptName, 'scriptAssetId', projection.id)
+        }
+        if (projection.sceneEntityStableId !== canonical.sceneEntityStableId) {
+            throwBindingProjectionMismatch(projection.sceneId, projection.scriptName, 'sceneEntityStableId', projection.id)
+        }
+        if (projection.sortOrder !== canonical.sortOrder) {
+            throwBindingProjectionMismatch(projection.sceneId, projection.scriptName, 'sortOrder', projection.id)
+        }
+        if (projection.enabled !== canonical.enabled) {
+            throwBindingProjectionMismatch(projection.sceneId, projection.scriptName, 'enabled', projection.id)
+        }
+        if (serialization.stableStringify(projection.attributeValues) !== serialization.stableStringify(canonical.attributeValues)) {
+            throwBindingProjectionMismatch(projection.sceneId, projection.scriptName, 'attributeValues', projection.id)
+        }
+        projectionsByName.set(key, projection)
+    }
+
+    return canonicalBindings.map((canonical) => {
+        const projection = projectionsByName.get(sceneBindingKey(canonical.sceneId, canonical.scriptName))
+        if (!projection && options.requireCompleteProjection) {
+            throwBindingProjectionMismatch(canonical.sceneId, canonical.scriptName, 'missingProjection')
+        }
+        return { ...canonical, ...(projection ? { projection } : {}) }
+    })
+}
+
 export const validateSnapshotReferencesBeforeRestore = (
     section: PlayCanvasProjectSnapshotSection,
     moduleIdMap: Map<string, string>,
     entityIdMap: Map<string, string>
-): void => {
+): CanonicalPlayCanvasSceneScriptBinding[] => {
     assertUniqueIds(section.projects, 'projects')
     assertUniqueIds(section.scenes, 'scenes')
     assertUniqueIds(section.assets, 'assets')
@@ -455,6 +638,13 @@ export const validateSnapshotReferencesBeforeRestore = (
         }
     }
 
+    const canonicalSceneScriptBindings = deriveCanonicalPlayCanvasSceneScriptBindings(
+        section.scenes,
+        section.assets,
+        section.scriptAssets,
+        section.sceneScriptBindings
+    )
+
     for (const artifact of section.generatedArtifacts) {
         assertSetHas(scriptAssetIds, artifact.scriptAssetId, 'playcanvas.snapshot.missingScriptReference')
         if (artifact.sourceModuleId && !moduleIdMap.has(artifact.sourceModuleId)) {
@@ -493,7 +683,56 @@ export const validateSnapshotReferencesBeforeRestore = (
             }
             assertPortableRuntimeManifestUrl(script.artifactUrl, manifest.projectId)
         }
+
+        if (
+            !manifest.sceneId &&
+            canonicalSceneScriptBindings.some((binding) => binding.projectId === manifest.projectId && binding.effectiveEnabled)
+        ) {
+            throw new MetahubValidationError('PlayCanvas runtime manifest with enabled Scene scripts requires a selected scene', {
+                messageCode: 'playcanvas.snapshot.sceneScriptBindingProjectionMismatch',
+                projectId: manifest.projectId,
+                reason: 'runtimeManifestSceneRequired'
+            })
+        }
+
+        const expectedBindings = canonicalSceneScriptBindings.filter(
+            (binding) => binding.sceneId === manifest.sceneId && binding.effectiveEnabled
+        )
+        const expectedByScriptId = new Map(expectedBindings.map((binding) => [binding.scriptAssetId, binding]))
+        const seenScriptIds = new Set<string>()
+        for (const script of manifest.scripts) {
+            if (seenScriptIds.has(script.id)) {
+                throwBindingProjectionMismatch(manifest.sceneId ?? '', script.scriptName, 'duplicateRuntimeManifestScript', script.id)
+            }
+            seenScriptIds.add(script.id)
+            const binding = expectedByScriptId.get(script.id)
+            if (binding === undefined) {
+                throw new MetahubValidationError('PlayCanvas runtime manifest contains a script without an enabled Scene JSON binding', {
+                    messageCode: 'playcanvas.snapshot.sceneScriptBindingProjectionMismatch',
+                    sceneId: manifest.sceneId,
+                    scriptName: script.scriptName,
+                    reason: 'runtimeManifestScriptNotEnabled',
+                    scriptAssetId: script.id
+                })
+            }
+            if (
+                script.scriptName !== binding.scriptName ||
+                script.sceneEntityStableId !== binding.sceneEntityStableId ||
+                serialization.stableStringify(script.attributeValues) !== serialization.stableStringify(binding.attributeValues)
+            ) {
+                throwBindingProjectionMismatch(manifest.sceneId ?? '', script.scriptName, 'runtimeManifestBindingFields', script.id)
+            }
+            expectedByScriptId.delete(script.id)
+        }
+        if (expectedByScriptId.size > 0) {
+            const [missing] = expectedByScriptId.values()
+            if (missing) {
+                throwBindingProjectionMismatch(manifest.sceneId ?? '', missing.scriptName, 'runtimeManifestMissingEnabledScript')
+            }
+        }
     }
+
+    return canonicalSceneScriptBindings
 }
 
 export const buildGeneratedRuntimeManifests = (
@@ -502,14 +741,15 @@ export const buildGeneratedRuntimeManifests = (
     assets: Record<string, unknown>[],
     scriptAssets: Record<string, unknown>[],
     generatedArtifacts: Record<string, unknown>[],
-    sceneScriptBindings: Record<string, unknown>[] = []
+    sceneScriptBindings: CanonicalPlayCanvasSceneScriptBinding[] = [],
+    normalizeRuntimeManifestMetadata?: PlayCanvasRuntimeManifestMetadataNormalizer
 ): PlayCanvasRuntimeManifest[] => {
     const scenesByProject = new Map<string, Record<string, unknown>[]>()
     const assetsByProject = new Map<string, Record<string, unknown>[]>()
     const assetsById = new Map<string, Record<string, unknown>>()
     const scriptByAsset = new Map<string, Record<string, unknown>[]>()
     const artifactByScript = new Map<string, Record<string, unknown>[]>()
-    const bindingsByScript = new Map<string, Record<string, unknown>[]>()
+    const bindingsByScript = new Map<string, CanonicalPlayCanvasSceneScriptBinding[]>()
 
     for (const scene of scenes) {
         if (scene.publish === false) continue
@@ -539,11 +779,9 @@ export const buildGeneratedRuntimeManifests = (
         artifactByScript.set(scriptAssetId, list)
     }
     for (const binding of sceneScriptBindings) {
-        if (binding.enabled === false) continue
-        const scriptAssetId = String(binding.scriptAssetId)
-        const list = bindingsByScript.get(scriptAssetId) ?? []
+        const list = bindingsByScript.get(binding.scriptAssetId) ?? []
         list.push(binding)
-        bindingsByScript.set(scriptAssetId, list)
+        bindingsByScript.set(binding.scriptAssetId, list)
     }
 
     return projects.flatMap((project): PlayCanvasRuntimeManifest[] => {
@@ -620,7 +858,30 @@ export const buildGeneratedRuntimeManifests = (
         ]
         const runtimeScriptNames = new Set<string>()
         const runtimeScripts: PlayCanvasRuntimeScriptManifest[] = projectAssets.flatMap((asset) =>
-            (scriptByAsset.get(String(asset.id)) ?? []).map((script) => {
+            (scriptByAsset.get(String(asset.id)) ?? []).flatMap((script) => {
+                const sceneBindings = (bindingsByScript.get(String(script.id)) ?? []).filter(
+                    (candidate) => candidate.sceneId === String(selectedScene.id)
+                )
+                if (sceneBindings.length !== 1) {
+                    throw new MetahubValidationError(
+                        sceneBindings.length > 1
+                            ? 'PlayCanvas runtime manifest has duplicate script bindings'
+                            : 'PlayCanvas runtime manifest script has no binding on the selected scene',
+                        {
+                            messageCode:
+                                sceneBindings.length > 1
+                                    ? 'playcanvas.runtime.duplicateScriptBinding'
+                                    : 'playcanvas.runtime.scriptBindingRequired',
+                            projectId,
+                            sceneId: selectedScene.id,
+                            scriptAssetId: script.id,
+                            bindingIds: sceneBindings.map((candidate) => candidate.projection?.id).filter((id): id is string => Boolean(id))
+                        }
+                    )
+                }
+                const binding = sceneBindings[0]
+                if (!binding.effectiveEnabled) return []
+
                 const scriptName = typeof script.scriptName === 'string' ? script.scriptName.trim() : ''
                 if (!scriptName || scriptName !== script.scriptName) {
                     throw new MetahubValidationError('PlayCanvas runtime manifest script name is invalid', {
@@ -687,34 +948,13 @@ export const buildGeneratedRuntimeManifests = (
                         artifactId: artifact.id
                     })
                 }
-                const sceneBindings = (bindingsByScript.get(String(script.id)) ?? []).filter(
-                    (candidate) => String(candidate.sceneId) === String(selectedScene.id)
-                )
-                if (sceneBindings.length !== 1) {
-                    throw new MetahubValidationError(
-                        sceneBindings.length > 1
-                            ? 'PlayCanvas runtime manifest has duplicate script bindings'
-                            : 'PlayCanvas runtime manifest script has no enabled binding on the selected scene',
-                        {
-                            messageCode:
-                                sceneBindings.length > 1
-                                    ? 'playcanvas.runtime.duplicateScriptBinding'
-                                    : 'playcanvas.runtime.scriptBindingRequired',
-                            projectId,
-                            sceneId: selectedScene.id,
-                            scriptAssetId: script.id,
-                            bindingIds: sceneBindings.map((candidate) => candidate.id).filter((id): id is string => typeof id === 'string')
-                        }
-                    )
-                }
-                const binding = sceneBindings[0]
-                if (String(binding.scriptName ?? '').trim() !== scriptName) {
+                if (binding.scriptName !== scriptName) {
                     throw new MetahubValidationError('PlayCanvas runtime manifest binding does not match its script asset', {
                         messageCode: 'playcanvas.runtime.scriptBindingMismatch',
                         projectId,
                         sceneId: selectedScene.id,
                         scriptAssetId: script.id,
-                        bindingId: binding.id
+                        bindingId: binding.projection?.id
                     })
                 }
                 const sceneEntityStableId = typeof binding.sceneEntityStableId === 'string' ? binding.sceneEntityStableId.trim() : ''
@@ -724,7 +964,7 @@ export const buildGeneratedRuntimeManifests = (
                         projectId,
                         sceneId: selectedScene.id,
                         scriptAssetId: script.id,
-                        bindingId: binding.id
+                        bindingId: binding.projection?.id
                     })
                 }
                 if (!sceneEntityStableIds.has(sceneEntityStableId)) {
@@ -733,38 +973,46 @@ export const buildGeneratedRuntimeManifests = (
                         projectId,
                         sceneId: selectedScene.id,
                         scriptAssetId: script.id,
-                        bindingId: binding.id,
+                        bindingId: binding.projection?.id,
                         sceneEntityStableId
                     })
                 }
-                return {
-                    id: String(script.id),
-                    scriptName,
-                    scriptKind: script.scriptKind === 'classic' ? 'classic' : 'esm',
-                    artifactUrl: requireRuntimeFileUrl(outputFile, 'playcanvas.runtime.scriptArtifactUrlRequired'),
-                    artifactHash: outputFile?.hash ?? (typeof artifact?.sourceChecksum === 'string' ? artifact.sourceChecksum : null),
-                    moduleId: typeof script.moduleId === 'string' ? script.moduleId : null,
-                    moduleCodename: typeof script.moduleCodename === 'string' ? script.moduleCodename : null,
-                    attributes: asRecord(script.parsedAttributes),
-                    attributeValues: asRecord(binding?.attributeValues),
-                    sceneEntityStableId
-                }
+                return [
+                    {
+                        id: String(script.id),
+                        scriptName,
+                        scriptKind: script.scriptKind === 'classic' ? 'classic' : 'esm',
+                        artifactUrl: requireRuntimeFileUrl(outputFile, 'playcanvas.runtime.scriptArtifactUrlRequired'),
+                        artifactHash: outputFile?.hash ?? (typeof artifact?.sourceChecksum === 'string' ? artifact.sourceChecksum : null),
+                        moduleId: typeof script.moduleId === 'string' ? script.moduleId : null,
+                        moduleCodename: typeof script.moduleCodename === 'string' ? script.moduleCodename : null,
+                        attributes: asRecord(script.parsedAttributes),
+                        attributeValues: binding.attributeValues,
+                        sceneEntityStableId
+                    }
+                ]
             })
         )
-        const mmoommMetadata = readMmoommRuntimeSceneMetadata(selectedScene)
+        const payload = asNullableRecord(selectedScene.payload)
+        const sceneMetadata = asNullableRecord(payload?.metadata)
+        const sourceProjectChecksum = createHash('sha256')
+            .update(serialization.stableStringify({ project, selectedScene, runtimeAssets, runtimeScripts }))
+            .digest('hex')
+        const metadata = projectPlayCanvasRuntimeManifestMetadata(
+            {
+                ...(sceneMetadata ?? {}),
+                generatedFrom: 'playcanvasProjectStorageModel',
+                sourceProjectChecksum
+            },
+            normalizeRuntimeManifestMetadata
+        )
         const manifestWithoutChecksum: Omit<PlayCanvasRuntimeManifest, 'checksum'> = {
             schemaVersion: PLAYCANVAS_RUNTIME_MANIFEST_SCHEMA_VERSION,
             projectId,
             sceneId: String(selectedScene.id),
             assets: runtimeAssets,
             scripts: runtimeScripts,
-            metadata: {
-                generatedFrom: 'playcanvasProjectStorageModel',
-                sourceProjectChecksum: createHash('sha256')
-                    .update(serialization.stableStringify({ project, selectedScene, runtimeAssets, runtimeScripts }))
-                    .digest('hex'),
-                ...(mmoommMetadata ? { mmoomm: mmoommMetadata } : {})
-            }
+            ...(metadata ? { metadata } : {})
         }
 
         return [

@@ -105,7 +105,7 @@ export const marketingHeroEntityContentSchema = z
                 if (value.length > maxLength) {
                     context.addIssue({
                         code: z.ZodIssueCode.too_big,
-                        type: 'string',
+                        origin: 'string',
                         maximum: maxLength,
                         inclusive: true,
                         path: [field, locale],
@@ -128,7 +128,7 @@ export const marketingHeroEntityContentSchema = z
         if (marketingHeroActionTargetLength(content.primaryAction) > 500) {
             context.addIssue({
                 code: z.ZodIssueCode.too_big,
-                type: 'string',
+                origin: 'string',
                 maximum: 500,
                 inclusive: true,
                 path: ['primaryAction'],
@@ -138,7 +138,7 @@ export const marketingHeroEntityContentSchema = z
         if (content.termsAction && marketingHeroActionTargetLength(content.termsAction) > 500) {
             context.addIssue({
                 code: z.ZodIssueCode.too_big,
-                type: 'string',
+                origin: 'string',
                 maximum: 500,
                 inclusive: true,
                 path: ['termsAction'],
@@ -319,9 +319,9 @@ export const marketingFooterWidgetSchema = marketingRuntimeWidgetBaseSchema
         }
     })
 
-// Branch-level refinements are intentional: Zod 3 cannot build a discriminated
-// union from ZodEffects, so this union remains strict and fail-closed through
-// each branch's literal widget key and refinement.
+// Branch-level refinements wrap each schema before forming this union. The
+// union stays strict and fail-closed through each branch's literal widget key
+// and refinement.
 export type MarketingRuntimeWidget =
     | z.infer<typeof marketingNavigationWidgetSchema>
     | z.infer<typeof marketingHeroWidgetSchema>
@@ -338,7 +338,7 @@ type MarketingRuntimeWidgetInput =
     | z.input<typeof marketingPricingWidgetSchema>
     | z.input<typeof marketingFooterWidgetSchema>
 
-export const marketingRuntimeWidgetSchema: z.ZodType<MarketingRuntimeWidget, z.ZodTypeDef, MarketingRuntimeWidgetInput> = z.union([
+export const marketingRuntimeWidgetSchema: z.ZodType<MarketingRuntimeWidget, MarketingRuntimeWidgetInput> = z.union([
     marketingNavigationWidgetSchema,
     marketingHeroWidgetSchema,
     marketingImageWidgetSchema,
@@ -389,16 +389,16 @@ export type MarketingAtomicHeaderWidget = z.infer<typeof marketingBrandWidgetSch
 
 type MarketingAtomicHeaderWidgetInput = z.input<typeof marketingBrandWidgetSchema> | z.input<typeof marketingAuthWidgetSchema>
 
-export const marketingAtomicHeaderWidgetSchema: z.ZodType<MarketingAtomicHeaderWidget, z.ZodTypeDef, MarketingAtomicHeaderWidgetInput> =
-    z.union([marketingBrandWidgetSchema, marketingAuthWidgetSchema])
+export const marketingAtomicHeaderWidgetSchema: z.ZodType<MarketingAtomicHeaderWidget, MarketingAtomicHeaderWidgetInput> = z.union([
+    marketingBrandWidgetSchema,
+    marketingAuthWidgetSchema
+])
 
 type MarketingPageWidgetInput = MarketingRuntimeWidgetInput | MarketingAtomicHeaderWidgetInput
 
-export const marketingPageWidgetSchema: z.ZodType<
-    MarketingRuntimeWidget | MarketingAtomicHeaderWidget,
-    z.ZodTypeDef,
-    MarketingPageWidgetInput
-> = z.union([marketingRuntimeWidgetSchema, marketingAtomicHeaderWidgetSchema])
+export const marketingPageWidgetSchema: z.ZodType<MarketingRuntimeWidget | MarketingAtomicHeaderWidget, MarketingPageWidgetInput> = z.union(
+    [marketingRuntimeWidgetSchema, marketingAtomicHeaderWidgetSchema]
+)
 
 export type MarketingPageData = {
     templateKey: typeof MARKETING_PAGE_TEMPLATE_KEY
@@ -420,7 +420,7 @@ type MarketingPageDataInput = {
     richContent?: z.input<typeof pageBlockContentSchema>
 }
 
-export const marketingPageDataSchema: z.ZodType<MarketingPageData, z.ZodTypeDef, MarketingPageDataInput> = z
+export const marketingPageDataSchema: z.ZodType<MarketingPageData, MarketingPageDataInput> = z
     .object({
         templateKey: z.literal(MARKETING_PAGE_TEMPLATE_KEY),
         locale: marketingLocaleCodeSchema,
@@ -456,11 +456,7 @@ export type MarketingPageRuntimeViewModelInput = {
     marketingPage: MarketingPageDataInput
 }
 
-export const marketingPageRuntimeViewModelSchema: z.ZodType<
-    MarketingPageRuntimeViewModel,
-    z.ZodTypeDef,
-    MarketingPageRuntimeViewModelInput
-> = z
+export const marketingPageRuntimeViewModelSchema: z.ZodType<MarketingPageRuntimeViewModel, MarketingPageRuntimeViewModelInput> = z
     .object({
         templateKey: z.literal(MARKETING_PAGE_TEMPLATE_KEY),
         marketingPage: marketingPageDataSchema

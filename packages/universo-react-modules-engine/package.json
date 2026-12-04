@@ -23,6 +23,8 @@
     },
     "license": "Omsk Open License",
     "dependencies": {
+    "@teknokomo/platformo-react-contracts": "git+https://github.com/teknokomo/universo-platformo-react-contracts.git#baaba7d15e6477c03837feb9f846ee93cda64f28",
+        "@universo-react/colyseus-server": "workspace:*",
         "@universo-react/extension-sdk": "workspace:*",
         "@universo-react/types": "workspace:*",
         "acorn": "^8.16.0",

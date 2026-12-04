@@ -299,7 +299,7 @@ export const matchesWidgetBindingComponentValidationRules = (
     )
 }
 
-const widgetBindingSlotRequirementsSchema = z
+export const widgetBindingSlotRequirementsSchema = z
     .object({
         entityCapabilities: z.array(z.string().trim().min(1).max(64)).min(1).max(16),
         components: z.array(bindingComponentRequirementSchema).max(MAX_WIDGET_BINDING_COMPONENTS),

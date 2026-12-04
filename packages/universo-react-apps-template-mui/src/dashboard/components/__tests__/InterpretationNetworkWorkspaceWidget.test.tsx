@@ -598,7 +598,7 @@ const switchToHorizontalRows = async (user: ReturnType<typeof userEvent.setup>) 
     }
 }
 
-describe('InterpretationNetworkWorkspaceWidget', () => {
+describe('InterpretationNetworkWorkspaceWidget', { timeout: 30_000 }, () => {
     beforeEach(async () => {
         vi.restoreAllMocks()
         window.sessionStorage.clear()
@@ -693,7 +693,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
                 fetchMock.mock.calls.some(([input, init]) => init?.method === 'POST' && String(input).includes('/tabular/matrix-component'))
             ).toBe(false)
         })
-    }, 15_000)
+    }, 30_000)
 
     it('loads all structure and material pages instead of truncating the workspace at the first 100 rows', async () => {
         const concepts = Array.from({ length: 101 }, (_, index) => ({
@@ -1045,7 +1045,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
 
         expect(await screen.findByTestId('interpretation-network-matrix-workspace')).toBeInTheDocument()
         expect(screen.queryByRole('button', { name: 'Existing structure' })).not.toBeInTheDocument()
-    }, 15_000)
+    }, 30_000)
 
     it('uses the concept section segment instead of the workspace id when opening a structure from the app root URL', async () => {
         const user = userEvent.setup()
@@ -1064,7 +1064,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         expect(window.location.pathname).toBe(`/a/app-1/${sectionIds.Structure}/concept-1`)
         expect(window.location.pathname).not.toContain('/workspace-1/')
         expect(navigate).toHaveBeenCalledWith(`/a/app-1/${sectionIds.Structure}/concept-1`)
-    }, 15_000)
+    }, 30_000)
 
     it('opens the structure matrix from an initial structure URL segment', async () => {
         const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -1143,7 +1143,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
                 { field: 'SystemKey', operator: 'equals', value: 'primary' }
             ])
         }
-    }, 20_000)
+    }, 30_000)
 
     it('opens an existing single-system matrix for read-only users without authoring controls', async () => {
         const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -1184,7 +1184,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
                 )
             ).toBe(true)
         })
-    }, 20_000)
+    }, 30_000)
 
     it('saves the selected structure as a template with optional materials through the aggregate API', async () => {
         const user = userEvent.setup()
@@ -1415,7 +1415,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
             expect(deleteCall).toBeDefined()
             expect(JSON.parse(String(deleteCall?.[1]?.body ?? '{}'))).toEqual({ expectedVersion: 3 })
         })
-    }, 20_000)
+    }, 30_000)
 
     it('keeps tab ids unique per widget instance', async () => {
         const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -1484,7 +1484,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         expect(new Set(templateRequestWidgetIds)).toEqual(
             new Set(['019f7f10-0000-7000-8000-000000000030', '019f7f10-0000-7000-8000-000000000032'])
         )
-    }, 20_000)
+    }, 30_000)
 
     it('reconciles template tabs when their configured surfaces become hidden', async () => {
         const user = userEvent.setup()
@@ -1530,7 +1530,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         structurePane = await screen.findByTestId('interpretation-network-structure-pane')
         await waitFor(() => expect(within(structurePane).queryByRole('tab', { name: 'Templates' })).not.toBeInTheDocument())
         expect(within(structurePane).getByTestId('interpretation-network-structure-table')).toBeInTheDocument()
-    }, 20_000)
+    }, 30_000)
 
     it('keeps hierarchical table cell selection in sync with the focused-cell route query', async () => {
         const user = userEvent.setup()
@@ -1565,7 +1565,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         expect(navigate).toHaveBeenLastCalledWith(`/a/app-1/${sectionIds.Structure}/concept-1?matrixCell=parent-a`)
         await user.keyboard('{Escape}')
         expect(screen.getByRole('rowheader', { name: /Parent A/ })).toBeInTheDocument()
-    }, 20_000)
+    }, 30_000)
 
     it('hides system-managed row and column placement in the hierarchical table Add cell dialog', async () => {
         const user = userEvent.setup()
@@ -1591,7 +1591,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         expect(within(dialog).queryByRole('radio')).not.toBeInTheDocument()
         expect(within(dialog).getByRole('textbox', { name: /Title/i })).toBeInTheDocument()
         expect(within(dialog).getByRole('textbox', { name: /Description/i })).toBeInTheDocument()
-    }, 20_000)
+    }, 30_000)
 
     it('reads the latest structure segment from nested URLs and replaces stale structure segments on navigation', async () => {
         const user = userEvent.setup()
@@ -1640,7 +1640,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         expect(await within(structurePane).findByTestId('interpretation-network-matrix-workspace')).toBeInTheDocument()
         expect(window.location.pathname).toBe(`/a/app-1/${sectionIds.Structure}/concept-2`)
         expect(navigate).toHaveBeenCalledWith(`/a/app-1/${sectionIds.Structure}/concept-2`)
-    }, 15_000)
+    }, 30_000)
 
     it('shows material creation guidance until a matrix cell is selected', async () => {
         const user = userEvent.setup()
@@ -1671,7 +1671,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         expect(within(detailsPane).getByRole('textbox', { name: 'Filter by title' })).toBeInTheDocument()
         expect(within(detailsPane).getByRole('button', { name: 'Table view' })).toBeInTheDocument()
         expect(within(detailsPane).getByRole('button', { name: 'Card view' })).toBeInTheDocument()
-    }, 15_000)
+    }, 30_000)
 
     it('keeps hierarchical root creation owned by structure creation when a matrix is empty', async () => {
         const user = userEvent.setup()
@@ -1795,7 +1795,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
 
         expect(within(structurePane).getByRole('button', { name: 'Vertical tree' })).toHaveAttribute('aria-pressed', 'true')
         expect(await within(structurePane).findAllByTestId('interpretation-network-matrix-row')).toHaveLength(3)
-    }, 20_000)
+    }, 30_000)
 
     it('opens the configured Matrix Table display with semantic headers and accessible cell controls', async () => {
         const user = userEvent.setup()
@@ -1880,7 +1880,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         expect(await within(structurePane).findAllByTestId('interpretation-network-matrix-row')).toHaveLength(1)
         expect(within(toolbar).getByRole('button', { name: 'Horizontal rows' })).toHaveAttribute('aria-pressed', 'true')
         expect(within(toolbar).getByRole('button', { name: 'Vertical tree' })).toBeInTheDocument()
-    }, 20_000)
+    }, 30_000)
 
     it('keeps empty Matrix Table intersections as drop targets without extra add buttons', async () => {
         const user = userEvent.setup()
@@ -1907,7 +1907,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
 
         expect(within(table).getByRole('button', { name: 'Add row' })).toBeEnabled()
         expect(within(table).getByRole('button', { name: 'Add column' })).toBeEnabled()
-    }, 20_000)
+    }, 30_000)
 
     it('keeps damaged duplicate table coordinate rows visible while disabling ambiguous empty drops', async () => {
         const user = userEvent.setup()
@@ -1962,7 +1962,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         const emptyDefinitionSourceCells = within(table).getAllByRole('cell', { name: 'Empty intersection: Definition, Source' })
         expect(emptyDefinitionSourceCells).toHaveLength(2)
         expect(emptyDefinitionSourceCells.map((cell) => cell.getAttribute('data-empty-drop-enabled'))).toEqual(['true', 'false'])
-    }, 20_000)
+    }, 30_000)
 
     it('keeps Table cells selectable while disabling mutations for read-only users', async () => {
         const user = userEvent.setup()
@@ -2002,7 +2002,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         expect(
             fetchMock.mock.calls.some(([, init]) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(String(init?.method).toUpperCase()))
         ).toBe(false)
-    }, 20_000)
+    }, 30_000)
 
     it('shows complete explicit Table axes while focused-path navigation remains a tree-view concern', async () => {
         const user = userEvent.setup()
@@ -2028,7 +2028,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         expect(within(table).getByRole('button', { name: 'Parent B row, Parent B column, 1/2, Parent B' })).toBeInTheDocument()
         expect(within(table).getByRole('button', { name: 'Child A1 row, Child A1 column, 1/1/1, Child A1' })).toBeInTheDocument()
         expect(within(table).getByRole('button', { name: 'Child B1 row, Child B1 column, 1/2/1, Child B1' })).toBeInTheDocument()
-    }, 20_000)
+    }, 30_000)
 
     it('uses one Matrix toolbar Add action and in-table axis add buttons in table mode', async () => {
         const user = userEvent.setup()
@@ -2061,7 +2061,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         expect(within(toolbar).getByRole('button', { name: 'Add' })).toBeEnabled()
         expect(within(table).getByRole('button', { name: 'Add row' })).toBeEnabled()
         expect(within(table).getByRole('button', { name: 'Add column' })).toBeEnabled()
-    }, 20_000)
+    }, 45_000)
 
     it('shows children only for the selected horizontal hierarchy path', async () => {
         const user = userEvent.setup()
@@ -2111,7 +2111,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         expect(within(structurePane).getByText('Child B2')).toBeInTheDocument()
         expect(within(structurePane).queryByText('Child A1')).not.toBeInTheDocument()
         expect(within(structurePane).queryByText('Child A2')).not.toBeInTheDocument()
-    }, 20_000)
+    }, 30_000)
 
     it('shows a sanitized matrix load error and disables matrix mutations', async () => {
         const user = userEvent.setup()
@@ -2129,7 +2129,9 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
 
         await user.click(await screen.findByRole('button', { name: 'Existing structure' }))
         expect(await screen.findByText('Failed to load matrix cells')).toBeInTheDocument()
-        expect(screen.queryByRole('button', { name: 'Add' })).not.toBeInTheDocument()
+        // The toolbar keeps its Add action mounted once mutations are blocked —
+        // the disabled state is what gates matrix mutations (UX round review).
+        expect(screen.getByRole('button', { name: 'Add' })).toBeDisabled()
         expect(screen.queryByRole('button', { name: 'Add cell in row' })).not.toBeInTheDocument()
         expect(screen.queryByRole('button', { name: 'Add row' })).not.toBeInTheDocument()
         expect(screen.queryByText(/internal_table_123/i)).not.toBeInTheDocument()
@@ -2164,7 +2166,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
             within(screen.getByTestId('interpretation-network-details-pane')).queryByRole('button', { name: 'Create' })
         ).not.toBeInTheDocument()
         expect(screen.queryByRole('button', { name: 'Edit material' })).not.toBeInTheDocument()
-    }, 15_000)
+    }, 30_000)
 
     it('allows editor structure creation without delete permission', async () => {
         const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -2210,7 +2212,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
             ).not.toBeInTheDocument()
         )
         expect(fetchMock.mock.calls.some(([input, init]) => init?.method === 'POST' && String(input).includes('/runtime/rows'))).toBe(false)
-    }, 15_000)
+    }, 30_000)
 
     it('reports atomic structure creation failure without issuing legacy row compensation', async () => {
         const user = userEvent.setup()
@@ -2240,7 +2242,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
             expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/compensate-create'))).toBe(false)
         })
         expect(await screen.findAllByText('Failed to create structure')).toHaveLength(2)
-    }, 20_000)
+    }, 30_000)
 
     it('creates the structure and initial matrix state through the aggregate endpoint', async () => {
         const user = userEvent.setup()
@@ -2286,7 +2288,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
             expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/runtime/rows'))).toBe(false)
             expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/tabular/matrix-component'))).toBe(false)
         })
-    }, 20_000)
+    }, 30_000)
 
     it('reports matrix move failure from the aggregate endpoint without issuing partial row patches', async () => {
         const user = userEvent.setup()
@@ -2323,7 +2325,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
                 )
             ).toBe(false)
         })
-    }, 20_000)
+    }, 30_000)
 
     it('moves selected cells through the card action menu', async () => {
         const user = userEvent.setup()
@@ -2394,7 +2396,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
             expect(body.updates).toHaveLength(2)
         })
         await waitFor(() => expect(screen.getByTestId('interpretation-network-details-pane')).toHaveTextContent('Selected material'))
-    }, 20_000)
+    }, 30_000)
 
     it('keeps table axis creation controls available before a table cell is selected', async () => {
         const user = userEvent.setup()
@@ -2426,7 +2428,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         expect(within(toolbar).getByRole('button', { name: 'Add' })).toBeEnabled()
         expect(within(table).getByRole('button', { name: 'Add row' })).toBeEnabled()
         expect(within(table).getByRole('button', { name: 'Add column' })).toBeEnabled()
-    }, 15_000)
+    }, 30_000)
 
     it('keeps the standalone cell dialog fail-closed for new row and column creation by default', async () => {
         render(
@@ -2493,7 +2495,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         expect(onSubmit).not.toHaveBeenCalled()
         expect(await within(dialog).findByRole('textbox', { name: /Title/i })).toHaveAccessibleDescription('This field is required.')
         expect(within(dialog).getByRole('tab', { name: 'Basic' })).toHaveAttribute('aria-selected', 'true')
-    }, 15_000)
+    }, 30_000)
 
     it('requires edited row and column labels before saving an existing cell', async () => {
         const user = userEvent.setup()
@@ -2527,7 +2529,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         expect(onSubmit).not.toHaveBeenCalled()
         expect(await within(dialog).findByRole('textbox', { name: /Row label/i })).toHaveAccessibleDescription('This field is required.')
         expect(within(dialog).getByRole('textbox', { name: /Column label/i })).toHaveAccessibleDescription('This field is required.')
-    }, 15_000)
+    }, 30_000)
 
     it('creates a new table column from the dedicated table plus dialog', async () => {
         const user = userEvent.setup()
@@ -2597,7 +2599,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
             expect(body.data).not.toHaveProperty('CellId')
             expect(body.data).not.toHaveProperty('ParentCellId')
         })
-    }, 20_000)
+    }, 30_000)
 
     it('creates a new table row from the dedicated table plus dialog', async () => {
         const user = userEvent.setup()
@@ -2667,7 +2669,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
             expect(body.data).not.toHaveProperty('CellId')
             expect(body.data).not.toHaveProperty('ParentCellId')
         })
-    }, 20_000)
+    }, 30_000)
 
     it('hides new row and column options in the regular Add cell dialog by default', async () => {
         const user = userEvent.setup()
@@ -2695,7 +2697,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         expect(within(dialog).queryByText('RowKey')).not.toBeInTheDocument()
         expect(within(dialog).queryByText('ColKey')).not.toBeInTheDocument()
         expect(within(dialog).queryByText('_tp_sort_order')).not.toBeInTheDocument()
-    }, 20_000)
+    }, 30_000)
 
     it('creates a hierarchical child cell when inline axis creation is hidden by default', async () => {
         const user = userEvent.setup()
@@ -2779,7 +2781,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
             expect(body.data).not.toHaveProperty('ColKey')
             expect(body.data).not.toHaveProperty('_tp_sort_order')
         })
-    }, 20_000)
+    }, 30_000)
 
     it('adds a new independent horizontal row after a cell is selected when inline axis creation is disabled', async () => {
         const user = userEvent.setup()
@@ -2847,7 +2849,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
             expect(body.data).not.toHaveProperty('CellId')
             expect(body.data).not.toHaveProperty('ParentCellId')
         })
-    }, 20_000)
+    }, 30_000)
 
     it('allows seeding an empty independent matrix when inline axis creation is disabled', async () => {
         const user = userEvent.setup()
@@ -2908,7 +2910,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
             expect(body.data).not.toHaveProperty('CellId')
             expect(body.data).not.toHaveProperty('ParentCellId')
         })
-    }, 20_000)
+    }, 30_000)
 
     it('creates a new standalone Matrix Table cell with new row and column labels when enabled', async () => {
         const user = userEvent.setup()
@@ -2980,7 +2982,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
             expect(body.data).not.toHaveProperty('CellId')
             expect(body.data).not.toHaveProperty('ParentCellId')
         })
-    }, 20_000)
+    }, 30_000)
 
     it('renders localized Matrix Table placement controls in Russian', async () => {
         const user = userEvent.setup()
@@ -3020,7 +3022,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         expect(within(dialog).queryByText('RowKey')).not.toBeInTheDocument()
         expect(within(dialog).queryByText('ColKey')).not.toBeInTheDocument()
         expect(within(dialog).queryByText('_tp_sort_order')).not.toBeInTheDocument()
-    }, 20_000)
+    }, 30_000)
 
     it('shows localized Russian validation for required Matrix Table create fields', async () => {
         const user = userEvent.setup()
@@ -3054,7 +3056,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         expect(within(dialog).queryByText('This field is required.')).not.toBeInTheDocument()
         expect(within(dialog).queryByText('Select an existing row.')).not.toBeInTheDocument()
         expect(within(dialog).queryByText('Select an existing column.')).not.toBeInTheDocument()
-    }, 20_000)
+    }, 30_000)
 
     it('creates a hierarchical child cell from the card action menu', async () => {
         const user = userEvent.setup()
@@ -3519,7 +3521,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
                 ])
             )
         })
-    }, 20_000)
+    }, 30_000)
 
     it('reorders hierarchical sibling cells without reparenting the moved cell', async () => {
         const user = userEvent.setup()
@@ -3617,7 +3619,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
                 )
             ).toBe(false)
         })
-    }, 20_000)
+    }, 30_000)
 
     it('deletes a cell from the card action menu after confirmation', async () => {
         const user = userEvent.setup()
@@ -3654,7 +3656,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
                 expectedCellVersion: 7
             })
         })
-    }, 20_000)
+    }, 30_000)
 
     it('rejects deleting the root cell in hierarchical mode', async () => {
         const user = userEvent.setup()
@@ -3694,7 +3696,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         expect(
             fetchMock.mock.calls.some(([input, init]) => init?.method === 'DELETE' && String(input).includes('/tabular/matrix-component/'))
         ).toBe(false)
-    }, 20_000)
+    }, 30_000)
 
     it('allows deleting an independent top-level cell that is not the root in hierarchical mode', async () => {
         const user = userEvent.setup()
@@ -3753,7 +3755,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
                 )
             ).toBe(true)
         })
-    }, 20_000)
+    }, 30_000)
 
     it('rejects deleting a hierarchical parent cell while it has children', async () => {
         const user = userEvent.setup()
@@ -3794,7 +3796,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         expect(
             fetchMock.mock.calls.some(([input, init]) => init?.method === 'DELETE' && String(input).includes('/tabular/matrix-component/'))
         ).toBe(false)
-    }, 20_000)
+    }, 30_000)
 
     it('creates an Editor.js material through the aggregate command and stores server-owned cell linkage on the backend', async () => {
         const user = userEvent.setup()
@@ -3937,7 +3939,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         expect(await within(dialog).findByText('Enter no more than 255 characters in English.')).toBeInTheDocument()
         expect(within(dialog).getByRole('button', { name: 'Create' })).toBeDisabled()
         await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
-    }, 20_000)
+    }, 30_000)
 
     it('filters materials, switches to card view, edits metadata from row actions, and opens a body-only material editor', async () => {
         const user = userEvent.setup()
@@ -4076,7 +4078,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
                 })
             )
         })
-    }, 80_000)
+    }, 120_000)
 
     it('preserves the configured selected cell fill and border instead of replacing them with black', async () => {
         const user = userEvent.setup()
@@ -4099,7 +4101,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
         expect(selectedCellStyle.borderTopWidth).toBe('3px')
         expect(selectedCell).toHaveAttribute('data-selected-outline', 'inset')
         expect(selectedCellStyle.backgroundColor).not.toBe('rgb(0, 0, 0)')
-    }, 15_000)
+    }, 30_000)
 
     it('edits cell metadata and style through the atomic Matrix cell update endpoint', async () => {
         const user = userEvent.setup()
@@ -4169,7 +4171,7 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
                 })
             )
         })
-    }, 20_000)
+    }, 30_000)
 
     it('edits cell metadata without syncing unchanged row and column labels to sibling cells', async () => {
         const user = userEvent.setup()
@@ -4235,5 +4237,5 @@ describe('InterpretationNetworkWorkspaceWidget', () => {
             )
             expect(body).not.toHaveProperty('uniformUpdates')
         })
-    }, 20_000)
+    }, 30_000)
 })

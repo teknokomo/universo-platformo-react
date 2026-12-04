@@ -163,15 +163,14 @@ type PublicMarketingRuntimeWidgetInput =
     | z.input<typeof publicMarketingPricingWidgetSchema>
     | z.input<typeof publicMarketingFooterWidgetSchema>
 
-export const publicMarketingRuntimeWidgetSchema: z.ZodType<PublicMarketingRuntimeWidget, z.ZodTypeDef, PublicMarketingRuntimeWidgetInput> =
-    z.union([
-        publicMarketingNavigationWidgetSchema,
-        publicMarketingHeroWidgetSchema,
-        publicMarketingImageWidgetSchema,
-        publicMarketingCollectionWidgetSchema,
-        publicMarketingPricingWidgetSchema,
-        publicMarketingFooterWidgetSchema
-    ])
+export const publicMarketingRuntimeWidgetSchema: z.ZodType<PublicMarketingRuntimeWidget, PublicMarketingRuntimeWidgetInput> = z.union([
+    publicMarketingNavigationWidgetSchema,
+    publicMarketingHeroWidgetSchema,
+    publicMarketingImageWidgetSchema,
+    publicMarketingCollectionWidgetSchema,
+    publicMarketingPricingWidgetSchema,
+    publicMarketingFooterWidgetSchema
+])
 
 const publicMarketingAtomicHeaderWidgetBaseSchema = z.object({
     instanceKey: publicMarketingWidgetInstanceKeySchema,
@@ -215,17 +214,13 @@ type PublicMarketingAtomicHeaderWidgetInput =
     | z.input<typeof publicMarketingBrandWidgetSchema>
     | z.input<typeof publicMarketingAuthWidgetSchema>
 
-export const publicMarketingAtomicHeaderWidgetSchema: z.ZodType<
-    PublicMarketingAtomicHeaderWidget,
-    z.ZodTypeDef,
-    PublicMarketingAtomicHeaderWidgetInput
-> = z.union([publicMarketingBrandWidgetSchema, publicMarketingAuthWidgetSchema])
+export const publicMarketingAtomicHeaderWidgetSchema: z.ZodType<PublicMarketingAtomicHeaderWidget, PublicMarketingAtomicHeaderWidgetInput> =
+    z.union([publicMarketingBrandWidgetSchema, publicMarketingAuthWidgetSchema])
 
 type PublicMarketingPageWidgetInput = PublicMarketingRuntimeWidgetInput | PublicMarketingAtomicHeaderWidgetInput
 
 export const publicMarketingPageWidgetSchema: z.ZodType<
     PublicMarketingRuntimeWidget | PublicMarketingAtomicHeaderWidget,
-    z.ZodTypeDef,
     PublicMarketingPageWidgetInput
 > = z.union([publicMarketingRuntimeWidgetSchema, publicMarketingAtomicHeaderWidgetSchema])
 
@@ -343,7 +338,7 @@ type PublicMarketingPageDataInput = {
     headerWidgets: z.input<typeof publicMarketingHeaderWidgetSchema>[]
 }
 
-export const publicMarketingPageDataSchema: z.ZodType<PublicMarketingPageData, z.ZodTypeDef, PublicMarketingPageDataInput> = z
+export const publicMarketingPageDataSchema: z.ZodType<PublicMarketingPageData, PublicMarketingPageDataInput> = z
     .object({
         templateKey: z.literal(MARKETING_PAGE_TEMPLATE_KEY),
         locale: marketingLocaleCodeSchema,
@@ -397,7 +392,6 @@ const publicMarketingPageRuntimeViewModelObjectSchema = z
 
 export const publicMarketingPageRuntimeViewModelSchema: z.ZodType<
     PublicMarketingPageRuntimeViewModel,
-    z.ZodTypeDef,
     PublicMarketingPageRuntimeViewModelInput
 > = publicMarketingPageRuntimeViewModelObjectSchema
 
@@ -409,7 +403,7 @@ export type MarketingPageRendererViewModel = MarketingPageRuntimeViewModel | Pub
  */
 export const createRuntimeViewModelSchema = <TDashboardPayload extends z.ZodTypeAny>(
     dashboardPayloadSchema: TDashboardPayload
-): z.ZodType<RuntimeViewModel<z.output<TDashboardPayload>>, z.ZodTypeDef, unknown> =>
+): z.ZodType<RuntimeViewModel<z.output<TDashboardPayload>>, unknown> =>
     z.union([
         z
             .object({

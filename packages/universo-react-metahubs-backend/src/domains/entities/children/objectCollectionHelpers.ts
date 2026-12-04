@@ -221,9 +221,11 @@ const getObjectCollectionCodenameText = (codename: unknown): string =>
 // Schemas
 // ---------------------------------------------------------------------------
 
-const localizedInputSchema = z.union([z.string(), z.record(z.string())]).transform((val) => (typeof val === 'string' ? { en: val } : val))
+const localizedInputSchema = z
+    .union([z.string(), z.record(z.string(), z.string())])
+    .transform((val) => (typeof val === 'string' ? { en: val } : val))
 const optionalLocalizedInputSchema = z
-    .union([z.string(), z.record(z.string())])
+    .union([z.string(), z.record(z.string(), z.string())])
     .transform((val) => (typeof val === 'string' ? { en: val } : val))
 
 const createObjectCollectionSchema = z
@@ -237,8 +239,8 @@ const createObjectCollectionSchema = z
         isSingleHub: z.boolean().optional(),
         isRequiredHub: z.boolean().optional(),
         treeEntityIds: z.array(z.string().uuid()).optional(),
-        recordBehavior: z.record(z.unknown()).optional(),
-        ledgerConfig: z.union([z.record(z.unknown()), z.null()]).optional(),
+        recordBehavior: z.record(z.string(), z.unknown()).optional(),
+        ledgerConfig: z.union([z.record(z.string(), z.unknown()), z.null()]).optional(),
         runtimeMenuVisible: z.boolean().optional(),
         runtimeMenuIcon: z.enum(OBJECT_RUNTIME_MENU_ICON_KEYS).optional(),
         kindKey: z.string().trim().min(1).max(128).optional()
@@ -256,8 +258,8 @@ const updateObjectCollectionSchema = z
         isSingleHub: z.boolean().optional(),
         isRequiredHub: z.boolean().optional(),
         treeEntityIds: z.array(z.string().uuid()).optional(),
-        recordBehavior: z.record(z.unknown()).optional(),
-        ledgerConfig: z.union([z.record(z.unknown()), z.null()]).optional(),
+        recordBehavior: z.record(z.string(), z.unknown()).optional(),
+        ledgerConfig: z.union([z.record(z.string(), z.unknown()), z.null()]).optional(),
         runtimeMenuVisible: z.boolean().optional(),
         runtimeMenuIcon: z.enum(OBJECT_RUNTIME_MENU_ICON_KEYS).optional(),
         expectedVersion: z.number().int().positive().optional()

@@ -392,7 +392,7 @@ describe('Fixed Value Routes', () => {
         const response = await request(app)
             .patch('/metahub/metahub-1/entities/set/instance/set-1/fixed-values/reorder')
             .send({
-                fixedValueId: '11111111-1111-1111-1111-111111111111',
+                fixedValueId: '018f8a78-7b8f-7c1d-a111-222233334447',
                 newSortOrder: 2,
                 newParentConstantId: '33333333-3333-3333-3333-333333333333'
             })
@@ -464,7 +464,7 @@ describe('Fixed Value Routes', () => {
         await request(app)
             .patch('/metahub/metahub-1/entities/set/instance/set-1/fixed-values/reorder')
             .send({
-                fixedValueId: '11111111-1111-1111-1111-111111111111',
+                fixedValueId: '018f8a78-7b8f-7c1d-a111-222233334447',
                 newSortOrder: 2
             })
             .expect(200)
@@ -472,7 +472,7 @@ describe('Fixed Value Routes', () => {
         expect(mockFixedValuesService.reorderConstant).toHaveBeenCalledWith(
             'metahub-1',
             'set-1',
-            '11111111-1111-1111-1111-111111111111',
+            '018f8a78-7b8f-7c1d-a111-222233334447',
             2,
             'test-user-id'
         )
@@ -483,17 +483,17 @@ describe('Fixed Value Routes', () => {
         await request(app)
             .patch('/metahub/metahub-1/entities/set/instance/set-1/fixed-values/reorder')
             .send({
-                fixedValueId: '11111111-1111-1111-1111-111111111111',
+                fixedValueId: '018f8a78-7b8f-7c1d-a111-222233334447',
                 newSortOrder: 2,
-                mergedOrderIds: ['11111111-1111-1111-1111-111111111111', '22222222-2222-2222-2222-222222222222']
+                mergedOrderIds: ['018f8a78-7b8f-7c1d-a111-222233334447', '018f8a78-7b8f-7c1d-a111-222233334448']
             })
             .expect(200)
 
         expect(mockFixedValuesService.reorderConstantMergedOrder).toHaveBeenCalledWith(
             'metahub-1',
             'set-1',
-            '11111111-1111-1111-1111-111111111111',
-            ['11111111-1111-1111-1111-111111111111', '22222222-2222-2222-2222-222222222222'],
+            '018f8a78-7b8f-7c1d-a111-222233334447',
+            ['018f8a78-7b8f-7c1d-a111-222233334447', '018f8a78-7b8f-7c1d-a111-222233334448'],
             'test-user-id'
         )
         expect(mockFixedValuesService.reorderConstant).not.toHaveBeenCalled()

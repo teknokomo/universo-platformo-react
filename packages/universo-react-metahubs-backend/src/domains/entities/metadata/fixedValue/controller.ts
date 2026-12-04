@@ -94,8 +94,8 @@ const validationRulesSchema = z
 const uiConfigSchema = z
     .object({
         widget: z.enum(['text', 'textarea', 'number', 'checkbox', 'date', 'datetime']).optional(),
-        placeholder: z.record(z.string()).optional(),
-        helpText: z.record(z.string()).optional(),
+        placeholder: z.record(z.string(), z.string()).optional(),
+        helpText: z.record(z.string(), z.string()).optional(),
         hidden: z.boolean().optional(),
         width: z.number().optional(),
         sharedBehavior: z
@@ -108,7 +108,9 @@ const uiConfigSchema = z
     })
     .optional()
 
-const localizedInputSchema = z.union([z.string(), z.record(z.string())]).transform((val) => (typeof val === 'string' ? { en: val } : val))
+const localizedInputSchema = z
+    .union([z.string(), z.record(z.string(), z.string())])
+    .transform((val) => (typeof val === 'string' ? { en: val } : val))
 
 const createFixedValueSchema = z
     .object({

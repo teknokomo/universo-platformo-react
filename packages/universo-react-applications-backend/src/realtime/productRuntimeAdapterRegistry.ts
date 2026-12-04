@@ -1,0 +1,348 @@
+import type { PlayCanvasRuntimeRoomPolicy, PlayCanvasRuntimeSceneConfig } from '@teknokomo/platformo-react-contracts/playcanvas/host'
+import type {
+    ProductRuntimeAdapter,
+    ProductRuntimeBrowserAdapterArtifact,
+    ProductRuntimeEconomyPolicy,
+    ResolvedProductRuntimeEconomyPolicy,
+    ResolvedProductRuntimeScene
+} from './productRuntimeAdapterTypes'
+
+export type {
+    ProductRuntimeAdapter,
+    ProductRuntimeAdapterManifest,
+    ProductRuntimeBrowserAdapterArtifact,
+    ProductRuntimeEconomyPolicy,
+    ProductRuntimeSceneMetadataProjectionInput,
+    ResolvedProductRuntimeEconomyPolicy,
+    ResolvedProductRuntimeScene
+} from './productRuntimeAdapterTypes'
+export type {
+    PlayCanvasRuntimeRoomCapabilities,
+    PlayCanvasRuntimeRoomClient,
+    PlayCanvasRuntimeRoomContext,
+    PlayCanvasRuntimeRoomPolicy,
+    PlayCanvasRuntimeRoomPolicyFactory,
+    PlayCanvasRuntimeSceneConfig,
+    PlayCanvasVector3Like
+} from '@teknokomo/platformo-react-contracts/playcanvas/host'
+
+export class ProductRuntimeAdapterError extends Error {
+    readonly code:
+        | 'PRODUCT_ADAPTER_NOT_FOUND'
+        | 'PRODUCT_ADAPTER_VERSION_MISMATCH'
+        | 'PRODUCT_ADAPTER_PROTOCOL_MISMATCH'
+        | 'PRODUCT_ADAPTER_SCHEMA_MISMATCH'
+        | 'PRODUCT_ADAPTER_POLICY_MISMATCH'
+        | 'PRODUCT_ADAPTER_INTEGRITY_MISMATCH'
+        | 'PRODUCT_ADAPTER_PROVENANCE_MISMATCH'
+        | 'PRODUCT_ADAPTER_CONFIGURATION_INVALID'
+    readonly statusCode: number
+
+    constructor(code: ProductRuntimeAdapterError['code']) {
+        super(code)
+        this.name = 'ProductRuntimeAdapterError'
+        this.code = code
+        this.statusCode =
+            code === 'PRODUCT_ADAPTER_NOT_FOUND'
+                ? 404
+                : code === 'PRODUCT_ADAPTER_PROTOCOL_MISMATCH'
+                ? 426
+                : code === 'PRODUCT_ADAPTER_PROVENANCE_MISMATCH'
+                ? 403
+                : code === 'PRODUCT_ADAPTER_CONFIGURATION_INVALID'
+                ? 400
+                : 409
+    }
+}
+
+const REQUIRED_POLICY_METHODS = [
+    'onCreate',
+    'onJoin',
+    'onDrop',
+    'onReconnect',
+    'onLeave',
+    'onMessage',
+    'onTick',
+    'onDispose',
+    'resolveParticipantContext'
+] as const
+
+const hasExactProductIdentitySelector = (metadata: unknown, productId: string): boolean => {
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false
+    try {
+        const descriptor = Object.getOwnPropertyDescriptor(metadata, 'productId')
+        return Boolean(descriptor && descriptor.enumerable && 'value' in descriptor && descriptor.value === productId)
+    } catch {
+        return false
+    }
+}
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+    const prototype = Object.getPrototypeOf(value)
+    return prototype === Object.prototype || prototype === null
+}
+
+const REQUIRED_ECONOMY_POLICY_METHODS = [
+    'resolveNomenclatureUnit',
+    'buildMarketEntries',
+    'summarizeCargo',
+    'isWithinMarketRadius',
+    'evaluateTrade',
+    'validateMiningConfig',
+    'evaluateMiningFire',
+    'roundMiningMass'
+] as const
+
+/** Rejects partial or malformed policy objects before they reach a runtime route. */
+export const assertProductRuntimeEconomyPolicy = (policy: unknown): ProductRuntimeEconomyPolicy => {
+    if (!isPlainRecord(policy) || REQUIRED_ECONOMY_POLICY_METHODS.some((method) => typeof policy[method] !== 'function')) {
+        throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_POLICY_MISMATCH')
+    }
+    const marketNomenclatureCodes = policy.marketNomenclatureCodes
+    if (
+        typeof policy.defaultMiningResourceCode !== 'string' ||
+        policy.defaultMiningResourceCode.length === 0 ||
+        policy.defaultMiningResourceCode.length > 64 ||
+        typeof policy.miningOperationKind !== 'string' ||
+        policy.miningOperationKind.length === 0 ||
+        policy.miningOperationKind.length > 64 ||
+        !Array.isArray(marketNomenclatureCodes) ||
+        marketNomenclatureCodes.length === 0 ||
+        marketNomenclatureCodes.length > 64 ||
+        marketNomenclatureCodes.some((code) => typeof code !== 'string' || code.length === 0 || code.length > 64) ||
+        new Set(marketNomenclatureCodes).size !== marketNomenclatureCodes.length
+    ) {
+        throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_POLICY_MISMATCH')
+    }
+    return Object.freeze({
+        ...policy,
+        marketNomenclatureCodes: Object.freeze([...marketNomenclatureCodes])
+    }) as unknown as ProductRuntimeEconomyPolicy
+}
+
+/** Validates a factory result before any product code participates in a room. */
+export const assertProductRoomPolicy = (policy: unknown): PlayCanvasRuntimeRoomPolicy => {
+    if (
+        !policy ||
+        typeof policy !== 'object' ||
+        (policy as { policyVersion?: unknown }).policyVersion !== 1 ||
+        REQUIRED_POLICY_METHODS.some((method) => typeof (policy as Record<string, unknown>)[method] !== 'function')
+    ) {
+        throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_POLICY_MISMATCH')
+    }
+    return policy as PlayCanvasRuntimeRoomPolicy
+}
+
+/** One verified adapter per product identity for this server process. */
+export class ProductRuntimeAdapterRegistry {
+    private readonly adapters = new Map<
+        string,
+        { adapter: ProductRuntimeAdapter; browserArtifact?: ProductRuntimeBrowserAdapterArtifact }
+    >()
+
+    register(adapter: ProductRuntimeAdapter, browserArtifact?: ProductRuntimeBrowserAdapterArtifact): void {
+        if (
+            !adapter?.manifest ||
+            adapter.policyVersion !== 1 ||
+            typeof adapter.createRoomPolicy !== 'function' ||
+            (adapter.normalizePlayCanvasRuntimeManifestMetadata !== undefined &&
+                typeof adapter.normalizePlayCanvasRuntimeManifestMetadata !== 'function') ||
+            (adapter.projectEditorSceneMetadata !== undefined && typeof adapter.projectEditorSceneMetadata !== 'function') ||
+            (adapter.createEconomyPolicy !== undefined && typeof adapter.createEconomyPolicy !== 'function') ||
+            (adapter.resolveRuntimeSceneConfig !== undefined && typeof adapter.resolveRuntimeSceneConfig !== 'function') ||
+            typeof adapter.manifest.productId !== 'string' ||
+            !adapter.manifest.productId.trim() ||
+            adapter.manifest.productId.length > 128 ||
+            typeof adapter.manifest.productVersion !== 'string' ||
+            !adapter.manifest.productVersion.trim() ||
+            adapter.manifest.productVersion.length > 80 ||
+            !Number.isSafeInteger(adapter.manifest.protocolVersion) ||
+            adapter.manifest.protocolVersion <= 0 ||
+            typeof adapter.manifest.schemaFingerprint !== 'string' ||
+            !adapter.manifest.schemaFingerprint.trim() ||
+            adapter.manifest.schemaFingerprint.length > 512
+        ) {
+            throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_POLICY_MISMATCH')
+        }
+        if (
+            browserArtifact &&
+            (browserArtifact.descriptor.productId !== adapter.manifest.productId ||
+                browserArtifact.descriptor.productVersion !== adapter.manifest.productVersion ||
+                browserArtifact.descriptor.protocolVersion !== adapter.manifest.protocolVersion ||
+                browserArtifact.descriptor.schemaFingerprint !== adapter.manifest.schemaFingerprint ||
+                browserArtifact.descriptor.adapterAbiVersion !== adapter.manifest.browserAdapter?.adapterAbiVersion ||
+                !/^[a-f0-9]{64}$/u.test(browserArtifact.descriptor.artifactHash) ||
+                browserArtifact.bytes.length === 0)
+        ) {
+            throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_INTEGRITY_MISMATCH')
+        }
+        if (
+            adapter.manifest.browserAdapter &&
+            (!browserArtifact ||
+                !/^[a-f0-9]{64}$/u.test(adapter.manifest.artifactHash ?? '') ||
+                adapter.manifest.artifactHash !== browserArtifact.descriptor.artifactHash)
+        ) {
+            throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_INTEGRITY_MISMATCH')
+        }
+        const current = this.adapters.get(adapter.manifest.productId)?.adapter
+        if (current && current.manifest.productVersion !== adapter.manifest.productVersion) {
+            throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_VERSION_MISMATCH')
+        }
+        if (current && current.manifest.protocolVersion !== adapter.manifest.protocolVersion) {
+            throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_PROTOCOL_MISMATCH')
+        }
+        if (current && current.manifest.schemaFingerprint !== adapter.manifest.schemaFingerprint) {
+            throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_SCHEMA_MISMATCH')
+        }
+
+        const registeredAdapter = Object.freeze({
+            ...adapter,
+            manifest: Object.freeze({
+                ...adapter.manifest,
+                ...(adapter.manifest.browserAdapter ? { browserAdapter: Object.freeze({ ...adapter.manifest.browserAdapter }) } : {})
+            })
+        }) as ProductRuntimeAdapter
+        this.adapters.set(adapter.manifest.productId, {
+            adapter: registeredAdapter,
+            ...(browserArtifact
+                ? {
+                      browserArtifact: {
+                          descriptor: { ...browserArtifact.descriptor },
+                          bytes: Buffer.from(browserArtifact.bytes)
+                      }
+                  }
+                : {})
+        })
+    }
+
+    resolveVersion(productId: string, productVersion: string): ProductRuntimeAdapter {
+        const adapter = this.adapters.get(productId)?.adapter
+        if (!adapter) throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_NOT_FOUND')
+        if (adapter.manifest.productVersion !== productVersion) {
+            throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_VERSION_MISMATCH')
+        }
+        return adapter
+    }
+
+    resolveBrowserArtifact(descriptor: ProductRuntimeBrowserAdapterArtifact['descriptor']): ProductRuntimeBrowserAdapterArtifact {
+        const adapter = this.resolve(
+            descriptor.productId,
+            descriptor.productVersion,
+            descriptor.protocolVersion,
+            descriptor.schemaFingerprint
+        )
+        const record = this.adapters.get(adapter.manifest.productId)?.browserArtifact
+        if (
+            !record ||
+            record.descriptor.adapterAbiVersion !== descriptor.adapterAbiVersion ||
+            record.descriptor.artifactHash !== descriptor.artifactHash
+        ) {
+            throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_INTEGRITY_MISMATCH')
+        }
+        return { descriptor: { ...record.descriptor }, bytes: Buffer.from(record.bytes) }
+    }
+
+    resolveBrowserDescriptorForManifestMetadata(metadata: unknown): ProductRuntimeBrowserAdapterArtifact['descriptor'] | undefined {
+        for (const { adapter, browserArtifact } of this.adapters.values()) {
+            if (
+                !browserArtifact ||
+                !adapter.normalizePlayCanvasRuntimeManifestMetadata ||
+                !hasExactProductIdentitySelector(metadata, adapter.manifest.productId)
+            ) {
+                continue
+            }
+            try {
+                if (adapter.normalizePlayCanvasRuntimeManifestMetadata(metadata)) return { ...browserArtifact.descriptor }
+            } catch {
+                // Untrusted manifest metadata must not select a product adapter.
+            }
+        }
+        return undefined
+    }
+
+    resolveRuntimeSceneConfigFromManifestMetadata(metadata: unknown): ResolvedProductRuntimeScene | undefined {
+        const matches: ResolvedProductRuntimeScene[] = []
+        for (const { adapter } of this.adapters.values()) {
+            const resolver = adapter.resolveRuntimeSceneConfig
+            const normalize = adapter.normalizePlayCanvasRuntimeManifestMetadata
+            if (!resolver || !normalize || !hasExactProductIdentitySelector(metadata, adapter.manifest.productId)) continue
+            try {
+                const productConfiguration = normalize(metadata)
+                if (!productConfiguration) continue
+                if (!isPlainRecord(productConfiguration)) {
+                    throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_CONFIGURATION_INVALID')
+                }
+                const scene: PlayCanvasRuntimeSceneConfig | undefined = resolver(metadata)
+                if (scene === undefined) continue
+                if (!isPlainRecord(scene) || (scene.objects !== undefined && !Array.isArray(scene.objects))) {
+                    throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_CONFIGURATION_INVALID')
+                }
+                matches.push({
+                    manifest: { ...adapter.manifest },
+                    scene,
+                    productConfiguration: Object.freeze({ ...productConfiguration })
+                })
+            } catch (error) {
+                if (error instanceof ProductRuntimeAdapterError) throw error
+                throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_CONFIGURATION_INVALID')
+            }
+        }
+        if (matches.length > 1) throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_CONFIGURATION_INVALID')
+        return matches[0]
+    }
+
+    /**
+     * Resolves product economy policy only from the persisted manifest's exact
+     * product selector and the adapter registered from the trusted artifact.
+     */
+    resolveEconomyPolicyFromManifestMetadata(metadata: unknown): ResolvedProductRuntimeEconomyPolicy | undefined {
+        if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return undefined
+        let productId: unknown
+        try {
+            const descriptor = Object.getOwnPropertyDescriptor(metadata, 'productId')
+            if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) return undefined
+            productId = descriptor.value
+        } catch {
+            return undefined
+        }
+        if (typeof productId !== 'string' || productId.length === 0 || productId.length > 128) return undefined
+
+        const adapter = this.adapters.get(productId)?.adapter
+        if (!adapter) return undefined
+        if (!adapter.createEconomyPolicy || !adapter.normalizePlayCanvasRuntimeManifestMetadata) {
+            throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_POLICY_MISMATCH')
+        }
+
+        try {
+            const normalized = adapter.normalizePlayCanvasRuntimeManifestMetadata(metadata)
+            if (
+                !isPlainRecord(normalized) ||
+                normalized.productId !== adapter.manifest.productId ||
+                adapter.manifest.productId !== productId
+            ) {
+                throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_CONFIGURATION_INVALID')
+            }
+            const policy = assertProductRuntimeEconomyPolicy(adapter.createEconomyPolicy())
+            return { manifest: { ...adapter.manifest }, policy }
+        } catch (error) {
+            if (error instanceof ProductRuntimeAdapterError) throw error
+            throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_POLICY_MISMATCH')
+        }
+    }
+
+    resolve(productId: string, productVersion: string, protocolVersion: number, schemaFingerprint: string): ProductRuntimeAdapter {
+        const adapter = this.resolveVersion(productId, productVersion)
+        if (adapter.manifest.protocolVersion !== protocolVersion) {
+            throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_PROTOCOL_MISMATCH')
+        }
+        if (adapter.manifest.schemaFingerprint !== schemaFingerprint) {
+            throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_SCHEMA_MISMATCH')
+        }
+        return adapter
+    }
+
+    list(): ProductRuntimeAdapter[] {
+        return [...this.adapters.values()].map(({ adapter }) => adapter)
+    }
+}

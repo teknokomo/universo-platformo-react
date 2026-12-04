@@ -55,7 +55,7 @@ export const pageBlockLocalizedTextSchema = z.union([
         .object({
             _schema: z.string().optional(),
             _primary: z.string().min(1).max(10).optional(),
-            locales: z.record(pageBlockLocalizedTextEntrySchema)
+            locales: z.record(z.string(), pageBlockLocalizedTextEntrySchema)
         })
         .passthrough()
 ])
@@ -163,7 +163,7 @@ const delimiterBlockSchema = z
     .object({
         id: pageBlockIdSchema.optional(),
         type: z.literal('delimiter'),
-        data: z.record(z.never()).optional().default({})
+        data: z.record(z.string(), z.never()).optional().default({})
     })
     .strict()
 

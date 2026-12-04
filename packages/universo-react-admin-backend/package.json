@@ -59,15 +59,15 @@
         "zod": "catalog:"
     },
     "devDependencies": {
-        "@universo-react/database": "workspace:*",
         "@types/express": "^4.17.21",
         "@types/http-errors": "catalog:",
         "@types/jest": "^29.5.12",
         "@types/node": "catalog:",
+        "@universo-react/database": "workspace:*",
         "eslint": "catalog:",
         "jest": "^29.7.0",
         "rimraf": "^5.0.5",
-        "ts-jest": "^29.1.2",
+        "ts-jest": "^29.4.15",
         "typescript": "catalog:"
     }
 }

@@ -5,32 +5,67 @@
  * project lifecycle and physical file primitives come from its ancestors.
  */
 import type { PlayCanvasFileReference, PlayCanvasEditorScenePayload, PlayCanvasScene } from '@universo-react/types'
-import { PLAYCANVAS_EDITOR_BRIDGE_SESSION_TTL_MS, PLAYCANVAS_PROJECT_FILE_ROOT } from '@universo-react/types'
+import {
+    CodenameVLCSchema,
+    PLAYCANVAS_EDITOR_BRIDGE_SESSION_TTL_MS,
+    PLAYCANVAS_PROJECT_FILE_ROOT,
+    playCanvasEditorCompatibilityLocalizedStringSchema
+} from '@universo-react/types'
 
 import { playCanvasEditorScenePayloadSchema } from '@universo-react/types'
-import { type DbExecutor } from '@universo-react/utils/database'
-import { createCodenameVLC, createLocalizedContent } from '@universo-react/utils'
+import type { DbExecutor } from '@universo-react/utils/database'
+import { createCodenameVLC, createLocalizedContent, generateUuidV7, isUuidV7 } from '@universo-react/utils'
 import { MetahubConflictError, MetahubDomainError, MetahubValidationError } from '../../shared/domainErrors'
 import { assertPlayCanvasProjectMimeForPath } from './PlayCanvasProjectFileService'
 import { PlayCanvasEditorBridgeSessionService } from './PlayCanvasEditorBridgeSessionService'
 import {
     findPlayCanvasScene,
     listPlayCanvasScenes,
+    listPlayCanvasSceneScriptBindings,
+    listPlayCanvasScriptAssetsWithSource,
     markPlayCanvasProjectFileReferenceReady,
-    upsertPlayCanvasScene
+    markPlayCanvasPublicationManifestsStale,
+    softDeletePlayCanvasSceneScriptBinding,
+    upsertPlayCanvasScene,
+    upsertPlayCanvasSceneScriptBinding
 } from './playCanvasProjectsStore'
 
 import { PlayCanvasProjectsServiceProject } from './playCanvasProjectsServiceProject'
-import { log } from './playCanvasProjectsServiceCommon'
+import { parseNativeSceneScriptBindings } from './playCanvasProjectsServiceSceneBindings'
+import { isCurrentChecksumMismatch, log } from './playCanvasProjectsServiceCommon'
+import {
+    notReadyFileReference,
+    readyFileReference,
+    resolvePlayCanvasFileReferenceOutcome,
+    writePlayCanvasFileWithOutcome
+} from './playCanvasProjectsServiceTransactionOutcomes'
 import {
     COMPATIBILITY_SCENE_SAVE_COMMAND_TYPE,
     assertPlayCanvasProjectPayload,
+    areEditorSceneMetadataEqual,
     areEditorScenePayloadsEqual,
     normalizeEditorCompatibilityScenePayloadForSave,
     hashEditorCompatibilityReplayFingerprint,
     compatibilitySceneSaveSessionId,
     isEditorCompatibilitySceneSaveResult
 } from './playCanvasProjectsServiceHelpers'
+
+type EditorSceneMetadataInput = {
+    codename?: PlayCanvasScene['codename']
+    displayName?: PlayCanvasScene['displayName']
+}
+
+export interface EditorSceneBindingReconcileContext {
+    /** Direct binding writes may supply their stable route id to the canonical reconciliation. */
+    preferredBindingIds?: ReadonlyMap<string, string>
+    /** Relational-only entity links are preserved alongside the canonical executable fields. */
+    platformoEntityIds?: ReadonlyMap<string, string | null>
+}
+
+const normalizeEditorSceneMetadataInput = (input: EditorSceneMetadataInput): EditorSceneMetadataInput => ({
+    ...(input.codename === undefined ? {} : { codename: CodenameVLCSchema.parse(input.codename) }),
+    ...(input.displayName === undefined ? {} : { displayName: playCanvasEditorCompatibilityLocalizedStringSchema.parse(input.displayName) })
+})
 
 export class PlayCanvasProjectsServiceScenes extends PlayCanvasProjectsServiceProject {
     async listScenes(
@@ -84,6 +119,15 @@ export class PlayCanvasProjectsServiceScenes extends PlayCanvasProjectsServicePr
         }
 
         const file = await this.readProjectFile(metahubId, projectId, scene.payloadFile.path, userId, executor)
+        const persistedChecksums = [scene.checksum, scene.payloadFile.hash].filter(
+            (checksum): checksum is string => typeof checksum === 'string' && checksum.length > 0
+        )
+        if (persistedChecksums.length === 0 || persistedChecksums.some((checksum) => checksum !== file.checksum)) {
+            throw new MetahubValidationError('Current file checksum does not match', {
+                messageCode: 'playcanvas.files.path.currentChecksumMismatch'
+            })
+        }
+
         let raw: unknown
         try {
             raw = JSON.parse(Buffer.from(file.contentBase64, 'base64').toString('utf8')) as unknown
@@ -121,6 +165,10 @@ export class PlayCanvasProjectsServiceScenes extends PlayCanvasProjectsServicePr
     ): Promise<PlayCanvasScene & { version: number }> {
         const schemaName = await this.resolveSchemaName(metahubId)
         await this.requireProject(schemaName, projectId, executor)
+        const existingScene = await findPlayCanvasScene(executor, schemaName, projectId, input.id)
+        if (!existingScene && !isUuidV7(input.id)) {
+            throw new MetahubValidationError('New PlayCanvas scene IDs must use UUID v7')
+        }
         const payloadFile = this.assertScenePayloadFileReference(projectId, input.payloadFile)
         const payload = input.payload == null ? null : assertPlayCanvasProjectPayload(input.payload)
         const scene = await upsertPlayCanvasScene(executor, schemaName, projectId, { ...input, payload, payloadFile }, userId)
@@ -134,9 +182,10 @@ export class PlayCanvasProjectsServiceScenes extends PlayCanvasProjectsServicePr
         metahubId: string,
         projectId: string,
         sceneId: string,
-        input: {
+        input: EditorSceneMetadataInput & {
             payload: PlayCanvasEditorScenePayload
             expectedCurrentChecksum?: string | null
+            synchronizeRealtimeScene?: () => Promise<void>
         },
         userId: string,
         executor?: DbExecutor
@@ -152,21 +201,152 @@ export class PlayCanvasProjectsServiceScenes extends PlayCanvasProjectsServicePr
         )
     }
 
+    protected async reconcileEditorSceneScriptBindings(
+        schemaName: string,
+        projectId: string,
+        sceneId: string,
+        payload: PlayCanvasEditorScenePayload,
+        userId: string,
+        executor: DbExecutor,
+        context: EditorSceneBindingReconcileContext = {}
+    ): Promise<void> {
+        const parsed = parseNativeSceneScriptBindings(payload, sceneId)
+        const preferredBindingIds = context.preferredBindingIds ?? new Map<string, string>()
+        if (new Set(preferredBindingIds.values()).size !== preferredBindingIds.size) {
+            throw new MetahubValidationError('PlayCanvas scene contains duplicate binding ids', {
+                messageCode: 'playcanvas.runtime.duplicateScriptBinding',
+                projectId,
+                sceneId
+            })
+        }
+        const existingBindings = await listPlayCanvasSceneScriptBindings(executor, schemaName, projectId, sceneId)
+        const existingByScriptAssetId = new Map<string, (typeof existingBindings)[number]>()
+        for (const binding of existingBindings) {
+            const existing = existingByScriptAssetId.get(binding.scriptAssetId)
+            if (existing && existing.id !== binding.id) {
+                throw new MetahubValidationError('PlayCanvas scene contains duplicate script bindings', {
+                    messageCode: 'playcanvas.runtime.duplicateScriptBinding',
+                    projectId,
+                    sceneId,
+                    scriptAssetId: binding.scriptAssetId
+                })
+            }
+            existingByScriptAssetId.set(binding.scriptAssetId, binding)
+        }
+
+        const desiredScriptAssetIds = new Set<string>()
+        if (parsed.bindings.length > 0) {
+            const scriptAssets = await listPlayCanvasScriptAssetsWithSource(executor, schemaName, projectId)
+            const scriptAssetsByName = new Map<string, (typeof scriptAssets)[number]>()
+            for (const scriptAsset of scriptAssets) {
+                const existing = scriptAssetsByName.get(scriptAsset.scriptName)
+                if (existing && existing.id !== scriptAsset.id) {
+                    throw new MetahubValidationError('PlayCanvas project contains duplicate script asset names', {
+                        messageCode: 'playcanvas.runtime.duplicateScriptBinding',
+                        projectId,
+                        scriptName: scriptAsset.scriptName
+                    })
+                }
+                scriptAssetsByName.set(scriptAsset.scriptName, scriptAsset)
+            }
+
+            for (const seed of parsed.bindings) {
+                const scriptAsset = scriptAssetsByName.get(seed.scriptName)
+                if (!scriptAsset) {
+                    throw new MetahubValidationError('PlayCanvas scene references a script asset that is not available', {
+                        messageCode: 'playcanvas.runtime.scriptBindingRequired',
+                        projectId,
+                        sceneId,
+                        scriptName: seed.scriptName
+                    })
+                }
+                desiredScriptAssetIds.add(scriptAsset.id)
+                const existing = existingByScriptAssetId.get(scriptAsset.id)
+                const saved = await upsertPlayCanvasSceneScriptBinding(
+                    executor,
+                    schemaName,
+                    projectId,
+                    {
+                        id: existing?.id ?? preferredBindingIds.get(scriptAsset.id) ?? generateUuidV7(),
+                        sceneId,
+                        sceneEntityStableId: seed.sceneEntityStableId,
+                        scriptAssetId: scriptAsset.id,
+                        scriptName: scriptAsset.scriptName,
+                        attributeValues: seed.attributeValues,
+                        bindingSchemaVersion: existing?.bindingSchemaVersion ?? '1',
+                        platformoEntityId: context.platformoEntityIds?.has(scriptAsset.id)
+                            ? context.platformoEntityIds.get(scriptAsset.id) ?? null
+                            : existing?.platformoEntityId ?? null,
+                        sortOrder: seed.sortOrder,
+                        enabled: seed.enabled,
+                        expectedVersion: existing?.version
+                    },
+                    userId
+                )
+                if (!saved) {
+                    throw new MetahubConflictError('PlayCanvas scene script binding changed during save', {
+                        messageCode: 'playcanvas.editorCompatibility.replayRejected',
+                        projectId,
+                        sceneId,
+                        scriptAssetId: scriptAsset.id
+                    })
+                }
+            }
+        }
+
+        for (const binding of existingBindings) {
+            if (desiredScriptAssetIds.has(binding.scriptAssetId)) continue
+            const deleted = await softDeletePlayCanvasSceneScriptBinding(
+                executor,
+                schemaName,
+                projectId,
+                sceneId,
+                binding.id,
+                binding.version,
+                userId
+            )
+            if (!deleted) {
+                throw new MetahubConflictError('PlayCanvas scene script binding changed during save', {
+                    messageCode: 'playcanvas.editorCompatibility.replayRejected',
+                    projectId,
+                    sceneId,
+                    scriptAssetId: binding.scriptAssetId
+                })
+            }
+        }
+
+        await markPlayCanvasPublicationManifestsStale(executor, schemaName, projectId, userId)
+    }
+
     protected async saveEditorSceneUnlocked(
         metahubId: string,
         projectId: string,
         sceneId: string,
-        input: {
+        input: EditorSceneMetadataInput & {
             payload: PlayCanvasEditorScenePayload
             expectedCurrentChecksum?: string | null
+            synchronizeRealtimeScene?: () => Promise<void>
         },
         userId: string,
-        executor: DbExecutor
+        executor: DbExecutor,
+        bindingContext: EditorSceneBindingReconcileContext = {}
     ): Promise<{ scene: PlayCanvasScene & { version: number }; checksum: string | null }> {
+        if (input.synchronizeRealtimeScene && typeof executor.registerTransactionOutcomeHook !== 'function') {
+            throw new MetahubDomainError({
+                message: 'PlayCanvas Editor scene synchronization requires a transaction outcome hook',
+                statusCode: 503,
+                code: 'SCHEMA_SYNC_FAILED',
+                details: { messageCode: 'playcanvas.editorRealtime.transactionOutcomeHookRequired' }
+            })
+        }
+        const metadataInput = normalizeEditorSceneMetadataInput(input)
         const schemaName = await this.resolveSchemaName(metahubId)
         await this.requireProject(schemaName, projectId, executor)
-        const payload = normalizeEditorCompatibilityScenePayloadForSave(input.payload)
+        const payload = normalizeEditorCompatibilityScenePayloadForSave(input.payload, this.projectEditorSceneMetadata)
         const existing = await findPlayCanvasScene(executor, schemaName, projectId, sceneId)
+        if (!existing && !isUuidV7(sceneId)) {
+            throw new MetahubValidationError('New PlayCanvas scene IDs must use UUID v7')
+        }
         const existingPayloadFile = this.assertScenePayloadFileReference(projectId, existing?.payloadFile)
         const payloadFilePath = existingPayloadFile?.path ?? this.fileService.buildDefaultScenePath(projectId, sceneId)
         const safePath = this.assertEditorScenePayloadPath(projectId, sceneId, payloadFilePath)
@@ -191,8 +371,8 @@ export class PlayCanvasProjectsServiceScenes extends PlayCanvasProjectsServicePr
                 projectId,
                 {
                     id: sceneId,
-                    codename: existing?.codename ?? createCodenameVLC('en', `scene-${sceneId.slice(0, 8)}`),
-                    displayName: existing?.displayName ?? createLocalizedContent('en', 'PlayCanvas Scene'),
+                    codename: metadataInput.codename ?? existing?.codename ?? createCodenameVLC('en', `scene-${sceneId.slice(0, 8)}`),
+                    displayName: metadataInput.displayName ?? existing?.displayName ?? createLocalizedContent('en', 'PlayCanvas Scene'),
                     payloadSchemaVersion: payload.schemaVersion,
                     payload: null,
                     payloadFile: preparedPayloadFile,
@@ -206,9 +386,34 @@ export class PlayCanvasProjectsServiceScenes extends PlayCanvasProjectsServicePr
             if (!prepared) {
                 throw this.metadataUpdateError(projectId, safePath)
             }
-            written = await this.fileService.write(scope, safePath, Buffer.from(JSON.stringify(payload), 'utf8'), {
-                expectedCurrentChecksum: input.expectedCurrentChecksum,
-                mime: 'application/json'
+            written = await writePlayCanvasFileWithOutcome({
+                executor,
+                fileService: this.fileService,
+                scope,
+                sourcePath: safePath,
+                content: Buffer.from(JSON.stringify(payload), 'utf8'),
+                options: {
+                    expectedCurrentChecksum:
+                        input.expectedCurrentChecksum !== undefined
+                            ? input.expectedCurrentChecksum
+                            : previous.exists
+                            ? previous.file.checksum
+                            : null,
+                    mime: 'application/json'
+                },
+                previous,
+                operation: 'scene-payload-write',
+                ...(input.synchronizeRealtimeScene
+                    ? { onCommit: input.synchronizeRealtimeScene, onUnknown: input.synchronizeRealtimeScene }
+                    : {}),
+                resolveUnknown: (recoveryExecutor, writtenChecksum, beforeImage) =>
+                    resolvePlayCanvasFileReferenceOutcome(
+                        recoveryExecutor,
+                        schemaName,
+                        projectId,
+                        [beforeImage.exists ? readyFileReference(safePath, beforeImage.file.checksum) : notReadyFileReference(safePath)],
+                        [readyFileReference(safePath, writtenChecksum)]
+                    )
             })
             const marked = await markPlayCanvasProjectFileReferenceReady(executor, schemaName, projectId, safePath, written, userId)
             if (!marked) {
@@ -218,23 +423,12 @@ export class PlayCanvasProjectsServiceScenes extends PlayCanvasProjectsServicePr
             if (!metadata) {
                 throw this.metadataUpdateError(projectId, safePath)
             }
+            await this.reconcileEditorSceneScriptBindings(schemaName, projectId, sceneId, payload, userId, executor, bindingContext)
             return {
                 scene: metadata,
                 checksum: written.checksum
             }
         } catch (error) {
-            if (written) {
-                await this.rollbackFileWrite(scope, safePath, written.checksum, previous, 'application/json').catch((rollbackError) => {
-                    log.warn('Failed to rollback PlayCanvas editor scene file after save failure', {
-                        metahubId,
-                        schemaName,
-                        projectId,
-                        sceneId,
-                        sourcePath: safePath,
-                        rollbackError
-                    })
-                })
-            }
             if (prepared) {
                 await this.rollbackEditorSceneMetadata(schemaName, projectId, sceneId, existing, prepared.version, userId, executor).catch(
                     (rollbackError) => {
@@ -249,6 +443,13 @@ export class PlayCanvasProjectsServiceScenes extends PlayCanvasProjectsServicePr
                     }
                 )
             }
+            if (isCurrentChecksumMismatch(error)) {
+                throw new MetahubConflictError('PlayCanvas Editor scene changed since it was loaded', {
+                    messageCode: 'playcanvas.editorCompatibility.sceneSaveConflict',
+                    projectId,
+                    sceneId
+                })
+            }
             throw error
         }
     }
@@ -257,18 +458,20 @@ export class PlayCanvasProjectsServiceScenes extends PlayCanvasProjectsServicePr
         metahubId: string,
         projectId: string,
         sceneId: string,
-        input: {
+        input: EditorSceneMetadataInput & {
             requestId: string
             payload: PlayCanvasEditorScenePayload
             expectedCurrentChecksum?: string | null
+            synchronizeRealtimeScene?: () => Promise<void>
         },
         userId: string,
         executor?: DbExecutor
     ): Promise<{ scene: PlayCanvasScene & { version: number }; payload: PlayCanvasEditorScenePayload | null; checksum: string | null }> {
+        const metadataInput = normalizeEditorSceneMetadataInput(input)
         const replayExecutor = executor ?? this.exec
         const schemaName = await this.resolveSchemaName(metahubId)
         const sessionService = new PlayCanvasEditorBridgeSessionService()
-        const payload = normalizeEditorCompatibilityScenePayloadForSave(input.payload)
+        const payload = normalizeEditorCompatibilityScenePayloadForSave(input.payload, this.projectEditorSceneMetadata)
         const replayInput = {
             sessionId: compatibilitySceneSaveSessionId({ metahubId, projectId, sceneId, userId }),
             metahubId,
@@ -277,6 +480,7 @@ export class PlayCanvasProjectsServiceScenes extends PlayCanvasProjectsServicePr
             commandType: COMPATIBILITY_SCENE_SAVE_COMMAND_TYPE,
             fingerprint: hashEditorCompatibilityReplayFingerprint({
                 payload,
+                ...metadataInput,
                 expectedCurrentChecksum: input.expectedCurrentChecksum
             }),
             expiresAt: Date.now() + PLAYCANVAS_EDITOR_BRIDGE_SESSION_TTL_MS,
@@ -294,7 +498,7 @@ export class PlayCanvasProjectsServiceScenes extends PlayCanvasProjectsServicePr
                     : await this.runProjectLifecycleLocked(metahubId, projectId, (lockedExecutor) =>
                           this.readEditorScene(metahubId, projectId, sceneId, userId, lockedExecutor)
                       )
-                if (areEditorScenePayloadsEqual(current.payload, payload)) {
+                if (areEditorScenePayloadsEqual(current.payload, payload) && areEditorSceneMetadataEqual(current.scene, metadataInput)) {
                     const response = {
                         scene: current.scene,
                         payload: current.payload,
@@ -334,9 +538,21 @@ export class PlayCanvasProjectsServiceScenes extends PlayCanvasProjectsServicePr
         }
         try {
             const saveWork = (lockedExecutor: DbExecutor) => {
+                if (input.synchronizeRealtimeScene) {
+                    if (typeof lockedExecutor.registerTransactionOutcomeHook !== 'function') {
+                        throw new MetahubDomainError({
+                            message: 'PlayCanvas Editor scene synchronization requires a transaction outcome hook',
+                            statusCode: 503,
+                            code: 'SCHEMA_SYNC_FAILED',
+                            details: { messageCode: 'playcanvas.editorRealtime.transactionOutcomeHookRequired' }
+                        })
+                    }
+                }
                 const sceneInput = {
                     payload,
-                    expectedCurrentChecksum: input.expectedCurrentChecksum
+                    ...metadataInput,
+                    expectedCurrentChecksum: input.expectedCurrentChecksum,
+                    ...(input.synchronizeRealtimeScene ? { synchronizeRealtimeScene: input.synchronizeRealtimeScene } : {})
                 }
                 // Keep the no-transaction adapter seam overrideable for unit tests and
                 // host integrations, while the real request executor stays inside the

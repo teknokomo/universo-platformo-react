@@ -38,6 +38,18 @@ const normalizeFullResetMode = (value) => {
     throw new Error(`Invalid E2E_FULL_RESET_MODE value: ${value}. Expected 'strict' or 'off'.`)
 }
 
+export const normalizeCleanupMode = (value) => {
+    const normalized = String(value || 'cleanup')
+        .trim()
+        .toLowerCase()
+
+    if (normalized === 'cleanup' || normalized === 'preserve') {
+        return normalized
+    }
+
+    throw new Error(`Invalid E2E_CLEANUP_MODE value: ${value}. Expected 'cleanup' or 'preserve'.`)
+}
+
 const normalizeEnum = (name, value, allowedValues, fallback) => {
     const normalized = String(value || fallback)
         .trim()
@@ -153,6 +165,18 @@ export const assertE2eSupabasePolicyIsSafe = ({ policy, fullResetMode }) => {
 
     if (fullResetMode !== 'off') {
         throw new Error('E2E shared/main Supabase mode requires E2E_FULL_RESET_MODE=off.')
+    }
+}
+
+export const assertE2eCleanupPolicyIsSafe = ({ envTarget, policy, fullResetMode, cleanupMode, preserveRunId }) => {
+    if (cleanupMode !== 'preserve') return
+    if (envTarget !== 'e2e') throw new Error('E2E_CLEANUP_MODE=preserve requires UNIVERSO_ENV_TARGET=e2e.')
+    if (fullResetMode !== 'off') throw new Error('E2E_CLEANUP_MODE=preserve requires E2E_FULL_RESET_MODE=off.')
+    if (policy?.provider !== 'local' || policy?.isolation !== 'dedicated' || policy?.localSupabaseInstance !== 'dedicated') {
+        throw new Error('E2E_CLEANUP_MODE=preserve requires the dedicated local E2E Supabase profile.')
+    }
+    if (typeof preserveRunId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(preserveRunId)) {
+        throw new Error('E2E_CLEANUP_MODE=preserve requires a safe E2E_PRESERVE_RUN_ID.')
     }
 }
 
@@ -273,6 +297,8 @@ export function loadE2eEnvironment() {
     process.env.E2E_TEST_USER_ROLE_CODENAMES = process.env.E2E_TEST_USER_ROLE_CODENAMES || 'User'
     process.env.E2E_TEST_USER_EMAIL_DOMAIN = normalizeEmailDomain(process.env.E2E_TEST_USER_EMAIL_DOMAIN)
     process.env.E2E_FULL_RESET_MODE = normalizeFullResetMode(process.env.E2E_FULL_RESET_MODE)
+    process.env.E2E_CLEANUP_MODE = normalizeCleanupMode(process.env.E2E_CLEANUP_MODE)
+    process.env.E2E_PRESERVE_RUN_ID = process.env.E2E_PRESERVE_RUN_ID?.trim() || ''
     if (e2eSupabasePolicy) {
         process.env.E2E_SUPABASE_PROVIDER = e2eSupabasePolicy.provider
         process.env.E2E_SUPABASE_ISOLATION = e2eSupabasePolicy.isolation
@@ -281,6 +307,13 @@ export function loadE2eEnvironment() {
         process.env.E2E_ALLOW_MAIN_SUPABASE = e2eSupabasePolicy.allowMainSupabase ? 'true' : 'false'
         assertE2eSupabasePolicyIsSafe({ policy: e2eSupabasePolicy, fullResetMode: process.env.E2E_FULL_RESET_MODE })
     }
+    assertE2eCleanupPolicyIsSafe({
+        envTarget,
+        policy: e2eSupabasePolicy,
+        fullResetMode: process.env.E2E_FULL_RESET_MODE,
+        cleanupMode: process.env.E2E_CLEANUP_MODE,
+        preserveRunId: process.env.E2E_PRESERVE_RUN_ID
+    })
     process.env.E2E_SERVER_READY_TIMEOUT_MS = String(parsePositiveInteger(process.env.E2E_SERVER_READY_TIMEOUT_MS, 300000))
     process.env.E2E_SERVER_STOP_TIMEOUT_MS = String(parsePositiveInteger(process.env.E2E_SERVER_STOP_TIMEOUT_MS, 15000))
     process.env.E2E_SERVER_POLL_INTERVAL_MS = String(parsePositiveInteger(process.env.E2E_SERVER_POLL_INTERVAL_MS, 1000))
@@ -316,6 +349,8 @@ export function loadE2eEnvironment() {
         frontendEnvPath,
         baseURL,
         fullResetMode: process.env.E2E_FULL_RESET_MODE,
+        cleanupMode: process.env.E2E_CLEANUP_MODE,
+        preserveRunId: process.env.E2E_PRESERVE_RUN_ID,
         supabaseProvider: e2eSupabasePolicy?.provider ?? null,
         supabaseIsolation: e2eSupabasePolicy?.isolation ?? null,
         localSupabaseStack: e2eSupabasePolicy?.localSupabaseStack ?? null,

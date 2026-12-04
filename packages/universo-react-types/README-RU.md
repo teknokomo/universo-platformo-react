@@ -2,6 +2,10 @@
 
 > 🔧 Основные протоколы и типы ECS домена для Universo Platformo
 
+## Граница извлечения MMOOMM
+
+Пакет сохраняет нейтральные контракты PlayCanvas project/snapshot/manifest и совместимости. Продуктовые MMOOMM-схемы, включая economy, mining, flight, runtime metadata и Visual Linkup, принадлежат извлечённому пакету `@teknokomo/mmoomm-playcanvas` и доступны через его entry point `/contracts`; общие PlayCanvas-домены не должны импортировать продуктовые символы. Дескрипторы источника пакета добавляют проверяемые типы `git` и `local-artifact` без увеличения версии схемы или шаблона.
+
 ## Информация о пакете
 
 | Поле           | Значение                             |

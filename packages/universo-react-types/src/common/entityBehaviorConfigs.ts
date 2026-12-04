@@ -97,8 +97,8 @@ export const documentPostingMovementSchema = z
         targetRegisterCodename: codenameSchema,
         sourceTableCodename: codenameSchema.optional(),
         directionFieldCodename: codenameSchema.optional(),
-        dimensionMappings: z.record(codenameSchema),
-        resourceMappings: z.record(codenameSchema)
+        dimensionMappings: z.record(z.string(), codenameSchema),
+        resourceMappings: z.record(z.string(), codenameSchema)
     })
     .strict()
 export type DocumentPostingMovementConfig = z.infer<typeof documentPostingMovementSchema>

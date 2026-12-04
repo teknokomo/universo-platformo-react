@@ -1,6 +1,8 @@
 import {
     MAX_PUBLIC_APPLICATION_RUNTIME_RESPONSE_BYTES,
     PUBLIC_APPLICATION_RUNTIME_ERROR_CODE,
+    PUBLIC_APPLICATION_RUNTIME_CAPABILITIES_HEADER,
+    PUBLIC_APPLICATION_RUNTIME_CAPABILITY_PLAYCANVAS_CANVAS,
     publicApplicationRuntimeSchema,
     type PublicApplicationRuntime
 } from '@universo-react/types'
@@ -105,7 +107,8 @@ export const getPublicApplicationRuntime = async (
             credentials: 'omit',
             cache: 'no-store',
             headers: {
-                Accept: PUBLIC_RUNTIME_UI_PROBE_ACCEPT
+                Accept: PUBLIC_RUNTIME_UI_PROBE_ACCEPT,
+                [PUBLIC_APPLICATION_RUNTIME_CAPABILITIES_HEADER]: PUBLIC_APPLICATION_RUNTIME_CAPABILITY_PLAYCANVAS_CANVAS
             },
             signal: controller.signal
         })

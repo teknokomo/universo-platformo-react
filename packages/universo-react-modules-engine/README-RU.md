@@ -19,7 +19,7 @@ Compiler и isolated runtime host для опубликованных модул
 
 -   Server execution использует `isolated-vm` с LRU-переиспользованием isolate-ов.
 -   Повторные failures открывают per-bundle circuit breaker на время cooldown window.
--   Embedded-модули могут импортировать только `@universo-react/extension-sdk`; неподдерживаемые static imports, `require()`, dynamic `import()` и `import.meta` завершают compilation с ошибкой.
+-   Embedded-модули могут импортировать только `@universo-react/extension-sdk` или закреплённую нейтральную точку входа `@teknokomo/platformo-react-contracts/extension-sdk`; неподдерживаемые static imports, `require()`, dynamic `import()` и `import.meta` завершают compilation с ошибкой.
 -   Client bundles предназначены для отдельного runtime endpoint client bundle.
 -   Артефакты скриптов PlayCanvas являются ESM-модулями main thread; loader
     опубликованного canvas импортирует их только после проверки checksum.

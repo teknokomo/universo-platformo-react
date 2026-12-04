@@ -2,7 +2,14 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { buildBackendEnv, buildFrontendEnv, derivePostgresEnv, normalizeE2eEmailDomain, readFirstEnvSource } from '../write-env.mjs'
+import {
+    buildBackendEnv,
+    buildFrontendEnv,
+    derivePostgresEnv,
+    normalizeE2eEmailDomain,
+    readFirstEnvSource,
+    summarizeProfile
+} from '../write-env.mjs'
 
 const statusEnv = {
     API_URL: 'http://127.0.0.1:54321',
@@ -13,6 +20,32 @@ const statusEnv = {
 }
 
 describe('local Supabase env writer', () => {
+    it('summarizes credential presence without printing key fragments', () => {
+        const summary = summarizeProfile({
+            backendPath: '/tmp/backend.env',
+            backendSourcePath: null,
+            frontendPath: '/tmp/frontend.env',
+            frontendSourcePath: null,
+            backendEnv: {
+                UNIVERSO_ENV_TARGET: 'e2e',
+                E2E_SUPABASE_PROVIDER: 'local',
+                E2E_SUPABASE_ISOLATION: 'dedicated',
+                SUPABASE_URL: 'http://127.0.0.1:55321',
+                DATABASE_USER: 'postgres',
+                DATABASE_HOST: '127.0.0.1',
+                DATABASE_PORT: '55322',
+                DATABASE_NAME: 'postgres',
+                SUPABASE_ANON_KEY: 'anon-local-key-marker',
+                SERVICE_ROLE_KEY: 'service-role-local-key-marker'
+            }
+        })
+
+        expect(summary).toContain('Anon key: present')
+        expect(summary).toContain('Service role key: present')
+        expect(summary).not.toContain('anon-local-key-marker')
+        expect(summary).not.toContain('service-role-local-key-marker')
+    })
+
     it('derives direct Postgres connection settings from the Supabase CLI DB URL', () => {
         expect(derivePostgresEnv(statusEnv.DB_URL)).toEqual({
             DATABASE_HOST: '127.0.0.1',

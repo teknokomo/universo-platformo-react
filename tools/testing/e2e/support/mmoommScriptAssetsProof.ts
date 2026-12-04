@@ -429,7 +429,6 @@ export type MmoommRuntimeParityTolerance = {
     guardClearance?: number
     /** Skip clearance-magnitude parity when traces omit ship orientation; non-penetration remains asserted. */
     compareGuardClearance?: boolean
-    elapsedMs?: number
     sampleIntervalMs?: number
     /** Maximum bounded start-time skew compensated during trace comparison. */
     maxAlignmentMs?: number
@@ -460,7 +459,6 @@ export const expectMmoommRuntimeTraceWithinTolerance = (
     const cameraPitch = options.cameraPitch ?? 0.02
     const guardClearance = options.guardClearance ?? 0.5
     const compareGuardClearance = options.compareGuardClearance ?? true
-    const elapsedMs = options.elapsedMs ?? 40
     const sampleIntervalMs = options.sampleIntervalMs ?? MMOOMM_RUNTIME_BASELINE_INTERVAL_MS
     // The server-authoritative tick may acknowledge a click several frames
     // after the browser starts sampling. A one-second ceiling keeps that
@@ -469,8 +467,8 @@ export const expectMmoommRuntimeTraceWithinTolerance = (
     const maxAlignmentMs = options.maxAlignmentMs ?? 1_000
 
     expect(candidate.samples.length, `${label} must preserve the baseline sample count`).toBe(baseline.samples.length)
-    assertTraceCadence(baseline, sampleIntervalMs, elapsedMs, `${label} baseline`)
-    assertTraceCadence(candidate, sampleIntervalMs, elapsedMs, `${label} candidate`)
+    assertMmoommRuntimeTraceCadence(baseline, sampleIntervalMs, `${label} baseline`)
+    assertMmoommRuntimeTraceCadence(candidate, sampleIntervalMs, `${label} candidate`)
     const sampleCount = Math.min(baseline.samples.length, candidate.samples.length)
     const baselineScreenAnchor = baseline.samples.find((sample) => sample.shipScreen)?.shipScreen ?? null
     const candidateScreenAnchor = candidate.samples.find((sample) => sample.shipScreen)?.shipScreen ?? null
@@ -643,24 +641,55 @@ const sampleAtElapsed = (trace: MmoommRuntimeParityTrace, elapsedMs: number): Mm
     }
 }
 
-const assertTraceCadence = (trace: MmoommRuntimeParityTrace, sampleIntervalMs: number, elapsedMs: number, label: string) => {
-    // Browser timers are best-effort under a loaded WebGL tab. Keep a bounded
-    // allowance while still rejecting stalled traces and sub-frame bursts.
-    const cadenceToleranceMs = Math.max(elapsedMs, 75)
+export const assertMmoommRuntimeTraceCadence = (trace: MmoommRuntimeParityTrace, sampleIntervalMs: number, label: string) => {
+    // Browser timers can deliver one callback late under WebGL load and the
+    // next callback early to catch up. Accept a sub-half interval only when it
+    // is isolated and the adjacent two-interval window still spans two target
+    // cadences. The median and upper bound continue to reject sustained drift.
+    const minimumIntervalMs = Math.max(1, Math.floor(sampleIntervalMs * 0.5))
+    const minimumCompensatedIntervalMs = Math.max(1, Math.floor(sampleIntervalMs * 0.4))
     expect(trace.samples.length, `${label} must contain samples before cadence validation`).toBeGreaterThan(1)
     expect(trace.samples[0]?.elapsedMs, `${label} first sample elapsed time must be non-negative`).toBeGreaterThanOrEqual(0)
+    const intervals: number[] = []
     for (let index = 1; index < trace.samples.length; index += 1) {
         const previous = trace.samples[index - 1]
         const current = trace.samples[index]
         const interval = current.elapsedMs - previous.elapsedMs
         expect(current.elapsedMs, `${label} sample elapsed times must be strictly increasing`).toBeGreaterThan(previous.elapsedMs)
-        expect(interval, `${label} sample ${index} must respect the ${sampleIntervalMs}ms sampling cadence`).toBeGreaterThanOrEqual(
-            Math.max(1, sampleIntervalMs - cadenceToleranceMs)
-        )
-        expect(interval, `${label} sample ${index} must respect the sampling cadence`).toBeLessThanOrEqual(
-            sampleIntervalMs + cadenceToleranceMs
-        )
+        expect(interval, `${label} sample ${index} must not skip multiple cadence windows`).toBeLessThanOrEqual(sampleIntervalMs * 2)
+        if (interval < minimumIntervalMs) {
+            expect(interval, `${label} sample ${index} must not be a burst sample`).toBeGreaterThanOrEqual(minimumCompensatedIntervalMs)
+
+            const previousInterval = index > 1 ? previous.elapsedMs - trace.samples[index - 2].elapsedMs : null
+            const nextInterval = index + 1 < trace.samples.length ? trace.samples[index + 1].elapsedMs - current.elapsedMs : null
+            expect(
+                [previousInterval, nextInterval]
+                    .filter((neighbor): neighbor is number => neighbor !== null)
+                    .every((neighbor) => neighbor >= minimumIntervalMs),
+                `${label} sample ${index} early timer interval must not be adjacent to another burst sample`
+            ).toBe(true)
+
+            const compensatedWindows = [
+                index > 1 ? current.elapsedMs - trace.samples[index - 2].elapsedMs : null,
+                index + 1 < trace.samples.length ? trace.samples[index + 1].elapsedMs - previous.elapsedMs : null
+            ]
+            expect(
+                compensatedWindows.some(
+                    (windowMs) => windowMs !== null && windowMs >= sampleIntervalMs * 1.75 && windowMs <= sampleIntervalMs * 2.25
+                ),
+                `${label} sample ${index} early timer interval must be offset by an adjacent late timer interval`
+            ).toBe(true)
+        }
+        intervals.push(interval)
     }
+    const sortedIntervals = [...intervals].sort((left, right) => left - right)
+    const medianInterval = sortedIntervals[Math.floor(sortedIntervals.length / 2)]
+    expect(medianInterval, `${label} median sampling cadence must stay near ${sampleIntervalMs}ms`).toBeGreaterThanOrEqual(
+        sampleIntervalMs * 0.75
+    )
+    expect(medianInterval, `${label} median sampling cadence must stay near ${sampleIntervalMs}ms`).toBeLessThanOrEqual(
+        sampleIntervalMs * 1.25
+    )
 }
 
 type ClosestTraceSample = {

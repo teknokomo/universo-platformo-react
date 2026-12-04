@@ -35,6 +35,16 @@ Non-negotiable runtime UI rules:
 
 When work affects PlayCanvas Editor integrations, asset processing, scripting components, realtime ShareDB servers, or backend controllers, use the project-local skills `.agents/skills/playcanvas-editor-*`.
 
+# MMOOMM Extraction Boundary
+
+MMOOMM product authoring, scenes, scripts, runtime modules, server policy and product contracts live in `universo-mmoomm-playcanvas`. Neutral React/Express/PlayCanvas/extension contracts live in `universo-platformo-react-contracts`. Platformo remains the identity, permission, workspace, PostgreSQL/ledger, publication, Editor compatibility and trusted-adapter host.
+
+-   Do not reintroduce MMOOMM source copies, the former Platformo generator, builtin script copies or a second script-binding writer.
+-   Product sources enter Platformo only through the trusted product adapter with an exact revision, protocol, Schema fingerprint and SHA-256 integrity.
+-   Scene JSON is the only script-binding authority; duplicate or orphan bindings must fail closed.
+-   Use `pnpm test:mmoomm-extraction:shadow-unit`, `pnpm test:e2e:mmoomm-app-gate:local-supabase` or the focused browser specs instead of `pnpm dev`.
+-   Browser evidence requires EN/RU, light/dark, desktop/tablet/mobile, keyboard paths and no page-level horizontal overflow.
+
 # Thermos Review Quality Gate
 
 For all code modifications, code reviews, final QA passes, or when the user requests an autoreview, apply the Thermos Rubrics via the `autoreview` tool with `.agents/skills/thermos*`.

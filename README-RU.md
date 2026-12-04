@@ -6,7 +6,7 @@
 
 # Universo Platformo React
 
-[![Version](https://img.shields.io/badge/version-0.91.0--alpha-blue)](https://github.com/teknokomo/universo-platformo-react)
+[![Version](https://img.shields.io/badge/version-0.92.0--alpha-blue)](https://github.com/teknokomo/universo-platformo-react)
 [![License: Omsk Open License](https://img.shields.io/badge/license-Omsk%20Open%20License-green)](LICENSE.md)
 
 **Внимание, пожалуйста, прочитайте это внимательно.**
@@ -63,7 +63,7 @@ Universo Platformo React — это текущая эталонная реали
 
 ## Текущий статус
 
-**Текущая версия**: 0.91.0-alpha (Ноябрь 2026). Проект остаётся в альфа-стадии и готовится к более стабильной бета-фазе.
+**Текущая версия**: 0.92.0-alpha (Декабрь 2026). Проект остаётся в альфа-стадии и готовится к более стабильной бета-фазе.
 
 ## Технологический стек
 
@@ -129,6 +129,12 @@ Universo MMOOMM планируется как крупная многополь�
 симулятора уже доступна с торговой экономикой и добычным циклом астероидов
 (серверно-авторитетные операции добычи поверх ledger-регистров); см.
 [руководства MMOOMM](docs/ru/SUMMARY.md).
+
+## Извлечение MMOOMM PlayCanvas в отдельный репозиторий
+
+Канонические продуктовые исходники, детерминированный generator plan, runtime и server policy находятся в [universo-mmoomm-playcanvas](https://github.com/teknokomo/universo-mmoomm-playcanvas). Platformo сохраняет идентичность, права, snapshot envelope, публикацию, инфраструктуру БД/ledger'ов, Colyseus auth/transport и каноническую MUI runtime shell. Нейтральные shared contracts потребляются из [universo-platformo-react-contracts](https://github.com/teknokomo/universo-platformo-react-contracts) по фиксированным ревизиям; на этом этапе package registry publication не выполняется.
+
+Локальная проверка использует `pnpm run test:e2e:mmoomm-shadow-generator:local-supabase` на выделенном minimal Supabase profile. Product repository предоставляет `mmoomm-generator`, ограниченный `mmoomm-bundle-archive` transport и anchored `mmoomm-bundle` write-back. Команды, требования к integrity и явные ограничения доказательств описаны в [тестировании и evidence](docs/ru/platform/mmoomm-extraction-testing.md). Для этих gates не используйте `pnpm dev`.
 
 ## Функциональность Universo Kiberplano (в планах)
 
@@ -241,6 +247,14 @@ pnpm start:local-supabase
 ```bash
 pnpm start:allclean:local-supabase:minimal
 ```
+
+Чтобы запустить извлечённый продукт MMOOMM из соседнего репозитория `universo-mmoomm-playcanvas`, не сбрасывая локальную базу, выполните:
+
+```bash
+pnpm run start:mmoomm:local-supabase:minimal
+```
+
+Для первого запуска или запуска без очистки на новом checkout добавьте `-- --install`; команда all-clean и так переустанавливает зависимости обоих репозиториев. Полный сценарий, включая импорт канонического fixture `metahubs-mmoomm-shadow-snapshot.json`, описан в [руководстве по извлечению MMOOMM](docs/ru/platform/mmoomm-extraction-testing.md).
 
 Для ручной локальной разработки Supabase Studio доступна по адресу [http://127.0.0.1:54323](http://127.0.0.1:54323). E2E-тесты не используют этот экземпляр разработки: они могут запускать отдельный локальный профиль Supabase с API `55321`, Postgres `55322` и Studio `55323`:
 

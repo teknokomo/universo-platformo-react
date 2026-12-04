@@ -30,10 +30,10 @@ const RegisterSchema = z.object({
     email: z.string().email().max(320),
     password: z.string().min(6).max(1024),
     termsAccepted: z.literal(true, {
-        errorMap: () => ({ message: 'Terms of Service must be accepted' })
+        error: 'Terms of Service must be accepted'
     }),
     privacyAccepted: z.literal(true, {
-        errorMap: () => ({ message: 'Privacy Policy must be accepted' })
+        error: 'Privacy Policy must be accepted'
     }),
     captchaToken: z.string().optional()
 })
@@ -177,7 +177,7 @@ export const createAuthRouter: RouterFactory = (csrfProtection, loginLimiter, op
 
         const parsed = RegisterSchema.safeParse(req.body)
         if (!parsed.success) {
-            const firstError = parsed.error.errors[0]?.message || 'Invalid payload'
+            const firstError = parsed.error.issues[0]?.message || 'Invalid payload'
             return res.status(400).json({ error: firstError })
         }
 

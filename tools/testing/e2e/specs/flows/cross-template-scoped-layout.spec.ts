@@ -1076,7 +1076,7 @@ test('@flow @combined @cross-template @authoring covers localized layout CRUD, r
         await expectNoTechnicalLeakage(initialCreateDialog, { label: 'Initial create layout dialog', checkUuidSubstrings: true })
         await initialCreateDialog.getByRole('button', { name: 'Create layout', exact: true }).click()
         await expect(initialCreateDialog.getByText('Enter a layout name.', { exact: true })).toBeVisible()
-        await expectLocalizedValidation(initialCreateDialog, 'en', { label: 'Create layout validation' })
+        await expectLocalizedValidation(initialCreateDialog, 'en', { label: 'Create layout validation', requireMessage: true })
 
         await applyBrowserPreferences(page, { language: 'ru' })
         await page.reload()
@@ -1089,7 +1089,7 @@ test('@flow @combined @cross-template @authoring covers localized layout CRUD, r
         })
         await russianCreateDialog.getByRole('button', { name: 'Создать макет', exact: true }).click()
         await expect(russianCreateDialog.getByText('Введите название макета.', { exact: true })).toBeVisible()
-        await expectLocalizedValidation(russianCreateDialog, 'ru', { label: 'Russian create layout validation' })
+        await expectLocalizedValidation(russianCreateDialog, 'ru', { label: 'Russian create layout validation', requireMessage: true })
         await page.screenshot({
             path: testInfo.outputPath('application-layout-create-validation-ru.png'),
             animations: 'disabled'

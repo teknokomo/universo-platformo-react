@@ -86,7 +86,7 @@ const effectiveWorkspaceWidgetConfigSchema = z.object({
     widgetKey: z.string().min(1),
     zone: applicationLayoutZoneSchema,
     semanticRegion: layoutSemanticRegionSchema,
-    config: z.record(z.unknown()),
+    config: z.record(z.string(), z.unknown()),
     cellStylePolicy: interpretationNetworkCellStylePolicySchema,
     layoutToken: z.string().min(1)
 })

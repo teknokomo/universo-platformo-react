@@ -128,7 +128,8 @@ describe('read-only public Interpretation Network composition', () => {
         expect(screen.getByRole('button', { name: /City guide/ })).toBeVisible()
         expect(screen.getByRole('button', { name: /Visitor notes/ })).toBeVisible()
         expect(screen.queryByRole('heading', { name: 'City guide' })).not.toBeInTheDocument()
-    })
+        // Full-suite worker load pushes this composition past the 5 s default.
+    }, 20_000)
 
     it('uses the configured single-system workspace and matrix presentation in read-only mode', async () => {
         const { user } = setup('en', true, {

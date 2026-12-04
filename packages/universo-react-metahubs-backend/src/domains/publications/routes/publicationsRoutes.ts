@@ -3,17 +3,22 @@ import type { RateLimitRequestHandler } from 'express-rate-limit'
 import type { DbExecutor } from '../../../utils'
 import { asyncHandler } from '../../shared'
 import { createPublicationsController } from '../controllers/publicationsController'
+import type { PlayCanvasRuntimeManifestMetadataNormalizer } from '../../playcanvas-projects/services/playCanvasRuntimeManifestMetadata'
+import { createSnapshotImportJsonBodyParser } from '../../shared/routeScopedJsonBodyParsers'
 
 export function createPublicationsRoutes(
     ensureAuth: RequestHandler,
     getDbExecutor: () => DbExecutor,
     readLimiter: RateLimitRequestHandler,
-    writeLimiter: RateLimitRequestHandler
+    writeLimiter: RateLimitRequestHandler,
+    csrfProtection: RequestHandler,
+    normalizeRuntimeManifestMetadata?: PlayCanvasRuntimeManifestMetadataNormalizer
 ): Router {
     const router = Router({ mergeParams: true })
     router.use(ensureAuth)
 
-    const ctrl = createPublicationsController(getDbExecutor)
+    const ctrl = createPublicationsController(getDbExecutor, normalizeRuntimeManifestMetadata)
+    const snapshotImportBodyParser = createSnapshotImportJsonBodyParser()
 
     // List available publications (no metahub membership needed)
     router.get('/publications/available', readLimiter, asyncHandler(ctrl.listAvailable))
@@ -62,7 +67,13 @@ export function createPublicationsRoutes(
     router.get('/metahub/:metahubId/publication/:publicationId/versions/:versionId/export', readLimiter, asyncHandler(ctrl.exportVersion))
 
     // Import version from snapshot bundle
-    router.post('/metahub/:metahubId/publication/:publicationId/versions/import', writeLimiter, asyncHandler(ctrl.importVersion))
+    router.post(
+        '/metahub/:metahubId/publication/:publicationId/versions/import',
+        writeLimiter,
+        snapshotImportBodyParser,
+        csrfProtection,
+        asyncHandler(ctrl.importVersion)
+    )
 
     // Update version
     router.patch('/metahub/:metahubId/publication/:publicationId/versions/:versionId', writeLimiter, asyncHandler(ctrl.updateVersion))

@@ -19,7 +19,7 @@ import {
     expectMmoommVisualLinkupVariantLegendUsable
 } from './mmoommRuntimeProof.canvas'
 import {
-    MMOOMM_CANVAS_LABEL,
+    MMOOMM_CANVAS_LABEL_BY_LOCALE,
     MMOOMM_MOVE_TO_TARGET_BUTTON_NAME,
     MMOOMM_REALTIME_CONNECTED_STATUS_TEXT,
     MMOOMM_RESET_CAMERA_BUTTON_NAME,
@@ -43,6 +43,10 @@ import {
 
 export interface MmoommRuntimeProofOptions {
     checkViewportMatrix?: boolean
+    /** Reuse the route reached through a visible application link instead of navigating by id. */
+    skipNavigation?: boolean
+    /** Open the responsive navigation drawer through its touch target before checking its links. */
+    openMobileNavigation?: boolean
     /**
      * Require a browser client runtime module in addition to the PlayCanvas
      * script-assets runtime. MMOOMM app snapshots intentionally use the
@@ -52,19 +56,41 @@ export interface MmoommRuntimeProofOptions {
     expectClientRuntimeModule?: boolean
     label?: string
     locale?: 'en' | 'ru'
+    welcomePageCodename?: string
+    welcomePageHeading?: string
+    overviewTitle?: { en: string; ru: string }
+    welcomeSectionName?: { en: string; ru: string }
+    spaceSectionName?: { en: string; ru: string }
+    visualLabSectionName?: { en: string; ru: string }
+    hiddenNavigationObjectNames?: Array<{ en: string; ru: string }>
+    navigationItems?: Array<{ label: { en: string; ru: string }; family: string }>
 }
 
-const expectMmoommRuntimeLocaleLabels = async (page: Page, widget: Locator, canvas: Locator, locale: 'en' | 'ru', label: string) => {
+const expectMmoommRuntimeLocaleLabels = async (
+    page: Page,
+    widget: Locator,
+    canvas: Locator,
+    locale: 'en' | 'ru',
+    label: string,
+    options: MmoommRuntimeProofOptions
+) => {
     const navigation = getMmoommNavigation(page)
-    for (const name of ['Flight Ship', 'Flight Station']) {
+    const hiddenNames = options.hiddenNavigationObjectNames?.map((name) => name[locale]) ?? ['Flight Ship', 'Flight Station']
+    for (const name of hiddenNames) {
         await expect(
             navigation.getByRole('link', { name, exact: true }),
             `${label} must keep ordinary Objects out of the generated primary navigation`
         ).toHaveCount(0)
     }
     if (locale === 'ru') {
-        await expect(getMmoommNavigationItem(page, 'Добро пожаловать'), `${label} must expose the Russian welcome menu item`).toBeVisible()
-        await expect(getMmoommNavigationItem(page, 'Космос'), `${label} must expose the Russian space menu item`).toBeVisible()
+        await expect(
+            getMmoommNavigationItem(page, options.welcomeSectionName?.ru ?? 'Добро пожаловать'),
+            `${label} must expose the Russian welcome menu item`
+        ).toBeVisible()
+        await expect(
+            getMmoommNavigationItem(page, options.spaceSectionName?.ru ?? 'Космос'),
+            `${label} must expose the Russian space menu item`
+        ).toBeVisible()
         await expect(canvas, `${label} canvas must expose a Russian accessible name`).toHaveAttribute(
             'aria-label',
             'Интерактивная 3D-сцена полёта'
@@ -81,34 +107,77 @@ const expectMmoommRuntimeLocaleLabels = async (page: Page, widget: Locator, canv
             await expect(widget.getByRole('button', { name }), `${label} must expose Russian control "${name}"`).toBeVisible()
         }
     } else {
-        await expect(getMmoommNavigationItem(page, 'Welcome'), `${label} must expose the English welcome menu item`).toBeVisible()
-        await expect(getMmoommNavigationItem(page, 'Space'), `${label} must expose the English space menu item`).toBeVisible()
+        await expect(
+            getMmoommNavigationItem(page, options.welcomeSectionName?.en ?? 'Welcome'),
+            `${label} must expose the English welcome menu item`
+        ).toBeVisible()
+        await expect(
+            getMmoommNavigationItem(page, options.spaceSectionName?.en ?? 'Space'),
+            `${label} must expose the English space menu item`
+        ).toBeVisible()
     }
 }
 
 export const expectMmoommRuntimeReady = async (page: Page, applicationId: string, options: MmoommRuntimeProofOptions = {}) => {
     const label = options.label ?? 'MMOOMM app snapshot runtime'
     const locale = options.locale ?? 'en'
-    await page.goto(`/a/${applicationId}`)
-    await expectMmoommGeneratedNavigation(page, locale, label)
-    await expectMmoommOverviewTitle(page, locale, label)
-    const welcomeNavigationItem = getMmoommNavigationItem(page, MMOOMM_WELCOME_BUTTON_NAME)
+    const navigationLabels =
+        options.welcomeSectionName || options.spaceSectionName || options.visualLabSectionName
+            ? {
+                  welcome: options.welcomeSectionName?.[locale] ?? (locale === 'ru' ? 'Добро пожаловать' : 'Welcome'),
+                  space: options.spaceSectionName?.[locale] ?? (locale === 'ru' ? 'Космос' : 'Space'),
+                  visualLab: options.visualLabSectionName?.[locale] ?? (locale === 'ru' ? 'Визуальная лаборатория' : 'Visual Linkup Lab')
+              }
+            : undefined
+    if (!options.skipNavigation) await page.goto(`/a/${applicationId}`)
+    const mobileNavigationOpener = options.openMobileNavigation ? page.getByRole('button', { name: /^(Open menu|Открыть меню)$/i }) : null
+    if (mobileNavigationOpener) {
+        await expect(mobileNavigationOpener, `${label} must expose the mobile navigation opener`).toBeVisible()
+        await mobileNavigationOpener.tap()
+    }
+    await expectMmoommGeneratedNavigation(
+        page,
+        locale,
+        label,
+        navigationLabels,
+        options.navigationItems?.map((item) => ({ label: item.label[locale], family: item.family })),
+        options.hiddenNavigationObjectNames?.map((name) => name[locale])
+    )
+    if (mobileNavigationOpener) {
+        await page.keyboard.press('Escape')
+        await expect(mobileNavigationOpener, `${label} mobile navigation drawer must close and restore focus`).toHaveAttribute(
+            'aria-expanded',
+            'false'
+        )
+    }
+    await expectMmoommOverviewTitle(page, locale, label, options.overviewTitle?.[locale])
+    const welcomeNavigationItem = getMmoommNavigationItem(page, options.welcomeSectionName?.[locale] ?? MMOOMM_WELCOME_BUTTON_NAME)
+    if (mobileNavigationOpener) {
+        await mobileNavigationOpener.tap()
+        await expect(getMmoommNavigation(page), `${label} mobile drawer must reopen before selecting its Welcome Page`).toBeVisible()
+    }
     await expect(welcomeNavigationItem, `${label} must have one Welcome Page link`).toHaveCount(1)
     await expect(welcomeNavigationItem).toBeVisible({ timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT })
     await welcomeNavigationItem.click()
     await page.waitForURL(
-        (url) => url.searchParams.get('targetKind') === 'page' && url.searchParams.get('entityTypeCodename') === 'WelcomePage',
+        (url) =>
+            url.searchParams.get('targetKind') === 'page' &&
+            url.searchParams.get('entityTypeCodename') === (options.welcomePageCodename ?? 'WelcomePage'),
         { timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT }
     )
     const welcomePageBlocks = page.getByTestId('runtime-page-blocks')
     const welcomePageHeading = welcomePageBlocks.getByRole('heading', {
-        name: MMOOMM_WELCOME_PAGE_BLOCK_TEXT_BY_LOCALE[locale],
+        name: options.welcomePageHeading ?? MMOOMM_WELCOME_PAGE_BLOCK_TEXT_BY_LOCALE[locale],
         exact: true
     })
     await expect(welcomePageHeading, `${label} must render the ${locale} welcome-page heading exactly once`).toHaveCount(1)
     await expect(welcomePageHeading).toBeVisible()
     await expect(page.getByTestId('playcanvas-canvas-widget')).toHaveCount(0)
-    await openMmoommSpaceSection(page)
+    if (mobileNavigationOpener) {
+        await mobileNavigationOpener.tap()
+        await expect(getMmoommNavigation(page), `${label} mobile drawer must open before selecting Space`).toBeVisible()
+    }
+    await openMmoommSpaceSection(page, options.spaceSectionName?.[locale])
 
     const widget = page.getByTestId('playcanvas-canvas-widget')
     await expect(widget).toBeVisible({ timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT })
@@ -131,9 +200,9 @@ export const expectMmoommRuntimeReady = async (page: Page, applicationId: string
     await expect(canvas).not.toHaveAttribute('data-realtime-status', 'version_mismatch')
     await expectMmoommCanvasPainted(page, canvas)
     await expectMmoommCanvasToFillAvailableViewport(page, canvas, label)
-    await expectMmoommRuntimeControlAccessibleNames(widget, canvas, label)
+    await expectMmoommRuntimeControlAccessibleNames(widget, canvas, label, options.locale ?? 'en')
     if (options.locale) {
-        await expectMmoommRuntimeLocaleLabels(page, widget, canvas, options.locale, label)
+        await expectMmoommRuntimeLocaleLabels(page, widget, canvas, options.locale, label, options)
     }
     await expectMmoommCameraClipEvidence(canvas, label)
     await widget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME }).click()
@@ -141,7 +210,7 @@ export const expectMmoommRuntimeReady = async (page: Page, applicationId: string
     await widget.getByRole('button', { name: MMOOMM_STOP_BUTTON_NAME }).click()
     await expect(canvas).toHaveAttribute('data-last-intent-kind', 'stop', { timeout: 15_000 })
     await expectMmoommCameraControlsResponsive(page, widget, canvas, label)
-    await expectMmoommCanvasKeyboardFocus(page, canvas, label)
+    await expectMmoommCanvasKeyboardFocus(page, canvas, label, { verifyFlightActions: true })
     await expectMmoommCanvasContained(widget, canvas, label)
     await expectMmoommRuntimeNoTechnicalLeakage(widget, label)
     await expectNoPageHorizontalOverflow(page, label)
@@ -170,13 +239,30 @@ export const expectMmoommVisualLinkupLabRuntimeReady = async (
     const label = options.label ?? 'MMOOMM Visual Linkup Lab runtime'
     await page.goto(`/a/${applicationId}`)
     const locale = options.locale ?? 'en'
-    await expectMmoommGeneratedNavigation(page, locale, label)
-    await expect(getMmoommNavigationItem(page, MMOOMM_WELCOME_BUTTON_NAME)).toBeVisible({ timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT })
-    await expect(getMmoommNavigationItem(page, MMOOMM_VISUAL_LINKUP_LAB_BUTTON_NAME)).toBeVisible({
+    const navigationLabels =
+        options.welcomeSectionName || options.spaceSectionName || options.visualLabSectionName
+            ? {
+                  welcome: options.welcomeSectionName?.[locale] ?? (locale === 'ru' ? 'Добро пожаловать' : 'Welcome'),
+                  space: options.spaceSectionName?.[locale] ?? (locale === 'ru' ? 'Космос' : 'Space'),
+                  visualLab: options.visualLabSectionName?.[locale] ?? (locale === 'ru' ? 'Визуальная лаборатория' : 'Visual Linkup Lab')
+              }
+            : undefined
+    await expectMmoommGeneratedNavigation(
+        page,
+        locale,
+        label,
+        navigationLabels,
+        options.navigationItems?.map((item) => ({ label: item.label[locale], family: item.family })),
+        options.hiddenNavigationObjectNames?.map((name) => name[locale])
+    )
+    await expect(getMmoommNavigationItem(page, options.welcomeSectionName?.[locale] ?? MMOOMM_WELCOME_BUTTON_NAME)).toBeVisible({
         timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
     })
+    await expect(getMmoommNavigationItem(page, options.visualLabSectionName?.[locale] ?? MMOOMM_VISUAL_LINKUP_LAB_BUTTON_NAME)).toBeVisible(
+        { timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT }
+    )
     await expect(page.getByTestId('playcanvas-canvas-widget')).toHaveCount(0)
-    await openMmoommVisualLinkupLabSection(page)
+    await openMmoommVisualLinkupLabSection(page, options.visualLabSectionName?.[locale])
 
     const widget = page.getByTestId('playcanvas-canvas-widget')
     await expect(widget).toBeVisible({ timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT })
@@ -195,16 +281,27 @@ export const expectMmoommVisualLinkupLabRuntimeReady = async (
     const variantEvidence = await expectMmoommVisualLinkupVariantLegendUsable(page, widget, canvas, label, options.locale ?? 'en')
     await expectMmoommVisualLinkupDistinctMaterialEvidence(canvas, label, variantEvidence)
     await expectMmoommCanvasToFillAvailableViewport(page, canvas, label)
-    await expect(canvas, `${label} canvas must expose a localized accessible name`).toHaveAttribute('aria-label', MMOOMM_CANVAS_LABEL)
-    await expect(widget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME })).toBeDisabled()
-    await expect(widget.getByRole('button', { name: MMOOMM_STOP_BUTTON_NAME })).toBeDisabled()
+    await expect(canvas, `${label} canvas must expose its ${locale} accessible name`).toHaveAttribute(
+        'aria-label',
+        MMOOMM_CANVAS_LABEL_BY_LOCALE[locale]
+    )
+    await expect(
+        widget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME }),
+        `${label} script-free visual lab must not expose gameplay movement controls`
+    ).toHaveCount(0)
+    await expect(
+        widget.getByRole('button', { name: MMOOMM_STOP_BUTTON_NAME }),
+        `${label} script-free visual lab must not expose gameplay movement controls`
+    ).toHaveCount(0)
     await expect(widget.getByRole('button', { name: MMOOMM_RESET_CAMERA_BUTTON_NAME })).toBeVisible()
     await expect(widget.getByRole('button', { name: MMOOMM_ZOOM_IN_BUTTON_NAME })).toBeVisible()
     await expect(widget.getByRole('button', { name: MMOOMM_ZOOM_OUT_BUTTON_NAME })).toBeVisible()
     await expect(widget.getByRole('button', { name: MMOOMM_ROTATE_LEFT_BUTTON_NAME })).toBeVisible()
     await expect(widget.getByRole('button', { name: MMOOMM_ROTATE_RIGHT_BUTTON_NAME })).toBeVisible()
     await expectMmoommVisualLabCameraControlsResponsive(page, widget, canvas, label)
-    await expectMmoommCanvasKeyboardFocus(page, canvas, label)
+    await expectMmoommCanvasKeyboardFocus(page, canvas, label, {
+        tabStopsBeforeCanvas: widget.getByTestId(/^playcanvas-widget-choice-visual-variants-/)
+    })
     await expectMmoommCanvasContained(widget, canvas, label)
     await expectMmoommRuntimeNoTechnicalLeakage(widget, label)
     await expectNoPageHorizontalOverflow(page, label)
@@ -257,31 +354,52 @@ export const expectMmoommUnauthorizedRuntime = async (
         if (options.locale) {
             await applyBrowserPreferences(page, { language: options.locale })
         }
-        await page.route('**/matchmake/joinOrCreate/fixed_tick_scene', async (route) => {
-            await route.fulfill({
-                status: 403,
-                contentType: 'application/json',
-                body: JSON.stringify({ error: 'forbidden' })
-            })
-        })
-        await page.goto(`/a/${applicationId}`)
-        await openMmoommSpaceSection(page)
+        // A non-member sees either the read-only application's unavailable
+        // state or the canvas-level realtime denial. The server-side 403 is
+        // separately proved by expectMmoommAuthenticatedNonMemberMatchmakeRejected().
+        await page.goto(`/a/${applicationId}?targetKind=object&entityTypeCodename=FlightWorld&locale=${options.locale ?? 'en'}`)
         const widget = page.getByTestId('playcanvas-canvas-widget')
         const canvas = page.getByTestId('playcanvas-canvas')
-        await expect(canvas).toHaveAttribute('data-realtime-status', 'unauthorized', { timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT })
-        if (options.locale === 'ru') {
-            await expect(
-                widget.getByText('Управление в реальном времени недоступно для вашей учётной записи.', { exact: true })
-            ).toBeVisible()
+        const main = page.getByRole('main')
+        const locale = options.locale ?? 'en'
+        const unauthorizedMessage = widget.getByText(
+            locale === 'ru'
+                ? 'Управление в реальном времени недоступно для вашей учётной записи.'
+                : 'Realtime control is not available for your account.',
+            { exact: true }
+        )
+        const unavailableMessage = page
+            .getByRole('alert')
+            .getByText(locale === 'ru' ? 'Приложение сейчас недоступно.' : 'This application is currently unavailable.', {
+                exact: true
+            })
+        await expect
+            .poll(
+                async () => {
+                    if (await unauthorizedMessage.isVisible().catch(() => false)) return 'realtime-denied'
+                    if (await unavailableMessage.isVisible().catch(() => false)) return 'application-unavailable'
+                    return 'loading'
+                },
+                {
+                    timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT,
+                    message: `The non-member route must show a localized realtime denial or application-unavailable state (${locale})`
+                }
+            )
+            .toMatch(/^(realtime-denied|application-unavailable)$/u)
+        if (await unauthorizedMessage.isVisible().catch(() => false)) {
+            await expect(widget).toBeVisible()
+            await expect(canvas).toBeVisible()
+            await expect(canvas).toHaveAttribute('data-realtime-status', 'unauthorized', { timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT })
+            const moveButtonName = locale === 'ru' ? /лететь к цели/i : MMOOMM_MOVE_TO_TARGET_BUTTON_NAME
+            const stopButtonName = locale === 'ru' ? /остановить/i : MMOOMM_STOP_BUTTON_NAME
+            await expect(widget.getByRole('button', { name: moveButtonName })).toBeDisabled()
+            await expect(widget.getByRole('button', { name: stopButtonName })).toBeDisabled()
+            await expectMmoommRuntimeNoTechnicalLeakage(widget, 'MMOOMM unauthorized runtime widget')
+            await expectMmoommCanvasContained(widget, canvas, 'MMOOMM unauthorized runtime')
         } else {
-            await expect(widget.getByText(/realtime control is not available for your account/i)).toBeVisible()
+            await expect(unavailableMessage).toBeVisible()
+            await expectMmoommRuntimeNoTechnicalLeakage(main, 'MMOOMM unauthorized runtime page')
         }
-        const moveButtonName = options.locale === 'ru' ? /лететь к цели/i : MMOOMM_MOVE_TO_TARGET_BUTTON_NAME
-        const stopButtonName = options.locale === 'ru' ? /остановить/i : MMOOMM_STOP_BUTTON_NAME
-        await expect(widget.getByRole('button', { name: moveButtonName })).toBeDisabled()
-        await expect(widget.getByRole('button', { name: stopButtonName })).toBeDisabled()
-        await expectMmoommRuntimeNoTechnicalLeakage(widget, 'MMOOMM unauthorized runtime widget')
-        await expectMmoommCanvasContained(widget, canvas, 'MMOOMM unauthorized runtime')
         await expectNoPageHorizontalOverflow(page, 'MMOOMM unauthorized runtime')
     } finally {
         await session.context.close()

@@ -1,4 +1,5 @@
 import { Script, createContext } from 'node:vm'
+import { stepFixedTickMovement } from '@universo-react/colyseus-server/movement'
 import { describe, expect, it, vi } from 'vitest'
 import { IsolatePool, IsolatedVmModuleRuntimeHost, ModuleHealthMonitor } from './runtime'
 
@@ -38,6 +39,10 @@ const createFakeIsolatedVmModule = (records: { isolates: Array<{ id: number; dis
             }
 
             async apply() {
+                return undefined
+            }
+
+            applySync() {
                 return undefined
             }
 
@@ -103,6 +108,14 @@ const createNodeVmIsolatedVmModule = () => ({
             }
 
             return await this.value(...(argumentsList ?? []))
+        }
+
+        applySync(_receiver: unknown, argumentsList?: unknown[]) {
+            if (typeof this.value !== 'function') {
+                return undefined
+            }
+
+            return this.value(...(argumentsList ?? []))
         }
 
         release() {
@@ -258,31 +271,38 @@ describe('IsolatedVmModuleRuntimeHost', () => {
         ).resolves.toEqual({ ok: true })
     })
 
-    it('keeps server package movement guards aligned with controlled body extents', async () => {
+    it('bridges embedded fixed-tick movement calls to the canonical implementation', async () => {
         const loadModule = async () => createNodeVmIsolatedVmModule()
         const pool = new IsolatePool(loadModule)
         const host = new IsolatedVmModuleRuntimeHost(pool, new ModuleHealthMonitor(), loadModule)
+        const state = {
+            position: { x: 0, y: 0, z: 0 },
+            velocity: { x: 0, y: 0, z: 0 },
+            target: { x: 5, y: 0, z: 0 },
+            speed: 0
+        }
+        const options = {
+            cruiseSpeed: 5,
+            acceleration: 5,
+            deceleration: 5,
+            arrivalRadius: 0.1,
+            occupiedEntities: [{ position: { x: 2, y: 0, z: 0 }, radius: 0.5 }],
+            bodyRadius: 0.25,
+            collisionSafetyMargin: 0.1
+        }
+        const expected = stepFixedTickMovement(state, 1, options)
 
         await expect(
             host.execute({
                 bundle: `
                     module.exports = class MovementModule {
                         run() {
-                            const {
-                                applyMoveToPointIntent,
-                                createStoppedMovementState,
-                                stepFixedTickMovement
-                            } = require('@universo-react/colyseus-server');
-                            const initial = applyMoveToPointIntent(createStoppedMovementState({ x: 0, y: 0, z: 0 }), { x: 5, y: 0, z: 0 });
-
-                            return stepFixedTickMovement(initial, 1, {
-                                cruiseSpeed: 5,
-                                acceleration: 5,
-                                deceleration: 5,
-                                arrivalRadius: 0.1,
-                                guards: [{ center: { x: 8, y: 0, z: 0 }, halfExtents: { x: 1, y: 1, z: 1 } }],
-                                controlledHalfExtents: { x: 2, y: 0.5, z: 0.5 }
-                            });
+                            const { stepFixedTickMovement } = require('@universo-react/colyseus-server');
+                            const result = stepFixedTickMovement(${JSON.stringify(state)}, 1, ${JSON.stringify(options)});
+                            if (result && typeof result.then === 'function') {
+                                throw new Error('stepFixedTickMovement must remain synchronous');
+                            }
+                            return result;
                         }
                     };
                 `,
@@ -290,12 +310,7 @@ describe('IsolatedVmModuleRuntimeHost', () => {
                 context: {},
                 args: []
             })
-        ).resolves.toMatchObject({
-            blocked: true,
-            state: {
-                position: { x: 0, y: 0, z: 0 },
-                speed: 0
-            }
-        })
+        ).resolves.toEqual(expected)
+        expect(expected).toMatchObject({ blocked: true, arrived: false })
     })
 })

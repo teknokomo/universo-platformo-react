@@ -22,12 +22,14 @@
     "scripts": {
         "clean": "rimraf dist",
         "build": "tsdown",
+        "pretest": "pnpm build",
         "lint": "eslint --ext .ts src/",
         "test": "vitest run --config vitest.config.ts"
     },
     "license": "Omsk Open License",
     "dependencies": {
-        "@colyseus/core": "catalog:"
+        "@colyseus/core": "catalog:",
+        "@colyseus/schema": "catalog:"
     },
     "devDependencies": {
         "@types/node": "catalog:",

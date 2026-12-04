@@ -8,11 +8,22 @@ import {
     PLAYCANVAS_PROJECT_FILE_ROOT
 } from '@universo-react/types'
 import { MetahubValidationError } from '../../shared/domainErrors'
+import { PlayCanvasProjectStagedDeleteService } from './PlayCanvasProjectStagedDeleteService'
+import type {
+    PlayCanvasFileReferenceState,
+    PlayCanvasProjectFileScope,
+    StagedPlayCanvasFileDelete,
+    StagedPlayCanvasProjectTreeDelete,
+    StagedPlayCanvasSnapshotRestoreWrite
+} from './PlayCanvasProjectStagedDeleteService'
 
-export interface PlayCanvasProjectFileScope {
-    metahubId: string
-    branchSlug: string
-}
+export type {
+    PlayCanvasFileReferenceState,
+    PlayCanvasProjectFileScope,
+    StagedPlayCanvasFileDelete,
+    StagedPlayCanvasProjectTreeDelete,
+    StagedPlayCanvasSnapshotRestoreWrite
+} from './PlayCanvasProjectStagedDeleteService'
 
 export interface PlayCanvasProjectFileReadResult {
     content: Buffer
@@ -150,9 +161,31 @@ export class PlayCanvasProjectFileService {
     private static readonly pathLocks = new Map<string, Promise<void>>()
 
     private readonly root: string
+    private readonly stagedDeleteService: PlayCanvasProjectStagedDeleteService
 
     constructor(root?: string | null) {
         this.root = normalizeStorageRoot(root)
+        this.stagedDeleteService = new PlayCanvasProjectStagedDeleteService({
+            assertSafeRelativePath: assertSafeRelativePlayCanvasProjectPath,
+            assertSafeScopeSegment: assertSafePlayCanvasProjectScopeSegment,
+            branchRoot: (scope) => this.branchRoot(scope),
+            playCanvasRoot: (scope) => this.playCanvasRoot(scope),
+            resolveTargetPath: (scope, sourcePath) => this.resolveTargetPath(scope, sourcePath),
+            read: (scope, sourcePath) => this.read(scope, sourcePath),
+            stat: (scope, sourcePath) => this.stat(scope, sourcePath),
+            computeChecksum: computePlayCanvasProjectFileChecksum,
+            write: (scope, sourcePath, content, options) => this.writeWhilePathLocked(scope, sourcePath, content, options),
+            deleteIfCurrentChecksum: (scope, sourcePath, checksum) =>
+                this.deleteIfCurrentChecksumWhilePathLocked(scope, sourcePath, checksum),
+            assertResolvedPathWithinBranch: (scope, absolutePath, options) =>
+                this.assertResolvedPathWithinBranch(scope, absolutePath, options),
+            assertResolvedPathWithinRoot: (absolutePath, options) => this.assertResolvedPathWithinRoot(absolutePath, options),
+            assertParentWithinRoot: (scope, absolutePath) => this.assertParentWithinRoot(scope, absolutePath),
+            assertSourcePathContainsNoSymlinks: (scope, sourcePath, options) =>
+                this.assertSourcePathContainsNoSymlinks(scope, sourcePath, options),
+            assertTreeContainsNoSymlinks: (absolutePath) => this.assertTreeContainsNoSymlinks(absolutePath),
+            withPathLocks: <T>(absolutePaths: readonly string[], work: () => Promise<T>) => this.withPathLocks(absolutePaths, work)
+        })
     }
 
     getRootForTests(): string {
@@ -240,7 +273,18 @@ export class PlayCanvasProjectFileService {
         scope: PlayCanvasProjectFileScope,
         sourcePath: string,
         content: Buffer | string,
-        options: { expectedChecksum?: string | null; expectedCurrentChecksum?: string | null; mime?: string | null } = {}
+        options: { expectedChecksum?: string | null; expectedCurrentChecksum?: string | null; mime?: string | null; durable?: boolean } = {}
+    ): Promise<PlayCanvasProjectFileWriteResult> {
+        const safePath = assertSafeRelativePlayCanvasProjectPath(sourcePath)
+        const absolutePath = this.resolveTargetPath(scope, safePath)
+        return this.withPathLocks([absolutePath], () => this.writeWhilePathLocked(scope, safePath, content, options))
+    }
+
+    private async writeWhilePathLocked(
+        scope: PlayCanvasProjectFileScope,
+        sourcePath: string,
+        content: Buffer | string,
+        options: { expectedChecksum?: string | null; expectedCurrentChecksum?: string | null; mime?: string | null; durable?: boolean }
     ): Promise<PlayCanvasProjectFileWriteResult> {
         const safePath = assertSafeRelativePlayCanvasProjectPath(sourcePath)
         const mime = assertPlayCanvasProjectMimeForPath(safePath, options.mime)
@@ -262,40 +306,80 @@ export class PlayCanvasProjectFileService {
         }
 
         const absolutePath = this.resolveTargetPath(scope, safePath)
-        return this.withPathLocks([absolutePath], async () => {
-            await this.assertSourcePathContainsNoSymlinks(scope, safePath, { allowMissingLeaf: true })
-            if (options.expectedCurrentChecksum !== undefined) {
-                const current = await this.stat(scope, safePath)
-                if (options.expectedCurrentChecksum === null) {
-                    if (current.exists) {
-                        throw new MetahubValidationError('PlayCanvas project file already exists', {
-                            messageCode: 'playcanvas.files.path.currentChecksumMismatch',
-                            expectedCurrentChecksum: null,
-                            actualCurrentChecksum: current.checksum
-                        })
-                    }
-                } else if (!current.exists || current.checksum !== options.expectedCurrentChecksum) {
-                    throw new MetahubValidationError('PlayCanvas project file current checksum does not match', {
+        await this.assertSourcePathContainsNoSymlinks(scope, safePath, { allowMissingLeaf: true })
+        if (options.expectedCurrentChecksum !== undefined) {
+            const current = await this.stat(scope, safePath)
+            if (options.expectedCurrentChecksum === null) {
+                if (current.exists) {
+                    throw new MetahubValidationError('PlayCanvas project file already exists', {
                         messageCode: 'playcanvas.files.path.currentChecksumMismatch',
-                        expectedCurrentChecksum: options.expectedCurrentChecksum,
+                        expectedCurrentChecksum: null,
                         actualCurrentChecksum: current.checksum
                     })
                 }
+            } else if (!current.exists || current.checksum !== options.expectedCurrentChecksum) {
+                throw new MetahubValidationError('PlayCanvas project file current checksum does not match', {
+                    messageCode: 'playcanvas.files.path.currentChecksumMismatch',
+                    expectedCurrentChecksum: options.expectedCurrentChecksum,
+                    actualCurrentChecksum: current.checksum
+                })
             }
+        }
 
-            await this.assertParentWithinRoot(scope, absolutePath)
-            await fs.mkdir(path.dirname(absolutePath), { recursive: true })
-            const tempPath = `${absolutePath}.${process.pid}.${Date.now()}.${crypto.randomUUID()}.tmp`
-            try {
-                await fs.writeFile(tempPath, buffer)
-                await this.assertResolvedPathWithinBranch(scope, tempPath)
-                await fs.rename(tempPath, absolutePath)
-            } catch (error) {
-                await fs.rm(tempPath, { force: true }).catch(() => undefined)
-                throw error
+        await this.assertParentWithinRoot(scope, absolutePath)
+        await fs.mkdir(path.dirname(absolutePath), { recursive: true })
+        const tempPath = `${absolutePath}.${process.pid}.${Date.now()}.${crypto.randomUUID()}.tmp`
+        try {
+            if (options.durable) {
+                const handle = await fs.open(tempPath, 'wx', options.durable ? 0o600 : 0o666)
+                try {
+                    await handle.writeFile(buffer)
+                    await handle.sync()
+                } finally {
+                    await handle.close()
+                }
+            } else {
+                await fs.writeFile(tempPath, buffer, { flag: 'wx', mode: 0o666 })
             }
-            return { ...(await this.read(scope, safePath)), mime }
+            await this.assertResolvedPathWithinBranch(scope, tempPath)
+            await fs.rename(tempPath, absolutePath)
+            if (options.durable) await this.syncDirectory(path.dirname(absolutePath))
+        } catch (error) {
+            await fs.rm(tempPath, { force: true }).catch(() => undefined)
+            throw error
+        }
+        return { ...(await this.read(scope, safePath)), mime }
+    }
+
+    async writeSnapshotRestoreFile(
+        scope: PlayCanvasProjectFileScope,
+        sourcePath: string,
+        content: Buffer | string,
+        options: { expectedChecksum?: string | null; mime?: string | null },
+        beforeReferences: readonly PlayCanvasFileReferenceState[]
+    ): Promise<{ file: PlayCanvasProjectFileWriteResult; recoveryOperationId: string; previousContent: Buffer | null }> {
+        const safePath = assertSafeRelativePlayCanvasProjectPath(sourcePath)
+        const buffer = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8')
+        const journal: StagedPlayCanvasSnapshotRestoreWrite = await this.stagedDeleteService.stageSnapshotRestoreWrite(
+            scope,
+            safePath,
+            buffer,
+            beforeReferences
+        )
+        const file = await this.write(scope, safePath, buffer, {
+            ...options,
+            expectedCurrentChecksum: journal.beforeChecksum,
+            durable: true
         })
+        return { file, recoveryOperationId: journal.operationId, previousContent: journal.beforeContent }
+    }
+
+    recoverSnapshotRestoreWrites(
+        scope: PlayCanvasProjectFileScope,
+        resolveReferences: (sourcePath: string) => Promise<readonly PlayCanvasFileReferenceState[]>,
+        expectedOperationIds?: readonly string[]
+    ): Promise<number> {
+        return this.stagedDeleteService.recoverSnapshotRestoreWrites(scope, resolveReferences, expectedOperationIds)
     }
 
     async delete(
@@ -410,90 +494,67 @@ export class PlayCanvasProjectFileService {
     ): Promise<boolean> {
         const safePath = assertSafeRelativePlayCanvasProjectPath(sourcePath)
         const absolutePath = this.resolveTargetPath(scope, safePath)
-        return this.withPathLocks([absolutePath], async () => {
-            await this.assertResolvedPathWithinBranch(scope, absolutePath, { allowMissing: true })
-            await this.assertSourcePathContainsNoSymlinks(scope, safePath, { allowMissingLeaf: true })
-            const current = await this.stat(scope, safePath)
-            if (!current.exists || current.checksum !== expectedCurrentChecksum) {
-                return false
-            }
-            await fs.rm(absolutePath, { force: true })
-            return true
-        })
+        return this.withPathLocks([absolutePath], () =>
+            this.deleteIfCurrentChecksumWhilePathLocked(scope, safePath, expectedCurrentChecksum)
+        )
     }
 
-    async copyTree(source: PlayCanvasProjectFileScope, target: PlayCanvasProjectFileScope): Promise<void> {
-        const sourceRoot = this.playCanvasRoot(source)
-        const targetRoot = this.playCanvasRoot(target)
-        if (path.resolve(sourceRoot) === path.resolve(targetRoot)) {
-            return
-        }
-        await this.withPathLocks([sourceRoot, targetRoot], async () => {
-            await this.assertResolvedPathWithinRoot(sourceRoot, { allowMissing: true })
-            await this.assertResolvedPathWithinRoot(targetRoot, { allowMissing: true })
-            const sourceStat = await fs.stat(sourceRoot).catch((error: NodeJS.ErrnoException) => {
-                if (error.code === 'ENOENT') return null
-                throw error
-            })
-            if (!sourceStat) {
-                return
-            }
-            await this.assertPathIsNotSymlink(sourceRoot)
-            await this.assertTreeContainsNoSymlinks(sourceRoot)
-            const targetStat = await fs.lstat(targetRoot).catch((error: NodeJS.ErrnoException) => {
-                if (error.code === 'ENOENT') return null
-                throw error
-            })
-            if (targetStat?.isSymbolicLink()) {
-                throw new MetahubValidationError('PlayCanvas project file tree cannot contain symbolic links', {
-                    messageCode: 'playcanvas.files.path.symlinkUnsupported'
-                })
-            }
-            if (targetStat && !targetStat.isDirectory()) {
-                throw new MetahubValidationError('PlayCanvas project target root must be a directory', {
-                    messageCode: 'playcanvas.files.path.notDirectory'
-                })
-            }
-            if (targetStat) {
-                await this.assertTreeContainsNoSymlinks(targetRoot)
-            }
+    private async deleteIfCurrentChecksumWhilePathLocked(
+        scope: PlayCanvasProjectFileScope,
+        sourcePath: string,
+        expectedCurrentChecksum: string
+    ): Promise<boolean> {
+        const safePath = assertSafeRelativePlayCanvasProjectPath(sourcePath)
+        const absolutePath = this.resolveTargetPath(scope, safePath)
+        await this.assertResolvedPathWithinBranch(scope, absolutePath, { allowMissing: true })
+        await this.assertSourcePathContainsNoSymlinks(scope, safePath, { allowMissingLeaf: true })
+        const current = await this.stat(scope, safePath)
+        if (!current.exists || current.checksum !== expectedCurrentChecksum) return false
+        await fs.rm(absolutePath, { force: true })
+        return true
+    }
 
-            const targetParent = path.dirname(targetRoot)
-            await fs.mkdir(targetParent, { recursive: true })
-            await this.assertResolvedPathWithinRoot(targetParent)
-            const stagingRoot = path.join(targetParent, `.${path.basename(targetRoot)}.copy-${process.pid}-${crypto.randomUUID()}`)
-            const backupRoot = path.join(targetParent, `.${path.basename(targetRoot)}.backup-${process.pid}-${crypto.randomUUID()}`)
-            let stagingCreated = false
-            let targetBackedUp = false
-            let targetInstalled = false
-            try {
-                stagingCreated = true
-                await fs.cp(sourceRoot, stagingRoot, { recursive: true, force: false, errorOnExist: true })
-                await this.assertPathIsNotSymlink(stagingRoot)
-                await this.assertTreeContainsNoSymlinks(stagingRoot)
-                await this.assertResolvedPathWithinRoot(stagingRoot)
+    stageDeleteIfCurrentChecksum(
+        scope: PlayCanvasProjectFileScope,
+        sourcePath: string,
+        expectedCurrentChecksum: string
+    ): Promise<StagedPlayCanvasFileDelete | null> {
+        return this.stagedDeleteService.stageDeleteIfCurrentChecksum(scope, sourcePath, expectedCurrentChecksum)
+    }
 
-                if (targetStat) {
-                    await fs.rename(targetRoot, backupRoot)
-                    targetBackedUp = true
-                }
-                await fs.rename(stagingRoot, targetRoot)
-                targetInstalled = true
-                await this.assertResolvedPathWithinRoot(targetRoot)
-            } catch (error) {
-                if (targetBackedUp && !targetInstalled) {
-                    await fs.rename(backupRoot, targetRoot).catch(() => undefined)
-                }
-                throw error
-            } finally {
-                if (stagingCreated && !targetInstalled) {
-                    await fs.rm(stagingRoot, { force: true, recursive: true }).catch(() => undefined)
-                }
-                if (targetInstalled && targetBackedUp) {
-                    await fs.rm(backupRoot, { force: true, recursive: true }).catch(() => undefined)
-                }
-            }
-        })
+    recoverStagedDeletes(
+        scope: PlayCanvasProjectFileScope,
+        projectId: string,
+        resolveOutcome: (sourcePath: string, checksum: string) => Promise<'committed' | 'rolled_back' | 'unknown'>
+    ): Promise<number> {
+        return this.stagedDeleteService.recoverStagedDeletes(scope, projectId, resolveOutcome)
+    }
+
+    recoverStagedProjectTreeDeletes(
+        scope: PlayCanvasProjectFileScope,
+        resolveOutcome: (projectId: string) => Promise<'committed' | 'rolled_back' | 'unknown'>
+    ): Promise<number> {
+        return this.stagedDeleteService.recoverStagedProjectTreeDeletes(scope, resolveOutcome)
+    }
+
+    restoreStagedDelete(staged: StagedPlayCanvasFileDelete): Promise<void> {
+        return this.stagedDeleteService.restoreStagedDelete(staged)
+    }
+
+    finalizeStagedDelete(staged: StagedPlayCanvasFileDelete): Promise<void> {
+        return this.stagedDeleteService.finalizeStagedDelete(staged)
+    }
+
+    stageDeleteProjectTree(scope: PlayCanvasProjectFileScope, projectId: string): Promise<StagedPlayCanvasProjectTreeDelete | null> {
+        return this.stagedDeleteService.stageDeleteProjectTree(scope, projectId)
+    }
+
+    restoreStagedProjectTreeDelete(staged: StagedPlayCanvasProjectTreeDelete): Promise<void> {
+        return this.stagedDeleteService.restoreStagedProjectTreeDelete(staged)
+    }
+
+    finalizeStagedProjectTreeDelete(staged: StagedPlayCanvasProjectTreeDelete): Promise<void> {
+        return this.stagedDeleteService.finalizeStagedProjectTreeDelete(staged)
     }
 
     async deleteMetahubTree(metahubId: string): Promise<void> {
@@ -501,17 +562,6 @@ export class PlayCanvasProjectFileService {
         const metahubRoot = path.join(this.root, 'metahubs', safeMetahubId)
         await this.assertResolvedPathWithinRoot(metahubRoot, { allowMissing: true })
         await this.quarantineAndRemoveTree(metahubRoot, path.join(this.root, '.trash', 'metahubs'), safeMetahubId)
-    }
-
-    async deleteProjectTree(scope: PlayCanvasProjectFileScope, projectId: string): Promise<void> {
-        const safeProjectId = assertSafePlayCanvasProjectScopeSegment(projectId, 'projectId')
-        const projectRoot = path.join(this.playCanvasRoot(scope), safeProjectId)
-        await this.assertResolvedPathWithinRoot(projectRoot, { allowMissing: true })
-        await this.quarantineAndRemoveTree(
-            projectRoot,
-            path.join(this.branchRoot(scope), '.trash', PLAYCANVAS_PROJECT_FILE_ROOT),
-            safeProjectId
-        )
     }
 
     branchRoot(scope: PlayCanvasProjectFileScope): string {
@@ -531,6 +581,15 @@ export class PlayCanvasProjectFileService {
 
     private resolveTargetPath(scope: PlayCanvasProjectFileScope, sourcePath: string): string {
         return path.join(this.branchRoot(scope), sourcePath)
+    }
+
+    private async syncDirectory(directoryPath: string): Promise<void> {
+        const handle = await fs.open(directoryPath, 'r')
+        try {
+            await handle.sync()
+        } finally {
+            await handle.close()
+        }
     }
 
     private async resolveExistingPath(scope: PlayCanvasProjectFileScope, sourcePath: string): Promise<string> {

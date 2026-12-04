@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 
-export const MMOOMM_APP_FIXTURE_FILENAME = 'metahubs-mmoomm-app-snapshot.json'
+export const MMOOMM_APP_FIXTURE_FILENAME = 'metahubs-mmoomm-shadow-snapshot.json'
 
 export const MMOOMM_APP_CANONICAL_METAHUB = {
     name: {
@@ -48,9 +48,8 @@ export const MMOOMM_SPACE_SECTION_CODENAME = 'FlightWorld'
 export const MMOOMM_VISUAL_LINKUP_LAB_SECTION_CODENAME = 'VisualLinkupLab'
 
 // ---------------------------------------------------------------------------
-// MMOOMM economy MVP (Phase F) codenames. These mirror the generator constants
-// in support/mmoommAppGeneratorData.ts (the contract must stay standalone so it
-// can validate any fixture without loading Playwright support modules).
+// MMOOMM fixture contract expectations. These assertions validate the tracked
+// product-generated shadow snapshot; they are not generator input or authority.
 // ---------------------------------------------------------------------------
 
 export const MMOOMM_ECONOMY_NOMENCLATURE_CODENAME = 'Nomenclature'
@@ -89,8 +88,7 @@ export const MMOOMM_ECONOMY_CONSTANT_CODES = [
 ] as const
 
 // ---------------------------------------------------------------------------
-// MMOOMM mining MVP (TZ DOC-2026-006) codenames — mirror the generator
-// constants in support/mmoommAppGeneratorData.ts.
+// MMOOMM mining fixture contract expectations (TZ DOC-2026-006).
 // ---------------------------------------------------------------------------
 
 export const MMOOMM_MINING_ASTEROID_CODENAME = 'Asteroid'

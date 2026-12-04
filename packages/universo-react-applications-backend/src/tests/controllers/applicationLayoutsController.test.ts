@@ -294,7 +294,7 @@ describe('applicationLayoutsController', () => {
             executor,
             'app_runtime_schema',
             '018f8a78-7b8f-7c1d-a111-2222333344a2',
-            body,
+            { ...body, config: {}, description: {} },
             'user-1'
         )
         expect(res.status).toHaveBeenCalledWith(409)

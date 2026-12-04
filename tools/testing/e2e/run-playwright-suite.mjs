@@ -4,6 +4,7 @@ import { cleanupE2eRun } from './support/backend/e2eCleanup.mjs'
 import { fullResetE2eProject } from './support/backend/e2eFullReset.mjs'
 import { artifactsDir, ensureE2eDirectories, loadE2eEnvironment, repoRoot } from './support/env/load-e2e-env.mjs'
 import { acquireE2eRunLock, borrowE2eRunLock, releaseE2eRunLock, withoutE2eRunLockDelegation } from './support/e2eRunLock.mjs'
+import { loadMmoommProductAdapterEnvironment, requiresMmoommProductAdapter } from './support/mmoommProductAdapterEnvironment.mjs'
 
 const env = loadE2eEnvironment()
 ensureE2eDirectories()
@@ -11,8 +12,10 @@ ensureE2eDirectories()
 const playwrightArgs = process.argv.slice(2)
 const pingUrl = `${env.baseURL}/api/v1/ping`
 const resolvedBaseURL = new URL(env.baseURL)
+const mmoommAdapterEnvironment = requiresMmoommProductAdapter(playwrightArgs) ? await loadMmoommProductAdapterEnvironment({ repoRoot }) : {}
 const baseCommandEnv = {
     ...withoutE2eRunLockDelegation(process.env),
+    ...mmoommAdapterEnvironment,
     UNIVERSO_ENV_TARGET: env.envTarget,
     UNIVERSO_ENV_FILE: env.backendEnvPath ?? process.env.UNIVERSO_ENV_FILE,
     UNIVERSO_FRONTEND_ENV_FILE: env.frontendEnvPath ?? process.env.UNIVERSO_FRONTEND_ENV_FILE,
@@ -37,6 +40,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const toErrorMessage = (error) => (error instanceof Error ? error.message : String(error))
 
 const fullResetEnabled = env.fullResetMode !== 'off'
+const cleanupEnabled = env.cleanupMode !== 'preserve'
 
 function printRunnerSummary() {
     process.stdout.write(
@@ -45,7 +49,8 @@ function printRunnerSummary() {
             `[e2e-runner] Backend env: ${env.backendEnvPath || 'not resolved'}`,
             `[e2e-runner] Supabase: provider=${env.supabaseProvider || 'n/a'}, isolation=${env.supabaseIsolation || 'n/a'}, localInstance=${
                 env.localSupabaseInstance || 'n/a'
-            }, localStack=${env.localSupabaseStack || 'n/a'}`
+            }, localStack=${env.localSupabaseStack || 'n/a'}`,
+            `[e2e-runner] Cleanup: mode=${env.cleanupMode}${env.preserveRunId ? `, preserveRunId=${env.preserveRunId}` : ''}`
         ].join('\n') + '\n'
     )
 }
@@ -100,12 +105,15 @@ async function acquireRunLock() {
         lockPath,
         metadata: {
             baseURL: env.baseURL,
-            args: playwrightArgs
+            args: playwrightArgs,
+            cleanupMode: env.cleanupMode,
+            preserveRunId: env.preserveRunId || undefined
         }
     })
 }
 
 async function resetPlaywrightArtifacts() {
+    if (!cleanupEnabled) return
     await fs.rm(testResultsDir, { recursive: true, force: true })
     await fs.rm(playwrightReportDir, { recursive: true, force: true })
 }
@@ -220,7 +228,7 @@ async function startServerIfNeeded() {
 }
 
 async function runFullReset(reason) {
-    if (!fullResetEnabled) {
+    if (!fullResetEnabled || !cleanupEnabled) {
         return null
     }
 
@@ -313,7 +321,7 @@ async function finalizeAndExit(code) {
     let manifestCleanupError = null
     let fullResetError = null
 
-    if (!fullResetEnabled) {
+    if (cleanupEnabled && !fullResetEnabled) {
         try {
             await cleanupE2eRun({ quiet: false })
         } catch (error) {

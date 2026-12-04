@@ -12,6 +12,7 @@ import {
     createPublicMetahubsServiceRoutes,
     loadPublishedPublicationRuntimeSource
 } from '@universo-react/metahubs-backend'
+import type { PlayCanvasEditorSceneMetadataProjector, PlayCanvasRuntimeManifestMetadataNormalizer } from '@universo-react/metahubs-backend'
 // Universo Platformo | Applications
 import { createApplicationsServiceRoutes } from '@universo-react/applications-backend'
 // Universo Platformo | Start (Onboarding)
@@ -42,11 +43,24 @@ import helmet from 'helmet'
 import { createSupabaseAdminClient } from '../utils/supabaseAdmin'
 import { isResponseClosedBeforeFinish } from '../middlewares/errors/responseState'
 
+export { shouldDeferApiRouteBodyParsing } from './bodyParsingPolicy'
+
 const router: ExpressRouter = express.Router()
 let apiRouteCsrfProtection: RequestHandler | null = null
+let apiRouteRuntimeManifestMetadataNormalizer: PlayCanvasRuntimeManifestMetadataNormalizer | undefined
+let apiRouteEditorSceneMetadataProjector: PlayCanvasEditorSceneMetadataProjector | undefined
 
 export const configureApiRouteCsrfProtection = (csrfProtection: RequestHandler): void => {
     apiRouteCsrfProtection = csrfProtection
+}
+
+/** Injects the metadata projector from the exact verified Product adapter before lazy route creation. */
+export const configureApiRouteRuntimeManifestMetadataNormalizer = (
+    normalizeRuntimeManifestMetadata: PlayCanvasRuntimeManifestMetadataNormalizer | undefined,
+    projectEditorSceneMetadata?: PlayCanvasEditorSceneMetadataProjector
+): void => {
+    apiRouteRuntimeManifestMetadataNormalizer = normalizeRuntimeManifestMetadata
+    apiRouteEditorSceneMetadataProjector = projectEditorSceneMetadata
 }
 
 const requireConfiguredCsrfProtection: RequestHandler = (req, res, next) => {
@@ -105,7 +119,14 @@ router.use('/locales', publicLocalesRouter)
 let metahubsRouter: ExpressRouter | null = null
 router.use((req: Request, res: Response, next: NextFunction) => {
     if (!metahubsRouter) {
-        metahubsRouter = createMetahubsServiceRoutes(ensureAuthWithRls, getPoolExecutor, requireConfiguredCsrfProtection, ensurePlainAuth)
+        metahubsRouter = createMetahubsServiceRoutes(
+            ensureAuthWithRls,
+            getPoolExecutor,
+            requireConfiguredCsrfProtection,
+            ensurePlainAuth,
+            apiRouteRuntimeManifestMetadataNormalizer,
+            apiRouteEditorSceneMetadataProjector
+        )
     }
     if (metahubsRouter) {
         metahubsRouter(req, res, next)

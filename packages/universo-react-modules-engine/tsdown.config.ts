@@ -8,6 +8,7 @@ export default defineConfig({
     dts: true,
     clean: true,
     platform: 'node',
+    shims: true,
     exports: false,
     external: ['isolated-vm']
 })

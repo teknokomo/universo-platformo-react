@@ -106,6 +106,7 @@ export {
     PUBLIC_UI_ROUTES,
     isPublicRoute,
     isWhitelistedApiPath,
+    isPlayCanvasEditorCompatibilityApiPath,
     type ApiWhitelistUrl,
     type ApiWhitelistPathPattern,
     type PublicUiRoute

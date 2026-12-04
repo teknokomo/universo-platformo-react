@@ -26,6 +26,7 @@ import { TemplateSeedCleanupService } from '../templates/services/TemplateSeedCl
 import { TemplateSeedMigrator } from '../templates/services/TemplateSeedMigrator'
 import { SnapshotRestoreService } from '../metahubs/services/SnapshotRestoreService'
 import { createSnapshotRestoreDatabase } from './snapshotRestoreAdapter'
+import type { PlayCanvasRuntimeManifestMetadataNormalizer } from '../playcanvas-projects/services/playCanvasRuntimeManifestMetadata'
 
 // Re-export pure functions from @universo-react/schema-ddl
 export {
@@ -117,8 +118,18 @@ export function createPoolTemplateSeedMigrator(schemaName: string): TemplateSeed
 /**
  * Create a SnapshotRestoreService backed by the shared Knex pool.
  */
-export function createPoolSnapshotRestoreService(schemaName: string): SnapshotRestoreService {
-    return new SnapshotRestoreService(createSnapshotRestoreDatabase(getKnex()), schemaName)
+export function createPoolSnapshotRestoreService(
+    schemaName: string,
+    normalizeRuntimeManifestMetadata?: PlayCanvasRuntimeManifestMetadataNormalizer
+): SnapshotRestoreService {
+    return new SnapshotRestoreService(
+        createSnapshotRestoreDatabase(getKnex()),
+        schemaName,
+        undefined,
+        undefined,
+        undefined,
+        normalizeRuntimeManifestMetadata
+    )
 }
 
 /**

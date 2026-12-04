@@ -61,8 +61,8 @@ jest.mock('../../domains/shared/services/SharedEntityOverridesService', () => ({
 
 import { createSharedEntityOverridesRoutes } from '../../domains/shared/routes/sharedEntityOverridesRoutes'
 
-const attributeEntityId = '00000000-0000-0000-0000-000000000001'
-const targetObjectId = '00000000-0000-0000-0000-000000000002'
+const attributeEntityId = '018f8a78-7b8f-7c1d-a111-222233334445'
+const targetObjectId = '018f8a78-7b8f-7c1d-a111-222233334446'
 
 const createOverrideRecord = (overrides: Record<string, unknown> = {}) => ({
     id: 'override-1',

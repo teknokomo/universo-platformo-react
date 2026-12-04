@@ -11,11 +11,13 @@ jest.mock('@universo-react/admin-backend', () => ({
 
 const mockClone = jest.fn(async () => undefined)
 const mockDropSchema = jest.fn(async () => undefined)
+const mockSchemaExists = jest.fn(async () => false)
 const mockAcquireAdvisoryLock = jest.fn(async () => true)
 const mockReleaseAdvisoryLock = jest.fn(async () => undefined)
 const mockUuidToLockKey = jest.fn((value: string) => value)
 const mockPoolKnexTransaction = jest.fn(async (cb: (trx: unknown) => Promise<unknown>) =>
     cb({
+        raw: jest.fn(async () => undefined),
         withSchema: jest.fn(() => ({
             from: jest.fn(() => ({ del: jest.fn(async () => undefined) })),
             into: jest.fn(() => ({ insert: jest.fn(async () => undefined) }))
@@ -60,7 +62,7 @@ const mockReplacePlayCanvasPublicationManifests = jest.fn(async () => undefined)
 const mockSerializeMetahub = jest.fn(async () => ({
     version: 1,
     generatedAt: '2026-04-04T00:00:00.000Z',
-    metahubId: 'new-metahub-id',
+    metahubId: '018f8a78-7b8f-7c1d-a111-222233334444',
     entities: {}
 }))
 const mockCalculateSnapshotHash = jest.fn(() => 'canonical-snapshot-hash')
@@ -99,7 +101,10 @@ jest.mock('../../domains/ddl', () => ({
     uuidToLockKey: (...args: unknown[]) => mockUuidToLockKey(...args),
     getDDLServices: () => ({
         cloner: { clone: (...args: unknown[]) => mockClone(...args) },
-        generator: { dropSchema: (...args: unknown[]) => mockDropSchema(...args) }
+        generator: {
+            dropSchema: (...args: unknown[]) => mockDropSchema(...args),
+            schemaExists: (...args: unknown[]) => mockSchemaExists(...args)
+        }
     }),
     poolKnexTransaction: (cb: (trx: unknown) => Promise<unknown>) => mockPoolKnexTransaction(cb),
     createPoolSnapshotRestoreService: () => ({
@@ -186,6 +191,19 @@ const mockCountBranches = jest.fn(async () => 0)
 const mockFindTemplateByIdNotDeleted = jest.fn(async () => null)
 const mockFindTemplateByCodename = jest.fn(async () => null)
 const mockDeleteMetahubTree = jest.fn(async () => undefined)
+const mockDeletePlayCanvasMetahubTree = jest.fn(async () => undefined)
+const mockCopyModuleSourceTree = jest.fn(async () => undefined)
+
+const registeredTransactionOutcomeHooks: Array<{ hook: DbTransactionOutcomeHook; key?: string }> = []
+const mockRegisterTransactionOutcomeHook = jest.fn((hook: DbTransactionOutcomeHook, key?: string) => {
+    if (key && registeredTransactionOutcomeHooks.some((registered) => registered.key === key)) return
+    registeredTransactionOutcomeHooks.push({ hook, ...(key ? { key } : {}) })
+})
+
+const finalizeRegisteredTransactionOutcomeHooks = async (outcome: DbTransactionOutcome): Promise<void> => {
+    const hooks = registeredTransactionOutcomeHooks.splice(0)
+    for (const { hook } of hooks) await hook(outcome)
+}
 
 jest.mock('../../persistence', () => ({
     __esModule: true,
@@ -218,7 +236,7 @@ jest.mock('../../persistence', () => ({
 jest.mock('../../domains/modules/services/ModuleSourceFileService', () => ({
     __esModule: true,
     ModuleSourceFileService: jest.fn().mockImplementation(() => ({
-        copyTree: jest.fn(),
+        copyTree: (...args: unknown[]) => mockCopyModuleSourceTree(...args),
         deleteMetahubTree: (...args: unknown[]) => mockDeleteMetahubTree(...args)
     }))
 }))
@@ -226,7 +244,7 @@ jest.mock('../../domains/modules/services/ModuleSourceFileService', () => ({
 jest.mock('../../domains/playcanvas-projects/services/PlayCanvasProjectFileService', () => ({
     __esModule: true,
     PlayCanvasProjectFileService: jest.fn().mockImplementation(() => ({
-        deleteMetahubTree: jest.fn(async () => undefined)
+        deleteMetahubTree: (...args: unknown[]) => mockDeletePlayCanvasMetahubTree(...args)
     }))
 }))
 
@@ -245,6 +263,7 @@ jest.mock('../../domains/playcanvas-projects/services/playCanvasProjectsStore', 
 
 import type { Request, Response, NextFunction } from 'express'
 import type { RateLimitRequestHandler } from 'express-rate-limit'
+import type { DbTransactionOutcome, DbTransactionOutcomeHook } from '@universo-react/utils/database'
 const express = require('express') as typeof import('express')
 const request = require('supertest') as typeof import('supertest')
 
@@ -285,7 +304,7 @@ describe('Metahubs Routes', () => {
         app.use(express.json())
         app.use(
             '/',
-            createMetahubsRoutes(ensureAuth, () => mockExec as any, mockRateLimiter, mockRateLimiter)
+            createMetahubsRoutes(ensureAuth, () => mockExec as any, mockRateLimiter, mockRateLimiter, mockRateLimiter)
         )
         app.use(errorHandler) // Must be after routes to catch errors from asyncHandler
         return app
@@ -315,6 +334,7 @@ describe('Metahubs Routes', () => {
         mockHasSubjectPermission.mockResolvedValue(false)
         mockClone.mockClear()
         mockDropSchema.mockClear()
+        mockSchemaExists.mockResolvedValue(false)
         mockAcquireAdvisoryLock.mockResolvedValue(true)
         mockReleaseAdvisoryLock.mockResolvedValue(undefined)
         mockPoolKnexTransaction.mockClear()
@@ -322,6 +342,10 @@ describe('Metahubs Routes', () => {
         mockSoftDelete.mockResolvedValue(true)
         mockCopyMetahubPackages.mockResolvedValue(0)
         mockDeleteMetahubTree.mockResolvedValue(undefined)
+        mockDeletePlayCanvasMetahubTree.mockResolvedValue(undefined)
+        mockCopyModuleSourceTree.mockResolvedValue(undefined)
+        registeredTransactionOutcomeHooks.length = 0
+        mockRegisterTransactionOutcomeHook.mockClear()
         mockReplacePlayCanvasPublicationManifests.mockClear()
         mockReplacePlayCanvasPublicationManifests.mockResolvedValue(undefined)
         mockExportPlayCanvasSnapshotFromSchema.mockClear()
@@ -355,7 +379,7 @@ describe('Metahubs Routes', () => {
         mockSerializeMetahub.mockResolvedValue({
             version: 1,
             generatedAt: '2026-04-04T00:00:00.000Z',
-            metahubId: 'new-metahub-id',
+            metahubId: '018f8a78-7b8f-7c1d-a111-222233334444',
             entities: {}
         })
         mockCalculateSnapshotHash.mockReturnValue('canonical-snapshot-hash')
@@ -366,10 +390,13 @@ describe('Metahubs Routes', () => {
             codename: 'main'
         })
         mockExec = {
-            query: jest.fn(async () => []),
+            query: jest.fn(async (sql: string) =>
+                sql.includes('uuid_generate_v7') ? [{ id: '018f8a78-7b8f-7c1d-a111-222233334444' }] : []
+            ),
             transaction: jest.fn(async (cb: any) =>
                 cb({ query: jest.fn(async () => []), transaction: jest.fn(), isReleased: () => false })
             ),
+            registerTransactionOutcomeHook: mockRegisterTransactionOutcomeHook,
             isReleased: () => false
         }
         mockGetPoolExecutor.mockReturnValue(mockExec)
@@ -430,7 +457,7 @@ describe('Metahubs Routes', () => {
             })
             app.use(
                 '/',
-                createMetahubsRoutes(ensureAuth, () => mockExec as any, mockRateLimiter, mockRateLimiter)
+                createMetahubsRoutes(ensureAuth, () => mockExec as any, mockRateLimiter, mockRateLimiter, mockRateLimiter)
             )
             app.use(errorHandler)
 
@@ -636,7 +663,7 @@ describe('Metahubs Routes', () => {
             app.use(express.json())
             app.use(
                 '/',
-                createMetahubsRoutes(noAuthMiddleware, () => mockExec as any, mockRateLimiter, mockRateLimiter)
+                createMetahubsRoutes(noAuthMiddleware, () => mockExec as any, mockRateLimiter, mockRateLimiter, mockRateLimiter)
             )
             app.use(errorHandler)
 
@@ -904,6 +931,22 @@ describe('Metahubs Routes', () => {
                 'test-user-id',
                 'source-playcanvas-project-id'
             ])
+            expect(mockClone).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    targetSchema: 'mhb_018f8a787b8f7c1da111222233334444_b1',
+                    dropTargetSchemaIfExists: false,
+                    createTargetSchema: false
+                })
+            )
+            expect(mockAcquireAdvisoryLock).toHaveBeenCalledWith('018f8a78-7b8f-7c1d-a111-222233334444')
+            expect(mockReleaseAdvisoryLock).not.toHaveBeenCalled()
+            expect(mockDeleteMetahubTree).not.toHaveBeenCalled()
+            expect(mockDeletePlayCanvasMetahubTree).not.toHaveBeenCalled()
+            await finalizeRegisteredTransactionOutcomeHooks({ status: 'committed' })
+            expect(mockDeleteMetahubTree).not.toHaveBeenCalled()
+            expect(mockDeletePlayCanvasMetahubTree).not.toHaveBeenCalled()
+            expect(mockDropSchema).not.toHaveBeenCalled()
+            expect(mockReleaseAdvisoryLock).toHaveBeenCalledWith('018f8a78-7b8f-7c1d-a111-222233334444')
         })
 
         it('continues copy when a source branch has no PlayCanvas project snapshot', async () => {
@@ -985,7 +1028,7 @@ describe('Metahubs Routes', () => {
             })
         })
 
-        it('continues cloned schema cleanup when copied module source tree cleanup fails during rollback', async () => {
+        it('cleans copied schemas and file trees only after the outer metadata transaction rolls back', async () => {
             mockFindMetahubById.mockResolvedValue({
                 id: 'metahub-1',
                 codename: 'source-hub',
@@ -1026,7 +1069,6 @@ describe('Metahubs Routes', () => {
                 return []
             })
             mockExec.transaction.mockRejectedValue(new Error('metadata transaction failed'))
-            mockDeleteMetahubTree.mockRejectedValue(new Error('source cleanup failed'))
 
             const app = buildApp()
 
@@ -1039,7 +1081,142 @@ describe('Metahubs Routes', () => {
                 })
                 .expect(500)
 
+            expect(mockDeleteMetahubTree).not.toHaveBeenCalled()
+            expect(mockDeletePlayCanvasMetahubTree).not.toHaveBeenCalled()
+            expect(mockDropSchema).not.toHaveBeenCalled()
+
+            const hook = registeredTransactionOutcomeHooks[0]?.hook
+            expect(hook).toBeDefined()
+            await hook?.({
+                status: 'unknown',
+                recoveryExecutor: {
+                    query: jest.fn(async () => [{ uplDeleted: false, appDeleted: false }]),
+                    transaction: jest.fn(),
+                    isReleased: () => false
+                }
+            })
+            expect(mockDeleteMetahubTree).not.toHaveBeenCalled()
+            expect(mockDeletePlayCanvasMetahubTree).not.toHaveBeenCalled()
+
+            const failedRecoveryQuery = jest.fn().mockRejectedValue(new Error('sensitive database details'))
+            await hook?.({
+                status: 'unknown',
+                recoveryExecutor: {
+                    query: failedRecoveryQuery,
+                    transaction: jest.fn(),
+                    isReleased: () => false
+                }
+            })
+            expect(failedRecoveryQuery).toHaveBeenCalledTimes(1)
+            expect(mockDeleteMetahubTree).not.toHaveBeenCalled()
+            expect(mockDeletePlayCanvasMetahubTree).not.toHaveBeenCalled()
+            expect(mockDropSchema).not.toHaveBeenCalled()
+
+            await finalizeRegisteredTransactionOutcomeHooks({ status: 'rolled_back' })
             expect(mockDeleteMetahubTree).toHaveBeenCalledWith('018f8a78-7b8f-7c1d-a111-222233334444')
+            expect(mockDeletePlayCanvasMetahubTree).toHaveBeenCalledWith('018f8a78-7b8f-7c1d-a111-222233334444')
+            expect(mockDropSchema).toHaveBeenCalledWith('mhb_018f8a787b8f7c1da111222233334444_b1')
+
+            const absentOwnershipQuery = jest.fn(async () => [])
+            await hook?.({
+                status: 'unknown',
+                recoveryExecutor: {
+                    query: absentOwnershipQuery,
+                    transaction: jest.fn(),
+                    isReleased: () => false
+                }
+            })
+            expect(absentOwnershipQuery).toHaveBeenCalledTimes(2)
+            expect(mockDeleteMetahubTree).toHaveBeenCalledTimes(2)
+            expect(mockDeletePlayCanvasMetahubTree).toHaveBeenCalledTimes(2)
+            expect(mockDropSchema).toHaveBeenCalledTimes(2)
+            expect(mockReleaseAdvisoryLock).toHaveBeenCalledTimes(1)
+
+            const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+            mockDeleteMetahubTree.mockRejectedValueOnce(new Error('sensitive filesystem path'))
+            mockDropSchema.mockRejectedValueOnce(new Error('sensitive schema details'))
+            try {
+                await expect(
+                    hook?.({
+                        status: 'unknown',
+                        recoveryExecutor: {
+                            query: jest.fn(async () => []),
+                            transaction: jest.fn(),
+                            isReleased: () => false
+                        }
+                    })
+                ).rejects.toThrow('Copied metahub rollback cleanup did not complete')
+                expect(mockDeleteMetahubTree).toHaveBeenCalledTimes(3)
+                expect(mockDeletePlayCanvasMetahubTree).toHaveBeenCalledTimes(3)
+                expect(mockDropSchema).toHaveBeenCalledTimes(3)
+                expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('sensitive')
+            } finally {
+                errorSpy.mockRestore()
+            }
+        })
+
+        it('preserves a schema created by a concurrent operation after preflight detects no schema', async () => {
+            mockFindMetahubById.mockResolvedValue({
+                id: 'metahub-1',
+                codename: 'source-hub',
+                slug: 'source-hub',
+                isPublic: false,
+                defaultBranchId: 'branch-1',
+                templateId: null,
+                templateVersionId: null,
+                name: {
+                    _schema: 'v1',
+                    _primary: 'en',
+                    locales: { en: { content: 'Source Metahub' } }
+                },
+                description: null
+            })
+            mockFindBranchesByMetahub.mockResolvedValue([
+                {
+                    id: 'branch-1',
+                    metahubId: 'metahub-1',
+                    sourceBranchId: null,
+                    branchNumber: 1,
+                    codename: 'main',
+                    schemaName: 'mhb_a1b2c3d4e5f67890abcdef1234567890_b1',
+                    structureVersion: '0.1.0',
+                    lastTemplateVersionId: null,
+                    lastTemplateVersionLabel: null,
+                    lastTemplateSyncedAt: null,
+                    name: { _schema: 'v1', _primary: 'en', locales: { en: { content: 'Main' } } },
+                    description: null,
+                    _uplDeleted: false,
+                    _mhbDeleted: false
+                }
+            ])
+            mockFindMetahubByCodename.mockResolvedValue(null)
+            mockFindMetahubBySlug.mockResolvedValue(null)
+            mockExec.query.mockImplementation(async (sql: string) => {
+                if (sql.includes('uuid_generate_v7')) return [{ id: '018f8a78-7b8f-7c1d-a111-222233334444' }]
+                return []
+            })
+            mockPoolKnexTransaction.mockImplementationOnce(async () => {
+                const error = Object.assign(new Error('schema already exists'), { code: '42P06' })
+                throw error
+            })
+
+            await request(buildApp())
+                .post('/metahub/metahub-1/copy')
+                .send({
+                    name: { en: 'Source Metahub (copy)' },
+                    codename: testCodenameVlc('source-hub-copy'),
+                    copyDefaultBranchOnly: true
+                })
+                .expect(500)
+
+            expect(mockSchemaExists).toHaveBeenCalledWith('mhb_018f8a787b8f7c1da111222233334444_b1')
+            expect(mockClone).not.toHaveBeenCalled()
+            expect(mockCopyModuleSourceTree).not.toHaveBeenCalled()
+            await finalizeRegisteredTransactionOutcomeHooks({ status: 'rolled_back' })
+            expect(mockDropSchema).not.toHaveBeenCalled()
+            expect(mockDeleteMetahubTree).not.toHaveBeenCalled()
+            expect(mockDeletePlayCanvasMetahubTree).not.toHaveBeenCalled()
+            expect(mockReleaseAdvisoryLock).toHaveBeenCalledWith('018f8a78-7b8f-7c1d-a111-222233334444')
         })
     })
 
@@ -1096,7 +1273,13 @@ describe('Metahubs Routes', () => {
                 expect.stringContaining('UPDATE metahubs.doc_publications'),
                 expect.arrayContaining(['metahub-1'])
             )
+            expect(mockDeleteMetahubTree).not.toHaveBeenCalled()
+            expect(mockDeletePlayCanvasMetahubTree).not.toHaveBeenCalled()
+            expect(mockReleaseAdvisoryLock).not.toHaveBeenCalled()
+            await finalizeRegisteredTransactionOutcomeHooks({ status: 'committed' })
             expect(mockDeleteMetahubTree).toHaveBeenCalledWith('metahub-1')
+            expect(mockDeletePlayCanvasMetahubTree).toHaveBeenCalledWith('metahub-1')
+            expect(mockReleaseAdvisoryLock).toHaveBeenCalledWith('metahub-1')
 
             // Verify dual-flag contract on cascade children
             const cascadeCalls = txQuery.mock.calls.filter(
@@ -1113,6 +1296,51 @@ describe('Metahubs Routes', () => {
                 expect(sql).toContain('_app_deleted_at')
                 expect(sql).toContain('_app_deleted_by')
             }
+        })
+
+        it('preserves metahub files after an unknown delete outcome while active ownership remains', async () => {
+            mockFindMetahubById.mockResolvedValue({ id: 'metahub-1', codename: 'source-hub' })
+            mockFindMetahubForUpdate.mockResolvedValue({ id: 'metahub-1', codename: 'source-hub' })
+            mockExec.transaction.mockImplementation(async (cb: any) =>
+                cb({ query: jest.fn(async () => []), transaction: jest.fn(), isReleased: () => false })
+            )
+
+            const app = buildApp()
+            await request(app).delete('/metahub/metahub-1').expect(204)
+
+            const failedRecoveryQuery = jest.fn().mockRejectedValue(new Error('sensitive database details'))
+            const hook = registeredTransactionOutcomeHooks[0]?.hook
+            expect(hook).toBeDefined()
+            const warningSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+            try {
+                await hook?.({
+                    status: 'unknown',
+                    recoveryExecutor: {
+                        query: failedRecoveryQuery,
+                        transaction: jest.fn(),
+                        isReleased: () => false
+                    }
+                })
+                expect(failedRecoveryQuery).toHaveBeenCalledTimes(1)
+                expect(JSON.stringify(warningSpy.mock.calls)).not.toContain('sensitive database details')
+            } finally {
+                warningSpy.mockRestore()
+            }
+
+            const recoveryQuery = jest.fn(async () => [{ uplDeleted: false, appDeleted: false }])
+            await finalizeRegisteredTransactionOutcomeHooks({
+                status: 'unknown',
+                recoveryExecutor: {
+                    query: recoveryQuery,
+                    transaction: jest.fn(),
+                    isReleased: () => false
+                }
+            })
+
+            expect(recoveryQuery).toHaveBeenCalledWith(expect.stringContaining('FROM metahubs.obj_metahubs'), ['metahub-1'])
+            expect(mockDeleteMetahubTree).not.toHaveBeenCalled()
+            expect(mockDeletePlayCanvasMetahubTree).not.toHaveBeenCalled()
+            expect(mockReleaseAdvisoryLock).toHaveBeenCalledWith('metahub-1')
         })
 
         it('rejects invalid stored branch schema names before drop', async () => {
@@ -1141,6 +1369,10 @@ describe('Metahubs Routes', () => {
             const response = await request(app).delete('/metahub/metahub-1').expect(500)
 
             expect(response.body).toMatchObject({ error: 'Invalid metahub schema name: public' })
+            await finalizeRegisteredTransactionOutcomeHooks({ status: 'rolled_back' })
+            expect(mockDeleteMetahubTree).not.toHaveBeenCalled()
+            expect(mockDeletePlayCanvasMetahubTree).not.toHaveBeenCalled()
+            expect(mockReleaseAdvisoryLock).toHaveBeenCalledWith('metahub-1')
         })
     })
 
@@ -1957,13 +2189,13 @@ describe('Metahubs Routes', () => {
 
     describe('POST /metahubs/import', () => {
         const makeTestEnvelope = (snapshotOverrides?: Record<string, unknown>, metahubOverrides?: Record<string, unknown>) => {
-            const metahubId = '00000000-0000-0000-0000-000000000001'
+            const metahubId = '018f8a78-7b8f-7c1d-a111-222233334444'
             const snapshot = {
                 version: 1,
                 metahubId,
                 versionEnvelope: { structureVersion: '0.1.0', templateVersion: null, snapshotFormatVersion: 1 },
                 entities: {
-                    '00000000-0000-0000-0000-000000000010': {
+                    '018f8a78-7b8f-7c1d-a111-222233334455': {
                         kind: 'object',
                         codename: 'test-object',
                         presentation: { name: {}, description: {} },
@@ -1995,7 +2227,7 @@ describe('Metahubs Routes', () => {
             }
             app.use(
                 '/',
-                createMetahubsRoutes(noAuthMiddleware, () => mockExec as any, mockRateLimiter, mockRateLimiter)
+                createMetahubsRoutes(noAuthMiddleware, () => mockExec as any, mockRateLimiter, mockRateLimiter, mockRateLimiter)
             )
             app.use(errorHandler)
 
@@ -2087,7 +2319,7 @@ describe('Metahubs Routes', () => {
         it('should return 201 on valid import', async () => {
             const transactionExecutors: Array<{ query: jest.Mock; transaction: jest.Mock; isReleased: () => boolean }> = []
             const metahubRow = {
-                id: 'new-metahub-id',
+                id: '018f8a78-7b8f-7c1d-a111-222233334444',
                 name: createLocalizedContent('en', 'Test Metahub'),
                 codename: testCodenameVlc('test-codename-imported'),
                 defaultBranchId: 'branch-main'
@@ -2098,7 +2330,7 @@ describe('Metahubs Routes', () => {
             mockFindBranchByIdAndMetahub.mockResolvedValueOnce({
                 id: 'branch-main',
                 schemaName: 'test_schema',
-                metahubId: 'new-metahub-id'
+                metahubId: '018f8a78-7b8f-7c1d-a111-222233334444'
             })
             mockCreatePublication.mockResolvedValueOnce({ id: 'pub-1' })
             mockCreatePublicationVersion.mockResolvedValueOnce({ id: 'version-1', versionNumber: 1 })
@@ -2113,7 +2345,7 @@ describe('Metahubs Routes', () => {
             const res = await request(app).post('/metahubs/import').send(makeTestEnvelope()).expect(201)
 
             expect(res.body).toMatchObject({
-                metahub: { id: 'new-metahub-id' },
+                metahub: { id: '018f8a78-7b8f-7c1d-a111-222233334444' },
                 publication: { id: 'pub-1', activeVersionId: 'version-1' },
                 version: { id: 'version-1', versionNumber: 1 }
             })
@@ -2121,7 +2353,7 @@ describe('Metahubs Routes', () => {
             expect(transactionExecutors).toHaveLength(2)
             expect(mockCreatePublication).toHaveBeenLastCalledWith(
                 transactionExecutors[1],
-                expect.objectContaining({ metahubId: 'new-metahub-id', autoCreateApplication: false })
+                expect.objectContaining({ metahubId: '018f8a78-7b8f-7c1d-a111-222233334444', autoCreateApplication: false })
             )
             expect(mockCreatePublicationVersion).toHaveBeenLastCalledWith(
                 transactionExecutors[1],
@@ -2132,7 +2364,7 @@ describe('Metahubs Routes', () => {
                     branchId: 'branch-main',
                     snapshotHash: 'canonical-snapshot-hash',
                     snapshotJson: expect.objectContaining({
-                        metahubId: 'new-metahub-id',
+                        metahubId: '018f8a78-7b8f-7c1d-a111-222233334444',
                         generatedAt: '2026-04-04T00:00:00.000Z'
                     })
                 })
@@ -2143,9 +2375,12 @@ describe('Metahubs Routes', () => {
                 userId: 'test-user-id',
                 replaceScope: 'branch'
             })
-            expect(mockSerializeMetahub).toHaveBeenCalledWith('new-metahub-id', expect.not.objectContaining({ packageMode: 'metahub' }))
+            expect(mockSerializeMetahub).toHaveBeenCalledWith(
+                '018f8a78-7b8f-7c1d-a111-222233334444',
+                expect.not.objectContaining({ packageMode: 'metahub' })
+            )
             expect(mockAttachLayoutsToSnapshot).toHaveBeenCalledWith(
-                expect.objectContaining({ metahubId: 'new-metahub-id', userId: 'test-user-id' })
+                expect.objectContaining({ metahubId: '018f8a78-7b8f-7c1d-a111-222233334444', userId: 'test-user-id' })
             )
             expect(transactionExecutors[1].query).toHaveBeenCalledWith(
                 'UPDATE metahubs.doc_publications SET active_version_id = $1 WHERE id = $2',
@@ -2165,7 +2400,7 @@ describe('Metahubs Routes', () => {
             )
             expect(mockCreateInitialBranch).toHaveBeenCalledWith(
                 expect.objectContaining({
-                    metahubId: 'new-metahub-id',
+                    metahubId: '018f8a78-7b8f-7c1d-a111-222233334444',
                     createdBy: 'test-user-id',
                     createOptions: {
                         presetToggles: {
@@ -2179,11 +2414,70 @@ describe('Metahubs Routes', () => {
                     }
                 })
             )
+            await finalizeRegisteredTransactionOutcomeHooks({ status: 'committed' })
+            expect(mockDeleteMetahubTree).not.toHaveBeenCalled()
+            expect(mockDeletePlayCanvasMetahubTree).not.toHaveBeenCalled()
+            expect(mockDropSchema).not.toHaveBeenCalled()
+        })
+
+        it('compensates target metadata when the initial import commit outcome is unknown', async () => {
+            const metahubRow = {
+                id: '018f8a78-7b8f-7c1d-a111-222233334444',
+                name: createLocalizedContent('en', 'Test Metahub'),
+                codename: testCodenameVlc('test-codename-imported'),
+                defaultBranchId: 'branch-main'
+            }
+            const schemaName = 'mhb_018f8a787b8f7c1da111222233334444_b1'
+            const createTransaction = {
+                query: jest.fn(async () => []),
+                transaction: jest.fn(),
+                isReleased: () => false
+            }
+            mockCreateMetahub.mockResolvedValueOnce(metahubRow)
+            mockExec.transaction.mockImplementationOnce(async (callback: any) => {
+                await callback(createTransaction)
+                throw new Error('initial metahub commit acknowledgement lost')
+            })
+            mockFindMetahubForUpdate.mockResolvedValueOnce(metahubRow)
+
+            await request(buildApp()).post('/metahubs/import').send(makeTestEnvelope()).expect(500)
+
+            const recoveryQuery = jest
+                .fn()
+                .mockResolvedValueOnce([{ uplDeleted: false, appDeleted: false }])
+                .mockResolvedValueOnce([{ uplDeleted: true, appDeleted: true }])
+            const recoveryTransaction = jest.fn(async (callback: any) =>
+                callback({
+                    query: jest.fn(async (sql: string) => (sql.includes('SELECT schema_name AS "schemaName"') ? [{ schemaName }] : [])),
+                    transaction: jest.fn(),
+                    isReleased: () => false
+                })
+            )
+            await finalizeRegisteredTransactionOutcomeHooks({
+                status: 'unknown',
+                recoveryExecutor: {
+                    query: recoveryQuery,
+                    transaction: recoveryTransaction,
+                    isReleased: () => false
+                }
+            })
+
+            expect(recoveryTransaction).toHaveBeenCalledTimes(1)
+            expect(mockSoftDelete).toHaveBeenCalledWith(
+                expect.anything(),
+                'metahubs',
+                'obj_metahubs',
+                '018f8a78-7b8f-7c1d-a111-222233334444',
+                'test-user-id'
+            )
+            expect(mockDropSchema).toHaveBeenCalledWith(schemaName)
+            expect(mockDeleteMetahubTree).toHaveBeenCalledWith('018f8a78-7b8f-7c1d-a111-222233334444')
+            expect(mockDeletePlayCanvasMetahubTree).toHaveBeenCalledWith('018f8a78-7b8f-7c1d-a111-222233334444')
         })
 
         it('uses the source codename when the imported localized name cannot produce a valid codename', async () => {
             const metahubRow = {
-                id: 'new-metahub-id',
+                id: '018f8a78-7b8f-7c1d-a111-222233334444',
                 name: createLocalizedContent('en', '73rd Meridian Consortium'),
                 codename: testCodenameVlc('Consortium73rdMeridian'),
                 defaultBranchId: 'branch-main'
@@ -2194,7 +2488,7 @@ describe('Metahubs Routes', () => {
             mockFindBranchByIdAndMetahub.mockResolvedValueOnce({
                 id: 'branch-main',
                 schemaName: 'test_schema',
-                metahubId: 'new-metahub-id'
+                metahubId: '018f8a78-7b8f-7c1d-a111-222233334444'
             })
             mockCreatePublication.mockResolvedValueOnce({ id: 'pub-1' })
             mockCreatePublicationVersion.mockResolvedValueOnce({ id: 'version-1', versionNumber: 1 })
@@ -2228,7 +2522,7 @@ describe('Metahubs Routes', () => {
 
         it('preserves exported publication version number when the snapshot envelope carries it', async () => {
             const metahubRow = {
-                id: 'new-metahub-id',
+                id: '018f8a78-7b8f-7c1d-a111-222233334444',
                 name: createLocalizedContent('en', 'Test Metahub'),
                 codename: testCodenameVlc('test-codename-imported'),
                 defaultBranchId: 'branch-main'
@@ -2236,9 +2530,9 @@ describe('Metahubs Routes', () => {
 
             const envelope = makeTestEnvelope()
             envelope.publication = {
-                id: '00000000-0000-0000-0000-000000000101',
+                id: '018f8a78-7b8f-7c1d-a111-222233334446',
                 name: createLocalizedContent('en', 'Imported publication') as unknown as Record<string, unknown>,
-                versionId: '00000000-0000-0000-0000-000000000102',
+                versionId: '018f8a78-7b8f-7c1d-a111-222233334447',
                 versionNumber: 7
             }
 
@@ -2247,7 +2541,7 @@ describe('Metahubs Routes', () => {
             mockFindBranchByIdAndMetahub.mockResolvedValueOnce({
                 id: 'branch-main',
                 schemaName: 'test_schema',
-                metahubId: 'new-metahub-id'
+                metahubId: '018f8a78-7b8f-7c1d-a111-222233334444'
             })
             mockCreatePublication.mockResolvedValueOnce({ id: 'pub-1' })
             mockCreatePublicationVersion.mockResolvedValueOnce({ id: 'version-1', versionNumber: 7 })
@@ -2268,7 +2562,7 @@ describe('Metahubs Routes', () => {
 
         it('preserves imported snapshot runtime policy in the canonical publication version', async () => {
             const metahubRow = {
-                id: 'new-metahub-id',
+                id: '018f8a78-7b8f-7c1d-a111-222233334444',
                 name: createLocalizedContent('en', 'Test Metahub'),
                 codename: testCodenameVlc('test-codename-imported'),
                 defaultBranchId: 'branch-main'
@@ -2285,12 +2579,12 @@ describe('Metahubs Routes', () => {
             mockFindBranchByIdAndMetahub.mockResolvedValueOnce({
                 id: 'branch-main',
                 schemaName: 'test_schema',
-                metahubId: 'new-metahub-id'
+                metahubId: '018f8a78-7b8f-7c1d-a111-222233334444'
             })
             mockSerializeMetahub.mockImplementationOnce(async (_metahubId: string, options: Record<string, unknown>) => ({
                 version: 1,
                 generatedAt: '2026-04-04T00:00:00.000Z',
-                metahubId: 'new-metahub-id',
+                metahubId: '018f8a78-7b8f-7c1d-a111-222233334444',
                 entities: {},
                 runtimePolicy: options.runtimePolicy
             }))
@@ -2306,7 +2600,7 @@ describe('Metahubs Routes', () => {
             await request(app).post('/metahubs/import').send(envelope).expect(201)
 
             expect(mockSerializeMetahub).toHaveBeenCalledWith(
-                'new-metahub-id',
+                '018f8a78-7b8f-7c1d-a111-222233334444',
                 expect.objectContaining({
                     runtimePolicy: {
                         workspaceMode: 'required'
@@ -2328,7 +2622,7 @@ describe('Metahubs Routes', () => {
 
         it('rewrites the imported baseline migration row to the snapshot structureVersion', async () => {
             const metahubRow = {
-                id: 'new-metahub-id',
+                id: '018f8a78-7b8f-7c1d-a111-222233334444',
                 name: createLocalizedContent('en', 'Test Metahub'),
                 codename: testCodenameVlc('test-codename-imported'),
                 defaultBranchId: 'branch-main'
@@ -2347,7 +2641,7 @@ describe('Metahubs Routes', () => {
             mockFindBranchByIdAndMetahub.mockResolvedValueOnce({
                 id: 'branch-main',
                 schemaName: 'test_schema',
-                metahubId: 'new-metahub-id',
+                metahubId: '018f8a78-7b8f-7c1d-a111-222233334444',
                 structureVersion: 1
             })
             mockCreatePublication.mockResolvedValueOnce({ id: 'pub-1' })
@@ -2367,7 +2661,10 @@ describe('Metahubs Routes', () => {
                 await request(app).post('/metahubs/import').send(envelope).expect(201)
 
                 expect(rewriteBaselineSpy).toHaveBeenCalledWith('test_schema', '0.1.0')
-                expect(mockSerializeMetahub).toHaveBeenCalledWith('new-metahub-id', expect.objectContaining({ structureVersion: '0.1.0' }))
+                expect(mockSerializeMetahub).toHaveBeenCalledWith(
+                    '018f8a78-7b8f-7c1d-a111-222233334444',
+                    expect.objectContaining({ structureVersion: '0.1.0' })
+                )
             } finally {
                 rewriteBaselineSpy.mockRestore()
             }
@@ -2377,7 +2674,7 @@ describe('Metahubs Routes', () => {
             const transactionExecutors: Array<{ query: jest.Mock; transaction: jest.Mock; isReleased: () => boolean }> = []
             const schemaName = 'mhb_018f8a787b8f7c1da111222233334444_b1'
             const metahubRow = {
-                id: 'new-metahub-id',
+                id: '018f8a78-7b8f-7c1d-a111-222233334444',
                 name: createLocalizedContent('en', 'Test Metahub'),
                 codename: testCodenameVlc('test-codename-imported'),
                 defaultBranchId: 'branch-main'
@@ -2388,7 +2685,7 @@ describe('Metahubs Routes', () => {
             mockFindBranchByIdAndMetahub.mockResolvedValueOnce({
                 id: 'branch-main',
                 schemaName,
-                metahubId: 'new-metahub-id'
+                metahubId: '018f8a78-7b8f-7c1d-a111-222233334444'
             })
             mockFindMetahubForUpdate.mockResolvedValueOnce(metahubRow)
             mockRestoreFromSnapshot.mockRejectedValueOnce(new Error('restore exploded'))
@@ -2417,7 +2714,7 @@ describe('Metahubs Routes', () => {
                 error: 'Snapshot import failed and created resources were cleaned up',
                 code: 'METAHUB_IMPORT_ROLLED_BACK',
                 details: {
-                    metahubId: 'new-metahub-id',
+                    metahubId: '018f8a78-7b8f-7c1d-a111-222233334444',
                     importError: 'restore exploded'
                 }
             })
@@ -2426,17 +2723,33 @@ describe('Metahubs Routes', () => {
                 transactionExecutors[1],
                 'metahubs',
                 'obj_metahubs',
-                'new-metahub-id',
+                '018f8a78-7b8f-7c1d-a111-222233334444',
                 'test-user-id'
             )
             expect(transactionExecutors[1].query).toHaveBeenCalledWith(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`)
-            expect(mockDeleteMetahubTree).toHaveBeenCalledWith('new-metahub-id')
+            expect(mockDeleteMetahubTree).not.toHaveBeenCalled()
+            expect(mockDeletePlayCanvasMetahubTree).not.toHaveBeenCalled()
+            const recoveryQuery = jest.fn(async () => [{ uplDeleted: true, appDeleted: true }])
+            await finalizeRegisteredTransactionOutcomeHooks({
+                status: 'rolled_back',
+                recoveryExecutor: {
+                    query: recoveryQuery,
+                    transaction: jest.fn(),
+                    isReleased: () => false
+                }
+            })
+            expect(mockDeleteMetahubTree).toHaveBeenCalledWith('018f8a78-7b8f-7c1d-a111-222233334444')
+            expect(mockDeletePlayCanvasMetahubTree).toHaveBeenCalledWith('018f8a78-7b8f-7c1d-a111-222233334444')
+            expect(mockDropSchema).toHaveBeenCalledWith(schemaName)
+            expect(recoveryQuery).toHaveBeenCalledWith(expect.stringContaining('FROM metahubs.obj_metahubs'), [
+                '018f8a78-7b8f-7c1d-a111-222233334444'
+            ])
         })
 
         it('returns readable details when snapshot restore throws a structured object', async () => {
             const schemaName = 'mhb_018f8a787b8f7c1da111222233334444_b1'
             const metahubRow = {
-                id: 'new-metahub-id',
+                id: '018f8a78-7b8f-7c1d-a111-222233334444',
                 name: createLocalizedContent('en', 'Test Metahub'),
                 codename: testCodenameVlc('test-codename-imported'),
                 defaultBranchId: 'branch-main'
@@ -2447,7 +2760,7 @@ describe('Metahubs Routes', () => {
             mockFindBranchByIdAndMetahub.mockResolvedValueOnce({
                 id: 'branch-main',
                 schemaName,
-                metahubId: 'new-metahub-id'
+                metahubId: '018f8a78-7b8f-7c1d-a111-222233334444'
             })
             mockFindMetahubForUpdate.mockResolvedValueOnce(metahubRow)
             mockRestoreFromSnapshot.mockRejectedValueOnce({
@@ -2471,7 +2784,7 @@ describe('Metahubs Routes', () => {
                 error: 'Snapshot import failed and created resources were cleaned up',
                 code: 'METAHUB_IMPORT_ROLLED_BACK',
                 details: {
-                    metahubId: 'new-metahub-id',
+                    metahubId: '018f8a78-7b8f-7c1d-a111-222233334444',
                     importError: 'restore object exploded'
                 }
             })
@@ -2480,7 +2793,7 @@ describe('Metahubs Routes', () => {
         it('rolls back imported metahub artifacts when the initial branch is missing after create', async () => {
             const transactionExecutors: Array<{ query: jest.Mock; transaction: jest.Mock; isReleased: () => boolean }> = []
             const metahubRow = {
-                id: 'new-metahub-id',
+                id: '018f8a78-7b8f-7c1d-a111-222233334444',
                 name: createLocalizedContent('en', 'Test Metahub'),
                 codename: testCodenameVlc('test-codename-imported'),
                 defaultBranchId: null
@@ -2488,7 +2801,10 @@ describe('Metahubs Routes', () => {
 
             mockCreateMetahub.mockResolvedValueOnce(metahubRow)
             mockFindMetahubById.mockResolvedValueOnce(metahubRow)
-            mockFindMetahubForUpdate.mockResolvedValueOnce({ id: 'new-metahub-id', codename: 'test-codename-imported' })
+            mockFindMetahubForUpdate.mockResolvedValueOnce({
+                id: '018f8a78-7b8f-7c1d-a111-222233334444',
+                codename: 'test-codename-imported'
+            })
 
             let transactionCallIndex = 0
             mockExec.transaction.mockImplementation(async (cb: any) => {
@@ -2514,7 +2830,7 @@ describe('Metahubs Routes', () => {
                 error: 'Snapshot import failed and created resources were cleaned up',
                 code: 'METAHUB_IMPORT_ROLLED_BACK',
                 details: {
-                    metahubId: 'new-metahub-id',
+                    metahubId: '018f8a78-7b8f-7c1d-a111-222233334444',
                     importError: 'Failed to create metahub branch'
                 }
             })
@@ -2524,7 +2840,7 @@ describe('Metahubs Routes', () => {
                 transactionExecutors[1],
                 'metahubs',
                 'obj_metahubs',
-                'new-metahub-id',
+                '018f8a78-7b8f-7c1d-a111-222233334444',
                 'test-user-id'
             )
         })
@@ -2532,7 +2848,7 @@ describe('Metahubs Routes', () => {
         it('rolls back imported metahub artifacts when the created branch has no schema', async () => {
             const transactionExecutors: Array<{ query: jest.Mock; transaction: jest.Mock; isReleased: () => boolean }> = []
             const metahubRow = {
-                id: 'new-metahub-id',
+                id: '018f8a78-7b8f-7c1d-a111-222233334444',
                 name: createLocalizedContent('en', 'Test Metahub'),
                 codename: testCodenameVlc('test-codename-imported'),
                 defaultBranchId: 'branch-main'
@@ -2543,9 +2859,12 @@ describe('Metahubs Routes', () => {
             mockFindBranchByIdAndMetahub.mockResolvedValueOnce({
                 id: 'branch-main',
                 schemaName: null,
-                metahubId: 'new-metahub-id'
+                metahubId: '018f8a78-7b8f-7c1d-a111-222233334444'
             })
-            mockFindMetahubForUpdate.mockResolvedValueOnce({ id: 'new-metahub-id', codename: 'test-codename-imported' })
+            mockFindMetahubForUpdate.mockResolvedValueOnce({
+                id: '018f8a78-7b8f-7c1d-a111-222233334444',
+                codename: 'test-codename-imported'
+            })
 
             let transactionCallIndex = 0
             mockExec.transaction.mockImplementation(async (cb: any) => {
@@ -2571,7 +2890,7 @@ describe('Metahubs Routes', () => {
                 error: 'Snapshot import failed and created resources were cleaned up',
                 code: 'METAHUB_IMPORT_ROLLED_BACK',
                 details: {
-                    metahubId: 'new-metahub-id',
+                    metahubId: '018f8a78-7b8f-7c1d-a111-222233334444',
                     importError: 'Branch schema not found'
                 }
             })
@@ -2581,7 +2900,7 @@ describe('Metahubs Routes', () => {
                 transactionExecutors[1],
                 'metahubs',
                 'obj_metahubs',
-                'new-metahub-id',
+                '018f8a78-7b8f-7c1d-a111-222233334444',
                 'test-user-id'
             )
         })
@@ -2589,7 +2908,7 @@ describe('Metahubs Routes', () => {
         it('returns explicit cleanup failure details when import compensation also fails', async () => {
             const schemaName = 'mhb_018f8a787b8f7c1da111222233334444_b1'
             const metahubRow = {
-                id: 'new-metahub-id',
+                id: '018f8a78-7b8f-7c1d-a111-222233334444',
                 name: createLocalizedContent('en', 'Test Metahub'),
                 codename: testCodenameVlc('test-codename-imported'),
                 defaultBranchId: 'branch-main'
@@ -2600,7 +2919,7 @@ describe('Metahubs Routes', () => {
             mockFindBranchByIdAndMetahub.mockResolvedValueOnce({
                 id: 'branch-main',
                 schemaName,
-                metahubId: 'new-metahub-id'
+                metahubId: '018f8a78-7b8f-7c1d-a111-222233334444'
             })
             mockFindMetahubForUpdate.mockResolvedValueOnce(metahubRow)
             mockRestoreFromSnapshot.mockRejectedValueOnce(new Error('restore exploded'))
@@ -2631,7 +2950,7 @@ describe('Metahubs Routes', () => {
                 error: 'Snapshot import failed and cleanup did not complete',
                 code: 'METAHUB_IMPORT_CLEANUP_FAILED',
                 details: {
-                    metahubId: 'new-metahub-id',
+                    metahubId: '018f8a78-7b8f-7c1d-a111-222233334444',
                     importError: 'restore exploded',
                     cleanupError: 'drop failed'
                 }
@@ -2649,7 +2968,7 @@ describe('Metahubs Routes', () => {
             }
             app.use(
                 '/',
-                createMetahubsRoutes(noAuthMiddleware, () => mockExec as any, mockRateLimiter, mockRateLimiter)
+                createMetahubsRoutes(noAuthMiddleware, () => mockExec as any, mockRateLimiter, mockRateLimiter, mockRateLimiter)
             )
             app.use(errorHandler)
 

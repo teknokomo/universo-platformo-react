@@ -7,6 +7,10 @@
 Этот пакет владеет слоем metadata и runtime coordination на стороне приложений.
 Он экспортирует authenticated CRUD routes, application membership guards, connector flows, runtime schema sync routes и endpoints экспорта/применения release bundle.
 
+## Граница извлечения MMOOMM
+
+Platformo владеет realtime authentication, matchmaking, transport, database/ledger adapters и runtime hosting. Product Schema classes, room policy и optional generic Editor scene metadata projector загружаются через trusted versioned Node-side adapter boundary; продуктовые исходники MMOOMM не компилируются в этот пакет. Startup проверяет точные origin/revision или local path, artifact SHA-256, product/version, policy/protocol versions и Schema fingerprint до регистрации.
+
 ## Architecture
 
 -   Доменные routes и persistence helpers используют SQL-first доступ через `DbExecutor` или `SqlQueryable`.

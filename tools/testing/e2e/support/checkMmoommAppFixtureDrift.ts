@@ -27,6 +27,9 @@ const normalizeVolatileValues = (
     pathSegments: string[] = [],
     semanticIdentity: string | null = null
 ): unknown => {
+    if (typeof value === 'number' && Number.isInteger(value) && pathSegments.at(-3) === 'locales' && pathSegments.at(-1) === 'version') {
+        return '<localized-version>'
+    }
     if (isVolatileFileSizePath(pathSegments) && typeof value === 'number') {
         return '<file-size>'
     }
@@ -121,19 +124,24 @@ const DEFAULT_PLAYCANVAS_MATERIAL_FIELDS = new Map<string, unknown>([
 ])
 
 const isDefaultPlayCanvasMaterialField = (key: string, item: unknown, owner: unknown): boolean => {
-    const expectedValue = DEFAULT_PLAYCANVAS_MATERIAL_FIELDS.get(key)
-    if (!DEFAULT_PLAYCANVAS_MATERIAL_FIELDS.has(key) || stableStringify(item) !== stableStringify(expectedValue)) {
-        return false
-    }
     if (!owner || typeof owner !== 'object' || Array.isArray(owner)) {
         return false
     }
     const record = owner as Record<string, unknown>
-    return (
+    const isMaterial =
         (Array.isArray(record.diffuse) || Array.isArray(record.emissive)) &&
         (record.blendType === 1 || record.blendType === 2 || typeof record.blendType === 'string') &&
         (typeof record.opacity === 'number' || record.opacity === undefined)
-    )
+    if (!isMaterial) return false
+
+    if (key === 'alphaDither') {
+        const dithered = (record.opacityDither ?? 'none') !== 'none' || (record.opacityShadowDither ?? 'none') !== 'none'
+        const expectedValue = dithered ? record.opacity ?? 1 : 1
+        return stableStringify(item) === stableStringify(expectedValue)
+    }
+
+    const expectedValue = DEFAULT_PLAYCANVAS_MATERIAL_FIELDS.get(key)
+    return DEFAULT_PLAYCANVAS_MATERIAL_FIELDS.has(key) && stableStringify(item) === stableStringify(expectedValue)
 }
 
 const isEmptyPlayCanvasAssetMetaField = (key: string, item: unknown, owner: unknown, pathSegments: string[]): boolean => {

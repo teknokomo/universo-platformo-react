@@ -1,24 +1,27 @@
 # MMOOMM Flight Simulator
 
-Симулятор полёта MMOOMM является продуктовой конфигурацией метахаба, а не
-новым MMOOMM-специфичным пакетом. Канонический fixture создаётся через
-браузерный hosted PlayCanvas Editor flow генератором
-`metahubs-mmoomm-app-export`; закоммиченный результат находится в
-`tools/fixtures/metahubs-mmoomm-app-snapshot.json`.
+Симулятор полёта MMOOMM — это конфигурация метахаба, созданная по
+валидированному плану репозитория продукта
+`teknokomo/universo-mmoomm-playcanvas`. Runtime и серверная политика MMOOMM
+находятся в этом репозитории; Platformo запускает их через доверенный адаптер
+на закреплённых ревизиях. Канонический fixture создаётся генератором
+`mmoomm-shadow-generator.spec.ts`; закоммиченный результат находится в
+`tools/fixtures/metahubs-mmoomm-shadow-snapshot.json`.
 
 ![Рантайм Space в симуляторе полёта MMOOMM](../.gitbook/assets/mmoomm-flight/runtime-space.png)
 
-Сгенерированный метахаб подключает три generic wrapper-пакета:
-`@universo-react/playcanvas-engine`, `@universo-react/colyseus-client` и
-`@universo-react/colyseus-server`. Мир, корабль, станция, runtime движения и
-canvas-виджет представлены через Objects, Modules и generic widget
-`playcanvasCanvas` в layout приложения.
+Сгенерированный метахаб описывает мир, корабль, станцию, привязки runtime и
+размещение canvas через Objects, Modules и generic widget `playcanvasCanvas`
+в layout приложения. Platformo выбирает закреплённый продуктовый артефакт
+`@teknokomo/mmoomm-playcanvas` через доверенный адаптер и до запуска runtime
+проверяет ревизию, протокол, fingerprint Schema и целостность SHA-256.
+Generic-пакеты PlayCanvas и Colyseus остаются возможностями host-платформы
+Platformo и не содержат реализацию продукта MMOOMM.
 
 После импорта канонического snapshot опубликуйте метахаб как приложение и откройте runtime
 двумя аутентифицированными пользователями с правом редактирования контента.
 Оба пользователя подключаются к одной Colyseus-комнате опубликованного
-приложения. Сервер владеет позициями кораблей, выдаёт по одному стабильному кораблю
-на пользователя,
+приложения. Сервер владеет позициями кораблей и выдаёт каждому стабильный корабль,
 принимает только намерения движения (`move_to_point`, `move_to_object`, `stop`)
 и ищет свободную spawn-позицию, если точка по умолчанию заблокирована.
 
@@ -32,16 +35,17 @@ reconnection и не должны создавать дубли кораблей
 ## Snapshot, созданный через PlayCanvas Editor
 
 Канонический MMOOMM snapshot приложения, созданный через PlayCanvas Editor,
-находится в `tools/fixtures/metahubs-mmoomm-app-snapshot.json`. Он создаётся
-Playwright-генератором `metahubs-mmoomm-app-export`, который проходит браузерный
-продуктовый сценарий вместо прямой записи snapshot.
+находится в `tools/fixtures/metahubs-mmoomm-shadow-snapshot.json`. Он создаётся
+Playwright-генератором `mmoomm-shadow-generator.spec.ts` из продуктового плана,
+который проходит браузерный продуктовый сценарий вместо прямой записи snapshot.
 
-Генератор создаёт метахаб из шаблона `basic`, подключает пакеты Colyseus и
-PlayCanvas, создаёт MMOOMM Object/Set/Enumeration модель и runtime-модули через
-UI метахаба, создаёт два связанных Projects instance, открывает hosted
-PlayCanvas Editor для каждого целевого project, публикует оба PlayCanvas project,
-настраивает runtime dashboard widgets на playable authoring manifest и visual-lab
-manifest и экспортирует snapshot.
+Генератор создаёт метахаб из шаблона `basic`, подключает generic host-пакеты
+Colyseus и PlayCanvas и через UI метахаба создаёт модель MMOOMM
+Object/Set/Enumeration и привязки runtime на основе плана, принадлежащего
+продуктовому репозиторию. Он создаёт два связанных Projects instance,
+открывает hosted PlayCanvas Editor для каждого целевого project, публикует оба
+PlayCanvas project, настраивает runtime dashboard widgets на playable
+authoring manifest и visual-lab manifest и экспортирует snapshot.
 
 Первый project, `MMOOMM Authoring`, остаётся playable flight proof. В нём
 находится базовая сцена с кораблём и станцией, и только его manifest связывается

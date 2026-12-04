@@ -1,17 +1,50 @@
+import fs from 'fs/promises'
+import os from 'os'
+import path from 'path'
 import type { DbExecutor } from '@universo-react/utils'
-import { createLocalizedContent } from '@universo-react/utils'
+import type { DbTransactionOutcomeHook } from '@universo-react/utils/database'
+import { createCodenameVLC, createLocalizedContent, updateLocalizedContentLocale } from '@universo-react/utils'
+import { computePlayCanvasRuntimeManifestChecksum } from '@universo-react/utils/serialization/playCanvasRuntimeManifest'
 import { PLAYCANVAS_PROJECT_FILE_ROOT } from '@universo-react/types'
 import { createPlayCanvasEditorNumericAssetId, createPlayCanvasEditorNumericIds } from '@universo-react/playcanvas-editor-backend'
 import { MetahubConflictError, MetahubValidationError } from '../../domains/shared/domainErrors'
 import { PlayCanvasEditorBridgeSessionService } from '../../domains/playcanvas-projects/services/PlayCanvasEditorBridgeSessionService'
+import {
+    computePlayCanvasProjectFileChecksum,
+    PlayCanvasProjectFileService
+} from '../../domains/playcanvas-projects/services/PlayCanvasProjectFileService'
 import { PlayCanvasProjectSnapshotService } from '../../domains/playcanvas-projects/services/PlayCanvasProjectSnapshotService'
 import { PlayCanvasProjectsService } from '../../domains/playcanvas-projects/services/PlayCanvasProjectsService'
+import { createSourceFileRollbackHarness } from './playCanvasProjectsSourceFileRollbackHarness'
+import {
+    installPlayCanvasFileServiceOutcomeTestSupport,
+    installPlayCanvasTransactionOutcomeTestSupport
+} from './playCanvasTransactionOutcomeTestSupport'
+
+jest.mock('../../domains/playcanvas-projects/services/playCanvasProjectsStore', () => ({
+    ...jest.requireActual('../../domains/playcanvas-projects/services/playCanvasProjectsStore'),
+    listPlayCanvasScriptAssetsBySourceFileId: jest.fn(async () => [])
+}))
 
 const TEST_SCHEMA = 'mhb_a1b2c3d4e5f67890abcdef1234567890_b1'
 const PROJECT_ID = '019e8afa-0000-7000-8000-000000000001'
 const SCENE_ID = '019e8afa-0000-7000-8000-000000000002'
 const SECOND_SCENE_ID = '019e8afa-0000-7000-8000-000000000004'
 const ASSET_ID = '019e8afa-0000-7000-8000-000000000003'
+let nextTestFileServiceRoot = 0
+const testFileServiceRoots = new Set<string>()
+
+const normalizeProductMetadata = (value: unknown): Record<string, unknown> | undefined => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+    const metadata = value as Record<string, unknown>
+    const mmoomm = metadata.mmoomm as Record<string, unknown> | undefined
+    const scene = mmoomm?.scene as Record<string, unknown> | undefined
+    return {
+        generatedFrom: metadata.generatedFrom,
+        sourceProjectChecksum: metadata.sourceProjectChecksum,
+        ...(scene?.controlledObjectId ? { mmoomm: { scene: { controlledObjectId: scene.controlledObjectId } } } : {})
+    }
+}
 
 const makeSchemaService = () => ({
     ensureSchema: jest.fn(async () => TEST_SCHEMA)
@@ -72,6 +105,32 @@ const createProjectLookupExecutor = () =>
         })
     } as unknown as DbExecutor)
 
+const createTestPlayCanvasProjectsService = (
+    executor: DbExecutor,
+    schemaService: ConstructorParameters<typeof PlayCanvasProjectsService>[1],
+    fileService?: ConstructorParameters<typeof PlayCanvasProjectsService>[2],
+    ensureTransaction = false
+): PlayCanvasProjectsService => {
+    installPlayCanvasTransactionOutcomeTestSupport(executor, { ensureTransaction })
+    if (fileService) installPlayCanvasFileServiceOutcomeTestSupport(fileService)
+    let resolvedFileService = fileService
+    if (!resolvedFileService) {
+        const root = path.join(os.tmpdir(), `upl-playcanvas-project-service-${process.pid}-${nextTestFileServiceRoot++}`)
+        testFileServiceRoots.add(root)
+        resolvedFileService = new PlayCanvasProjectFileService(root)
+    }
+    return new PlayCanvasProjectsService(executor, schemaService, resolvedFileService)
+}
+
+const expectNoMetadataWrites = (executor: DbExecutor): void => {
+    const statements = jest.mocked(executor.query).mock.calls.map(([sql]) => String(sql))
+    expect(statements.length).toBeGreaterThan(0)
+    expect(statements.some((sql) => /\b(?:INSERT|UPDATE|DELETE)\b/i.test(sql))).toBe(false)
+}
+
+const checksumOf = (content: Buffer | string): string =>
+    computePlayCanvasProjectFileChecksum(Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8'))
+
 const createPublishExecutor = (options: { activeReplayClaims?: boolean | { metahubId: string; projectId: string } } = {}) =>
     ({
         query: jest.fn(async (sql: string, params?: unknown[]) => {
@@ -127,13 +186,83 @@ const createPublishExecutor = (options: { activeReplayClaims?: boolean | { metah
     } as unknown as DbExecutor)
 
 describe('PlayCanvasProjectsService', () => {
-    afterEach(() => {
+    afterEach(async () => {
         jest.restoreAllMocks()
+        const roots = [...testFileServiceRoots]
+        testFileServiceRoots.clear()
+        await Promise.all(roots.map((root) => fs.rm(root, { recursive: true, force: true })))
+    })
+
+    it('projects published product metadata and keeps the summary checksum aligned with the returned manifest', async () => {
+        const runtimeManifest = {
+            schemaVersion: '1',
+            projectId: PROJECT_ID,
+            sceneId: SCENE_ID,
+            checksum: 'c'.repeat(64),
+            assets: [],
+            scripts: [],
+            metadata: {
+                generatedFrom: 'playcanvasProjectStorageModel',
+                sourceProjectChecksum: 'a'.repeat(64),
+                mmoomm: { scene: { controlledObjectId: 'ship-1', privateData: 'must-not-leak' } },
+                credential: 'must-not-leak'
+            }
+        }
+        const exec = {
+            query: jest.fn(async () => [
+                {
+                    projectId: PROJECT_ID,
+                    sceneId: SCENE_ID,
+                    checksum: runtimeManifest.checksum,
+                    runtimeManifest,
+                    publishedAt: null
+                }
+            ])
+        } as unknown as DbExecutor
+        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, undefined, normalizeProductMetadata)
+
+        const [result] = await service.listPublishedRuntimeManifests('metahub-1')
+
+        expect(result.checksum).toBe(result.runtimeManifest.checksum)
+        expect(result.runtimeManifest.metadata).toEqual({
+            generatedFrom: 'playcanvasProjectStorageModel',
+            sourceProjectChecksum: 'a'.repeat(64),
+            mmoomm: { scene: { controlledObjectId: 'ship-1' } }
+        })
+        const { checksum, ...checksumPayload } = result.runtimeManifest
+        expect(checksum).toBe(computePlayCanvasRuntimeManifestChecksum(checksumPayload))
+    })
+
+    it('fails closed when the published manifest checksum differs from its summary column', async () => {
+        const exec = {
+            query: jest.fn(async () => [
+                {
+                    projectId: PROJECT_ID,
+                    sceneId: SCENE_ID,
+                    checksum: 'a'.repeat(64),
+                    runtimeManifest: {
+                        schemaVersion: '1',
+                        projectId: PROJECT_ID,
+                        sceneId: SCENE_ID,
+                        checksum: 'b'.repeat(64),
+                        assets: [],
+                        scripts: [],
+                        metadata: { mmoomm: { scene: { controlledObjectId: 'ship-1' } } }
+                    },
+                    publishedAt: null
+                }
+            ])
+        } as unknown as DbExecutor
+        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, undefined, normalizeProductMetadata)
+
+        await expect(service.listPublishedRuntimeManifests('metahub-1')).rejects.toMatchObject({
+            details: expect.objectContaining({ messageCode: 'playcanvas.runtime.metadataProjectionInvalid' })
+        })
     })
 
     it('describes PlayCanvas Editor authoring as the explicit full upstream UI contract', async () => {
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(service.describeEditorCompatibilityProtocol('metahub-1', PROJECT_ID, 'user-1')).resolves.toMatchObject({
             mode: 'universo-full-upstream-ui',
@@ -167,7 +296,7 @@ describe('PlayCanvasProjectsService', () => {
 
     it('blocks publishing while PlayCanvas Editor compatibility writes are still claimed', async () => {
         const exec = createPublishExecutor({ activeReplayClaims: true })
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         const exportProjectSnapshot = jest.spyOn(PlayCanvasProjectSnapshotService.prototype, 'exportProjectSnapshot')
 
         await expect(service.publishProjectState('metahub-1', PROJECT_ID, 'user-1')).rejects.toMatchObject({
@@ -180,7 +309,7 @@ describe('PlayCanvasProjectsService', () => {
         const exec = createPublishExecutor({
             activeReplayClaims: { metahubId: 'metahub-1', projectId: '019e8afa-0000-7000-8000-000000000099' }
         })
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         const exportProjectSnapshot = jest.spyOn(PlayCanvasProjectSnapshotService.prototype, 'exportProjectSnapshot').mockResolvedValue({
             runtimeManifests: []
         } as never)
@@ -197,7 +326,7 @@ describe('PlayCanvasProjectsService', () => {
 
     it('blocks publishing when the snapshot has no runtime manifests', async () => {
         const exec = createPublishExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         jest.spyOn(PlayCanvasProjectSnapshotService.prototype, 'exportProjectSnapshot').mockResolvedValue({
             runtimeManifests: []
         } as never)
@@ -299,7 +428,7 @@ describe('PlayCanvasProjectsService', () => {
             }),
             isReleased: jest.fn(() => false)
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, schemaService as never)
+        const service = createTestPlayCanvasProjectsService(exec, schemaService as never)
 
         await expect(
             service.createProject(
@@ -341,7 +470,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(service.readEditorScene('metahub-1', PROJECT_ID, SCENE_ID, 'user-1')).rejects.toMatchObject({
             details: expect.objectContaining({ messageCode: 'playcanvas.editor.scenePayloadUnsupported' })
@@ -378,7 +507,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         const readProjectFile = jest.spyOn(service, 'readProjectFile').mockResolvedValue({
             sourcePath: `playcanvas-projects/${PROJECT_ID}/scenes/${SCENE_ID}.json`,
             checksum: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
@@ -393,9 +522,57 @@ describe('PlayCanvasProjectsService', () => {
         readProjectFile.mockRestore()
     })
 
+    it('fails closed when a file-backed editor scene checksum differs from its durable reference', async () => {
+        const durableChecksum = 'a'.repeat(64)
+        const transientChecksum = 'b'.repeat(64)
+        const exec = {
+            query: jest.fn(async (sql: string, _params?: unknown[]) => {
+                if (sql.includes('SELECT') && sql.includes('_mhb_playcanvas_scenes')) {
+                    return [
+                        {
+                            id: SCENE_ID,
+                            projectId: PROJECT_ID,
+                            codename: createLocalizedContent('en', 'main_scene'),
+                            displayName: createLocalizedContent('en', 'Main Scene'),
+                            payloadSchemaVersion: '1',
+                            payload: null,
+                            payloadFile: {
+                                provider: 'local',
+                                root: 'playcanvas-projects',
+                                path: `playcanvas-projects/${PROJECT_ID}/scenes/${SCENE_ID}.json`,
+                                hash: durableChecksum,
+                                mime: 'application/json',
+                                status: 'ready'
+                            },
+                            checksum: durableChecksum,
+                            sortOrder: 0,
+                            publish: true,
+                            version: 1
+                        }
+                    ]
+                }
+                throw new Error(`Unexpected SQL: ${sql}`)
+            })
+        } as unknown as DbExecutor
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const readProjectFile = jest.spyOn(service, 'readProjectFile').mockResolvedValue({
+            sourcePath: `playcanvas-projects/${PROJECT_ID}/scenes/${SCENE_ID}.json`,
+            checksum: transientChecksum,
+            size: 24,
+            contentBase64: Buffer.from('{"entities":[]}').toString('base64')
+        })
+
+        await expect(service.readEditorScene('metahub-1', PROJECT_ID, SCENE_ID, 'user-1')).rejects.toMatchObject({
+            details: expect.objectContaining({ messageCode: 'playcanvas.files.path.currentChecksumMismatch' })
+        })
+
+        readProjectFile.mockRestore()
+    })
+
     it('stores user-scoped PlayCanvas Editor compatibility settings by document id', async () => {
         const exec = {
             query: jest.fn(async (sql: string, params?: unknown[]) => {
+                if (sql.includes('pg_advisory_xact_lock')) return []
                 if (sql.includes('SELECT') && sql.includes('_mhb_playcanvas_projects')) {
                     return [
                         {
@@ -437,7 +614,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         const claimReplay = jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'claimReplay').mockResolvedValue(true)
         const completeReplay = jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'completeReplay').mockResolvedValue(true)
 
@@ -495,7 +672,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.loadEditorRealtimeDocument({
@@ -609,7 +786,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.loadEditorRealtimeDocument({
@@ -709,7 +886,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.loadEditorRealtimeDocument({
@@ -741,7 +918,7 @@ describe('PlayCanvasProjectsService', () => {
     })
 
     it('rejects realtime user data documents for another scene or user', async () => {
-        const service = new PlayCanvasProjectsService(createProjectLookupExecutor(), makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(createProjectLookupExecutor(), makeSchemaService() as never)
 
         await expect(
             service.loadEditorRealtimeDocument({
@@ -770,6 +947,7 @@ describe('PlayCanvasProjectsService', () => {
         const documentId = `${numericIds.sceneId}_${numericIds.selfId}`
         const exec = {
             query: jest.fn(async (sql: string, params?: unknown[]) => {
+                if (sql.includes('pg_advisory_xact_lock')) return []
                 if (sql.includes('SELECT') && sql.includes('_mhb_playcanvas_projects')) {
                     return [
                         {
@@ -795,7 +973,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         const cameraData = {
             cameras: {
                 perspective: {
@@ -840,7 +1018,7 @@ describe('PlayCanvasProjectsService', () => {
             sceneId: SCENE_ID,
             userId: 'user-2'
         })
-        const service = new PlayCanvasProjectsService(createProjectLookupExecutor(), makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(createProjectLookupExecutor(), makeSchemaService() as never)
 
         await expect(
             service.persistEditorRealtimeDocument({
@@ -902,7 +1080,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.loadEditorRealtimeDocument({
@@ -988,7 +1166,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.loadEditorRealtimeDocument({
@@ -1074,7 +1252,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.loadEditorRealtimeDocument({
@@ -1162,7 +1340,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.loadEditorRealtimeDocument({
@@ -1250,7 +1428,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.loadEditorRealtimeDocument({
@@ -1287,6 +1465,8 @@ describe('PlayCanvasProjectsService', () => {
 
     it('loads realtime asset documents from metahub PlayCanvas assets by editor document id', async () => {
         const editorDocumentId = createPlayCanvasEditorNumericAssetId(ASSET_ID)
+        const secondAssetId = '019e8afa-0000-7000-8000-000000000005'
+        const secondEditorDocumentId = createPlayCanvasEditorNumericAssetId(secondAssetId)
         const exec = {
             query: jest.fn(async (sql: string, _params?: unknown[]) => {
                 if (sql.includes('SELECT') && sql.includes('_mhb_playcanvas_projects')) {
@@ -1332,13 +1512,33 @@ describe('PlayCanvasProjectsService', () => {
                             metadata: {},
                             publish: true,
                             version: 3
+                        },
+                        {
+                            id: secondAssetId,
+                            projectId: PROJECT_ID,
+                            stableAssetId: 'asset-secondary',
+                            type: 'json',
+                            name: 'Secondary Asset',
+                            virtualPath: ['secondary.json'],
+                            file: {
+                                provider: 'local',
+                                root: 'playcanvas-projects',
+                                path: `playcanvas-projects/${PROJECT_ID}/assets/secondary.json`,
+                                mime: 'application/json',
+                                hash: 'b'.repeat(64),
+                                size: 24,
+                                status: 'ready'
+                            },
+                            metadata: {},
+                            publish: true,
+                            version: 5
                         }
                     ]
                 }
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.loadEditorRealtimeDocument({
@@ -1366,6 +1566,33 @@ describe('PlayCanvasProjectsService', () => {
                 }
             }
         })
+
+        const isActiveAssetListRead = (sql: string): boolean =>
+            sql.includes('_mhb_playcanvas_assets') && sql.includes('ORDER BY name ASC, id ASC')
+        const assetListReadCount = jest.mocked(exec.query).mock.calls.filter(([sql]) => isActiveAssetListRead(sql)).length
+        const bulkDocuments = await service.loadEditorRealtimeAssetDocuments({
+            metahubId: 'metahub-1',
+            projectId: PROJECT_ID,
+            sceneId: SCENE_ID,
+            userId: 'user-2',
+            documentIds: [String(editorDocumentId), String(secondEditorDocumentId), '000123']
+        })
+
+        expect(bulkDocuments).toHaveLength(3)
+        expect(bulkDocuments[0]).toMatchObject({
+            collection: 'assets',
+            id: String(editorDocumentId),
+            version: 3,
+            data: { item_id: editorDocumentId, name: 'Root Asset' }
+        })
+        expect(bulkDocuments[1]).toMatchObject({
+            collection: 'assets',
+            id: String(secondEditorDocumentId),
+            version: 5,
+            data: { item_id: secondEditorDocumentId, name: 'Secondary Asset' }
+        })
+        expect(bulkDocuments[2]).toBeNull()
+        expect(jest.mocked(exec.query).mock.calls.filter(([sql]) => isActiveAssetListRead(sql))).toHaveLength(assetListReadCount + 1)
     })
 
     it('loads realtime asset documents when asset metadata is missing', async () => {
@@ -1413,7 +1640,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.loadEditorRealtimeDocument({
@@ -1451,7 +1678,7 @@ describe('PlayCanvasProjectsService', () => {
 
     it('does not coerce non-canonical or out-of-range asset row ids into document ids', async () => {
         const assetIds = ['001', '2147483648', '9007199254740992']
-        const service = new PlayCanvasProjectsService(createProjectLookupExecutor(), makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(createProjectLookupExecutor(), makeSchemaService() as never)
         jest.spyOn(service, 'listAssets').mockResolvedValue(
             assetIds.map((id) => ({
                 id,
@@ -1546,7 +1773,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.loadEditorRealtimeDocument({
@@ -1579,7 +1806,7 @@ describe('PlayCanvasProjectsService', () => {
     it('loads realtime scene-local material asset documents by numeric editor id', async () => {
         const materialData = { diffuse: [1, 1, 1], opacity: 0.42, blendType: 2, depthWrite: false, useFog: true, shader: 'blinn' }
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         jest.spyOn(service, 'listAssets').mockResolvedValue([])
         jest.spyOn(service, 'listScenes').mockResolvedValue([
             {
@@ -1682,7 +1909,7 @@ describe('PlayCanvasProjectsService', () => {
             metadata: { data: nextMaterialData, editorDocument: { data: nextMaterialData, tags: [], preload: true, source: false } }
         }
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         jest.spyOn(service, 'listAssets').mockResolvedValue([])
         jest.spyOn(service, 'listScenes').mockResolvedValue([sceneBefore])
         jest.spyOn(service, 'readEditorScene')
@@ -1761,7 +1988,7 @@ describe('PlayCanvasProjectsService', () => {
         const firstMaterialData = { diffuse: [1, 1, 1], opacity: 0.42, useFog: true, shader: 'blinn' }
         const secondMaterialData = { diffuse: [0.25, 0.75, 1], opacity: 0.7, useFog: true, shader: 'blinn' }
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         const firstScene = {
             id: SCENE_ID,
             projectId: PROJECT_ID,
@@ -1843,7 +2070,7 @@ describe('PlayCanvasProjectsService', () => {
     it('rejects storage and scene-local asset document id collisions before Editor token signing', async () => {
         const materialData = { diffuse: [1, 1, 1], opacity: 0.42, blendType: 2, depthWrite: false, useFog: true, shader: 'blinn' }
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         jest.spyOn(service, 'listAssets').mockResolvedValue([
             {
                 id: '920000001',
@@ -1916,7 +2143,7 @@ describe('PlayCanvasProjectsService', () => {
     it('rejects duplicate scene-local asset document ids before Editor token signing', async () => {
         const materialData = { diffuse: [1, 1, 1], opacity: 0.42, useFog: true, shader: 'blinn' }
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         jest.spyOn(service, 'listAssets').mockResolvedValue([])
         jest.spyOn(service, 'listScenes').mockResolvedValue([
             {
@@ -1983,7 +2210,7 @@ describe('PlayCanvasProjectsService', () => {
     it('lists scene-local material assets as minimal Editor scene assets', async () => {
         const materialData = { diffuse: [1, 1, 1], opacity: 0.42, useFog: true, shader: 'blinn' }
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         jest.spyOn(service, 'listAssets').mockResolvedValue([])
         jest.spyOn(service, 'listScenes').mockResolvedValue([
             {
@@ -2085,7 +2312,7 @@ describe('PlayCanvasProjectsService', () => {
             ]
         }
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         jest.spyOn(service, 'listAssets').mockResolvedValue([])
         jest.spyOn(service, 'listScenes').mockResolvedValue([scene])
         jest.spyOn(service, 'readEditorScene').mockResolvedValue({
@@ -2177,7 +2404,7 @@ describe('PlayCanvasProjectsService', () => {
             data: { diffuse: [1, 1, 1] },
             metadata: { data: { diffuse: [1, 1, 1] } }
         }
-        const service = new PlayCanvasProjectsService(createProjectLookupExecutor(), makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(createProjectLookupExecutor(), makeSchemaService() as never)
         jest.spyOn(service, 'listAssets').mockResolvedValue([])
         jest.spyOn(service, 'listScenes').mockResolvedValue([scene])
         jest.spyOn(service, 'readEditorScene').mockResolvedValue({
@@ -2268,7 +2495,7 @@ describe('PlayCanvasProjectsService', () => {
             ]
         }
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         jest.spyOn(service, 'listAssets').mockResolvedValue([])
         jest.spyOn(service, 'readEditorScene').mockResolvedValue({
             scene,
@@ -2308,6 +2535,7 @@ describe('PlayCanvasProjectsService', () => {
         const editorDocumentId = createPlayCanvasEditorNumericAssetId(ASSET_ID)
         const exec = {
             query: jest.fn(async (sql: string, params?: unknown[]) => {
+                if (sql.includes('pg_advisory_xact_lock')) return []
                 if (sql.includes('SELECT') && sql.includes('_mhb_playcanvas_projects')) {
                     return [
                         {
@@ -2397,7 +2625,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.persistEditorRealtimeDocument({
@@ -2453,7 +2681,7 @@ describe('PlayCanvasProjectsService', () => {
         }
     ])('rejects $label before mutating the asset row', async ({ data }) => {
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.persistEditorRealtimeDocument({
@@ -2471,9 +2699,9 @@ describe('PlayCanvasProjectsService', () => {
         })
     })
 
-    it('persists realtime scene documents without the synthetic ShareDB root entity', async () => {
+    it('preserves the durable root when persisting realtime scene documents without a synthetic root', async () => {
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         jest.spyOn(service, 'readEditorScene').mockResolvedValue({
             scene: {
                 id: SCENE_ID,
@@ -2490,7 +2718,20 @@ describe('PlayCanvasProjectsService', () => {
             payload: {
                 schemaVersion: '1',
                 settings: {},
-                entities: []
+                entities: [
+                    {
+                        id: 'root',
+                        name: 'Root changed by another editor',
+                        parentId: null,
+                        enabled: true,
+                        position: [0, 0, 0],
+                        rotation: [0, 0, 0],
+                        scale: [1, 1, 1],
+                        components: {},
+                        metadata: {},
+                        children: ['stable-entity-1']
+                    }
+                ]
             }
         })
         const saveEditorCompatibilityScene = jest.spyOn(service, 'saveEditorCompatibilityScene').mockResolvedValue({
@@ -2580,6 +2821,11 @@ describe('PlayCanvasProjectsService', () => {
                 payload: expect.objectContaining({
                     entities: [
                         expect.objectContaining({
+                            id: 'root',
+                            name: 'Root changed by another editor',
+                            parentId: null
+                        }),
+                        expect.objectContaining({
                             id: 'stable-entity-1',
                             parentId: null,
                             children: ['stable-entity-2']
@@ -2595,14 +2841,17 @@ describe('PlayCanvasProjectsService', () => {
             'user-2'
         )
         const payload = saveEditorCompatibilityScene.mock.calls[0]?.[3].payload
-        expect(payload.entities).toHaveLength(2)
-        expect(payload.entities.some((entity) => entity.id === 'root')).toBe(false)
+        expect(payload.entities).toHaveLength(3)
+        expect(payload.entities.find((entity) => entity.id === 'root')).toMatchObject({
+            name: 'Root changed by another editor',
+            parentId: null
+        })
         expect(payload.entities.some((entity) => entity.id === 'entity-1')).toBe(false)
     })
 
     it('derives MMOOMM scene metadata from native renderable PlayCanvas Editor entities', async () => {
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         const saveEditorCompatibilityScene = jest.spyOn(service, 'saveEditorCompatibilityScene').mockResolvedValue({
             scene: {
                 id: SCENE_ID,
@@ -2724,7 +2973,7 @@ describe('PlayCanvasProjectsService', () => {
 
     it('preserves MMOOMM projection transforms when persisting full realtime scene documents', async () => {
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         const saveEditorCompatibilityScene = jest.spyOn(service, 'saveEditorCompatibilityScene').mockResolvedValue({
             scene: {
                 id: SCENE_ID,
@@ -2866,7 +3115,7 @@ describe('PlayCanvasProjectsService', () => {
 
     it('derives MMOOMM runtime metadata from realtime entities with dotted render component paths', async () => {
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         jest.spyOn(service, 'readEditorScene').mockResolvedValue({
             scene: {
                 id: SCENE_ID,
@@ -2959,7 +3208,7 @@ describe('PlayCanvasProjectsService', () => {
 
     it('preserves scene-local material assets when realtime scene documents are saved', async () => {
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         const scene = {
             id: SCENE_ID,
             projectId: PROJECT_ID,
@@ -3053,7 +3302,7 @@ describe('PlayCanvasProjectsService', () => {
 
     it('rejects unsafe realtime dotted component paths before they can mutate object prototypes', async () => {
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         jest.spyOn(service, 'readEditorScene').mockResolvedValue({
             scene: {
                 id: SCENE_ID,
@@ -3111,7 +3360,7 @@ describe('PlayCanvasProjectsService', () => {
 
     it('fails realtime scene persistence closed on divergent compatibility checksum conflicts', async () => {
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         const conflict = new MetahubValidationError('Scene checksum mismatch', {
             messageCode: 'playcanvas.files.path.currentChecksumMismatch',
             actualCurrentChecksum: 'c'.repeat(64)
@@ -3187,7 +3436,7 @@ describe('PlayCanvasProjectsService', () => {
 
     it('treats realtime scene checksum conflicts as idempotent when durable storage already has the same snapshot', async () => {
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         const conflict = new MetahubValidationError('Scene checksum mismatch', {
             messageCode: 'playcanvas.files.path.currentChecksumMismatch',
             actualCurrentChecksum: 'c'.repeat(64)
@@ -3252,7 +3501,7 @@ describe('PlayCanvasProjectsService', () => {
 
     it('retries realtime scene persistence after transient metadata update failures with a fresh checksum', async () => {
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         const sceneBefore = {
             id: SCENE_ID,
             projectId: PROJECT_ID,
@@ -3388,7 +3637,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.persistEditorRealtimeDocument({
@@ -3455,7 +3704,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.persistEditorRealtimeDocument({
@@ -3508,7 +3757,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.persistEditorRealtimeDocument({
@@ -3573,7 +3822,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         const response = {
             kind: 'projectUser' as const,
             documentId: `project_${PROJECT_ID}_user-2`,
@@ -3646,7 +3895,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'claimReplay').mockResolvedValueOnce(true).mockResolvedValueOnce(false)
         jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'completeReplay').mockResolvedValue(true)
         jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'readReplayResponse').mockResolvedValue(null)
@@ -3718,7 +3967,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'claimReplay').mockResolvedValue(true)
         jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'completeReplay').mockResolvedValue(false)
         const releaseReplay = jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'releaseReplay').mockResolvedValue(undefined)
@@ -3742,9 +3991,187 @@ describe('PlayCanvasProjectsService', () => {
         expect(releaseReplay).not.toHaveBeenCalled()
     })
 
+    it('persists planned scene metadata in the guarded scene upsert together with the payload', async () => {
+        const payloadPath = `playcanvas-projects/${PROJECT_ID}/scenes/${SCENE_ID}.json`
+        let currentFileContent = Buffer.from('{"entities":[{"id":"existing"}]}', 'utf8')
+        let currentFileChecksum = checksumOf(currentFileContent)
+        const previous = {
+            ...createProjectSceneRow(),
+            codename: createCodenameVLC('en', 'old_scene'),
+            displayName: createLocalizedContent('en', 'Old Scene'),
+            payloadFile: {
+                provider: 'local',
+                root: PLAYCANVAS_PROJECT_FILE_ROOT,
+                path: payloadPath,
+                mime: 'application/json',
+                hash: currentFileChecksum,
+                size: currentFileContent.length,
+                status: 'ready'
+            },
+            checksum: currentFileChecksum,
+            version: 3
+        }
+        const codename = createCodenameVLC('en', 'flight_deck')
+        const displayName = updateLocalizedContentLocale(createLocalizedContent('en', 'Flight Deck'), 'ru', 'Полётная палуба')
+        let persisted = previous
+        const exec = {
+            query: jest.fn(async (sql: string, params?: unknown[]) => {
+                if (sql.includes('SELECT') && sql.includes('_mhb_playcanvas_projects')) {
+                    return [
+                        {
+                            id: PROJECT_ID,
+                            codename: createLocalizedContent('en', 'playcanvas_project'),
+                            displayName: createLocalizedContent('en', 'PlayCanvas Project'),
+                            description: null,
+                            packageName: '@universo-react/playcanvas-editor-frontend',
+                            packageVersion: '0.1.0',
+                            compatibilityStatus: 'compatible',
+                            compatibilityNotes: {},
+                            schemaVersion: '1',
+                            settings: {},
+                            defaultSceneId: SCENE_ID,
+                            publicationConfig: {},
+                            version: 1
+                        }
+                    ]
+                }
+                if (
+                    sql.includes('SELECT') &&
+                    sql.includes('_mhb_playcanvas_scenes') &&
+                    !sql.includes('_mhb_playcanvas_scene_script_bindings')
+                ) {
+                    return [persisted]
+                }
+                if (sql.includes('INSERT INTO') && sql.includes('_mhb_playcanvas_scenes')) {
+                    persisted = {
+                        ...previous,
+                        codename: params?.[2] as typeof previous.codename,
+                        displayName: params?.[3] as typeof previous.displayName,
+                        payloadSchemaVersion: String(params?.[4]),
+                        payloadFile: { ...previous.payloadFile, status: 'missing' },
+                        checksum: null,
+                        version: previous.version + 1
+                    }
+                    return [persisted]
+                }
+                if (sql.includes('UPDATE') && sql.includes('_mhb_playcanvas_scenes') && sql.includes("status = 'ready'")) {
+                    persisted = {
+                        ...persisted,
+                        payloadFile: { ...previous.payloadFile, hash: currentFileChecksum, size: currentFileContent.length },
+                        checksum: currentFileChecksum,
+                        version: persisted.version + 1
+                    }
+                    return [{ id: SCENE_ID }]
+                }
+                if (sql.includes('UPDATE') && sql.includes('_mhb_playcanvas_generated_artifacts')) return []
+                if (sql.includes('UPDATE') && sql.includes('_mhb_playcanvas_sourcefiles')) return []
+                if (sql.includes('AS "assetFilePath"')) return []
+                if (sql.includes('_mhb_playcanvas_scene_script_bindings') && sql.includes('ORDER BY b.sort_order')) return []
+                if (sql.includes('_mhb_playcanvas_publication_manifests')) return []
+                throw new Error(`Unexpected SQL: ${sql}`)
+            })
+        } as unknown as DbExecutor
+        const fileService = {
+            buildDefaultScenePath: jest.fn(() => payloadPath),
+            stat: jest.fn(async () => ({ exists: true, checksum: currentFileChecksum, size: currentFileContent.length })),
+            write: jest.fn(
+                async (_scope: unknown, _path: string, content: Buffer | string, options: { expectedCurrentChecksum?: string | null }) => {
+                    if (options.expectedCurrentChecksum === null || options.expectedCurrentChecksum !== currentFileChecksum) {
+                        throw new MetahubValidationError('Current file checksum does not match', {
+                            messageCode: 'playcanvas.files.path.currentChecksumMismatch'
+                        })
+                    }
+                    currentFileContent = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8')
+                    currentFileChecksum = checksumOf(currentFileContent)
+                    return {
+                        sourcePath: payloadPath,
+                        checksum: currentFileChecksum,
+                        size: currentFileContent.length,
+                        mime: 'application/json'
+                    }
+                }
+            ),
+            read: jest.fn(async () => ({
+                sourcePath: payloadPath,
+                content: currentFileContent,
+                checksum: currentFileChecksum,
+                absolutePath: '/test/playcanvas-scene.json',
+                size: currentFileContent.length
+            })),
+            deleteIfCurrentChecksum: jest.fn()
+        }
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+
+        const savedSceneResult = await service.saveEditorScene(
+            'metahub-1',
+            PROJECT_ID,
+            SCENE_ID,
+            {
+                payload: { schemaVersion: '1', entities: [] },
+                codename,
+                displayName,
+                expectedCurrentChecksum: currentFileChecksum
+            },
+            'user-1'
+        )
+        expect(savedSceneResult).toMatchObject({ scene: { codename, displayName }, checksum: currentFileChecksum })
+
+        const upsertCall = jest.mocked(exec.query).mock.calls.find(([sql]) => String(sql).includes('INSERT INTO'))
+        expect(upsertCall?.[1]?.slice(2, 4)).toEqual([codename, displayName])
+        expect(upsertCall?.[1]?.[12]).toBe(previous.version)
+        expect(fileService.write).toHaveBeenCalledWith(
+            { metahubId: 'metahub-1', branchSlug: TEST_SCHEMA },
+            payloadPath,
+            expect.any(Buffer),
+            { expectedCurrentChecksum: previous.checksum, mime: 'application/json' }
+        )
+
+        const savedContent = Buffer.from(currentFileContent)
+        const savedChecksum = currentFileChecksum
+        await expect(
+            service.saveEditorScene(
+                'metahub-1',
+                PROJECT_ID,
+                SCENE_ID,
+                { payload: { schemaVersion: '1', entities: [] }, expectedCurrentChecksum: null },
+                'user-1'
+            )
+        ).rejects.toMatchObject({
+            details: expect.objectContaining({ messageCode: 'playcanvas.editorCompatibility.sceneSaveConflict' })
+        })
+        expect(currentFileContent).toEqual(savedContent)
+        expect(currentFileChecksum).toBe(savedChecksum)
+        expect(fileService.write).toHaveBeenLastCalledWith(
+            { metahubId: 'metahub-1', branchSlug: TEST_SCHEMA },
+            payloadPath,
+            expect.any(Buffer),
+            { expectedCurrentChecksum: null, mime: 'application/json' }
+        )
+    })
+
+    it('rejects malformed scene metadata before reading or writing scene state', async () => {
+        const exec = createProjectLookupExecutor()
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
+
+        await expect(
+            service.saveEditorScene(
+                'metahub-1',
+                PROJECT_ID,
+                SCENE_ID,
+                {
+                    payload: { schemaVersion: '1', entities: [] },
+                    displayName: { ...createLocalizedContent('en', 'Flight Deck'), locales: {} }
+                },
+                'user-1'
+            )
+        ).rejects.toThrow()
+
+        expect(exec.query).not.toHaveBeenCalled()
+    })
+
     it('replays compatibility scene saves by request id without mutating the scene twice', async () => {
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         const sceneSaveResult = {
             scene: {
                 id: SCENE_ID,
@@ -3807,9 +4234,105 @@ describe('PlayCanvasProjectsService', () => {
         )
     })
 
+    it('passes scene resynchronization to the canonical file outcome hook', async () => {
+        const exec = createProjectLookupExecutor()
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, undefined, true)
+        const outcomeHooks: DbTransactionOutcomeHook[] = []
+        const transactionExecutor = {
+            query: exec.query,
+            registerTransactionOutcomeHook: (hook: DbTransactionOutcomeHook) => outcomeHooks.push(hook)
+        } as unknown as DbExecutor
+        Object.defineProperty(exec, 'transaction', {
+            configurable: true,
+            value: <T>(work: (executor: DbExecutor) => Promise<T>) => work(transactionExecutor)
+        })
+
+        const scene = {
+            id: SCENE_ID,
+            projectId: PROJECT_ID,
+            codename: createLocalizedContent('en', 'main_scene'),
+            displayName: createLocalizedContent('en', 'Main Scene'),
+            payloadSchemaVersion: '1',
+            payloadFile: null,
+            checksum: 'b'.repeat(64),
+            sortOrder: 0,
+            publish: true,
+            version: 2
+        }
+        const savedPayload = { schemaVersion: '1', entities: [{ id: 'entity-1', name: 'Entity' }] } as const
+        const synchronizeRealtimeScene = jest.fn().mockResolvedValue(undefined)
+        const saveEditorSceneUnlocked = jest
+            .spyOn(service as unknown as { saveEditorSceneUnlocked: jest.Mock }, 'saveEditorSceneUnlocked')
+            .mockResolvedValue({ scene, checksum: scene.checksum })
+        jest.spyOn(service, 'readEditorScene').mockResolvedValue({ scene, payload: savedPayload })
+        jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'claimReplay').mockResolvedValue(true)
+        jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'completeReplay').mockResolvedValue(true)
+
+        await expect(
+            service.saveEditorCompatibilityScene(
+                'metahub-1',
+                PROJECT_ID,
+                SCENE_ID,
+                {
+                    requestId: '019e9147-27e7-7ad4-b4e4-02174d3bcfae',
+                    expectedCurrentChecksum: 'a'.repeat(64),
+                    payload: savedPayload,
+                    synchronizeRealtimeScene
+                },
+                'user-1'
+            )
+        ).resolves.toMatchObject({ checksum: scene.checksum })
+
+        expect(outcomeHooks).toHaveLength(0)
+        expect(saveEditorSceneUnlocked).toHaveBeenCalledWith(
+            'metahub-1',
+            PROJECT_ID,
+            SCENE_ID,
+            expect.objectContaining({ synchronizeRealtimeScene }),
+            'user-1',
+            transactionExecutor
+        )
+        expect(synchronizeRealtimeScene).not.toHaveBeenCalled()
+    })
+
+    it('fails before mutating when realtime synchronization has no transaction outcome hook', async () => {
+        const exec = createProjectLookupExecutor()
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, undefined, true)
+        const transactionExecutor = { query: exec.query } as unknown as DbExecutor
+        Object.defineProperty(exec, 'transaction', {
+            configurable: true,
+            value: <T>(work: (executor: DbExecutor) => Promise<T>) => work(transactionExecutor)
+        })
+
+        const saveSceneUnlocked = jest
+            .spyOn(service as unknown as { saveEditorSceneUnlocked: jest.Mock }, 'saveEditorSceneUnlocked')
+            .mockResolvedValue({ scene: {} as never, checksum: 'b'.repeat(64) })
+        jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'claimReplay').mockResolvedValue(true)
+        const synchronizeRealtimeScene = jest.fn().mockResolvedValue(undefined)
+
+        await expect(
+            service.saveEditorCompatibilityScene(
+                'metahub-1',
+                PROJECT_ID,
+                SCENE_ID,
+                {
+                    requestId: '019e9147-27e7-7ad4-b4e4-02174d3bcfaf',
+                    payload: { schemaVersion: '1', entities: [] },
+                    synchronizeRealtimeScene
+                },
+                'user-1'
+            )
+        ).rejects.toMatchObject({
+            statusCode: 503,
+            code: 'SCHEMA_SYNC_FAILED',
+            details: expect.objectContaining({ messageCode: 'playcanvas.editorRealtime.transactionOutcomeHookRequired' })
+        })
+        expect(saveSceneUnlocked).not.toHaveBeenCalled()
+    })
+
     it('synthesizes MMOOMM runtime metadata when saving direct compatibility scene payloads', async () => {
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         const scene = {
             id: SCENE_ID,
             projectId: PROJECT_ID,
@@ -3919,7 +4442,7 @@ describe('PlayCanvasProjectsService', () => {
 
     it('removes stale MMOOMM runtime metadata when a required renderable entity is disabled', async () => {
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         const scene = {
             id: SCENE_ID,
             projectId: PROJECT_ID,
@@ -4041,7 +4564,11 @@ describe('PlayCanvasProjectsService', () => {
                         }
                     ]
                 }
-                if (sql.includes('SELECT') && sql.includes('_mhb_playcanvas_scenes')) {
+                if (
+                    sql.includes('SELECT') &&
+                    sql.includes('_mhb_playcanvas_scenes') &&
+                    !sql.includes('_mhb_playcanvas_scene_script_bindings')
+                ) {
                     sceneSelectCount += 1
                     return sceneSelectCount === 1 ? [] : [scene]
                 }
@@ -4057,10 +4584,13 @@ describe('PlayCanvasProjectsService', () => {
                 if (sql.includes('UPDATE') && sql.includes('_mhb_playcanvas_sourcefiles')) {
                     return []
                 }
+                if (sql.includes('AS "assetFilePath"')) return []
+                if (sql.includes('_mhb_playcanvas_scene_script_bindings') && sql.includes('ORDER BY b.sort_order')) return []
+                if (sql.includes('_mhb_playcanvas_publication_manifests')) return []
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
 
         await expect(
             service.saveEditorScene(
@@ -4114,7 +4644,7 @@ describe('PlayCanvasProjectsService', () => {
 
     it('rejects compatibility scene save replay when the same request id has a different fingerprint', async () => {
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         const saveEditorScene = jest.spyOn(service, 'saveEditorScene').mockResolvedValue({
             scene: {
                 id: SCENE_ID,
@@ -4170,9 +4700,72 @@ describe('PlayCanvasProjectsService', () => {
         expect(saveEditorScene).toHaveBeenCalledTimes(1)
     })
 
+    it('includes scene codename and display name in compatibility replay fingerprints', async () => {
+        const exec = createProjectLookupExecutor()
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const codename = createCodenameVLC('en', 'flight_deck')
+        const displayName = updateLocalizedContentLocale(createLocalizedContent('en', 'Flight Deck'), 'ru', 'Полётная палуба')
+        const scene = {
+            ...createProjectSceneRow(),
+            codename,
+            displayName,
+            checksum: 'b'.repeat(64),
+            version: 2
+        }
+        const payload = { schemaVersion: '1', entities: [{ id: 'entity-1', name: 'Entity' }] }
+        const saveEditorScene = jest.spyOn(service, 'saveEditorScene').mockResolvedValue({ scene, checksum: 'b'.repeat(64) })
+        jest.spyOn(service, 'readEditorScene').mockResolvedValue({ scene, payload })
+        const claimReplay = jest
+            .spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'claimReplay')
+            .mockResolvedValueOnce(true)
+            .mockResolvedValue(false)
+        jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'completeReplay').mockResolvedValue(true)
+        jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'readReplayResponse').mockResolvedValue(null)
+        const input = {
+            requestId: '019e9147-27e7-7ad4-b4e4-02174d3bcfad',
+            expectedCurrentChecksum: 'a'.repeat(64),
+            payload,
+            codename,
+            displayName
+        }
+
+        await expect(service.saveEditorCompatibilityScene('metahub-1', PROJECT_ID, SCENE_ID, input, 'user-1')).resolves.toMatchObject({
+            checksum: 'b'.repeat(64)
+        })
+        await expect(
+            service.saveEditorCompatibilityScene(
+                'metahub-1',
+                PROJECT_ID,
+                SCENE_ID,
+                { ...input, codename: createCodenameVLC('en', 'other_scene') },
+                'user-1'
+            )
+        ).rejects.toMatchObject({ details: expect.objectContaining({ messageCode: 'playcanvas.editorCompatibility.replayRejected' }) })
+        await expect(
+            service.saveEditorCompatibilityScene(
+                'metahub-1',
+                PROJECT_ID,
+                SCENE_ID,
+                { ...input, displayName: createLocalizedContent('en', 'Other Scene') },
+                'user-1'
+            )
+        ).rejects.toMatchObject({ details: expect.objectContaining({ messageCode: 'playcanvas.editorCompatibility.replayRejected' }) })
+
+        const fingerprints = claimReplay.mock.calls.map((call) => call[2].fingerprint)
+        expect(new Set(fingerprints).size).toBe(3)
+        expect(saveEditorScene).toHaveBeenCalledTimes(1)
+        expect(saveEditorScene).toHaveBeenCalledWith(
+            'metahub-1',
+            PROJECT_ID,
+            SCENE_ID,
+            expect.objectContaining({ codename, displayName }),
+            'user-1'
+        )
+    })
+
     it('keeps compatibility scene save replay claims after committed saves when replay response persistence fails', async () => {
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
         const sceneSaveResult = {
             scene: {
                 id: SCENE_ID,
@@ -4295,7 +4888,7 @@ describe('PlayCanvasProjectsService', () => {
             }),
             isReleased: jest.fn(() => false)
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.createProject(
@@ -4325,7 +4918,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.updateProjectSettings(
@@ -4346,7 +4939,7 @@ describe('PlayCanvasProjectsService', () => {
             }
         })
 
-        expect(exec.query).toHaveBeenCalledTimes(1)
+        expectNoMetadataWrites(exec)
         expect(jest.mocked(exec.query).mock.calls[0]?.[0]).toContain('_mhb_playcanvas_scenes')
     })
 
@@ -4356,7 +4949,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error('Project settings update should fail before SQL execution')
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.updateProjectSettings(
@@ -4379,7 +4972,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error('Reserved settings update should fail before SQL execution')
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.updateProjectSettings(
@@ -4465,7 +5058,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.updateProjectSettings(
@@ -4511,7 +5104,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.writeScene(
@@ -4540,7 +5133,7 @@ describe('PlayCanvasProjectsService', () => {
             details: expect.objectContaining({ messageCode: 'playcanvas.files.path.hiddenOrParentSegment' })
         })
 
-        expect(exec.query).toHaveBeenCalledTimes(1)
+        expectNoMetadataWrites(exec)
     })
 
     it('prepares editor scene metadata before file writes and rolls it back when the guarded payload file write fails', async () => {
@@ -4609,7 +5202,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
 
         await expect(
             service.saveEditorScene(
@@ -4635,15 +5228,20 @@ describe('PlayCanvasProjectsService', () => {
 
     it('rolls back an editor scene payload file when final ready metadata cannot be persisted', async () => {
         const payloadPath = `playcanvas-projects/${PROJECT_ID}/scenes/${SCENE_ID}.json`
+        let expectedWrittenChecksum: string | undefined
         const fileService = {
             buildDefaultScenePath: jest.fn(() => payloadPath),
             stat: jest.fn(async () => ({ exists: false })),
-            write: jest.fn(async () => ({
-                sourcePath: payloadPath,
-                checksum: 'a'.repeat(64),
-                size: 42,
-                mime: 'application/json'
-            })),
+            write: jest.fn(async (_scope: unknown, _sourcePath: string, content: Buffer | string) => {
+                const bytes = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8')
+                expectedWrittenChecksum = checksumOf(bytes)
+                return {
+                    sourcePath: payloadPath,
+                    checksum: expectedWrittenChecksum,
+                    size: bytes.byteLength,
+                    mime: 'application/json'
+                }
+            }),
             read: jest.fn(),
             deleteIfCurrentChecksum: jest.fn(async () => true)
         }
@@ -4711,7 +5309,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never, true)
 
         await expect(
             service.saveEditorScene(
@@ -4732,10 +5330,11 @@ describe('PlayCanvasProjectsService', () => {
         })
 
         expect(fileService.write).toHaveBeenCalledTimes(1)
+        expect(expectedWrittenChecksum).toBeDefined()
         expect(fileService.deleteIfCurrentChecksum).toHaveBeenCalledWith(
             { metahubId: 'metahub-1', branchSlug: TEST_SCHEMA },
             payloadPath,
-            'a'.repeat(64)
+            expectedWrittenChecksum
         )
         expect(jest.mocked(exec.query).mock.calls.some((call) => String(call[0]).includes('_upl_deleted = true'))).toBe(true)
     })
@@ -4797,7 +5396,7 @@ describe('PlayCanvasProjectsService', () => {
             write: jest.fn(),
             deleteIfCurrentChecksum: jest.fn()
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
 
         await expect(
             service.saveEditorScene(
@@ -4881,7 +5480,7 @@ describe('PlayCanvasProjectsService', () => {
             write: jest.fn(),
             deleteIfCurrentChecksum: jest.fn()
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
 
         await expect(
             service.saveEditorScene(
@@ -4909,7 +5508,7 @@ describe('PlayCanvasProjectsService', () => {
 
     it('rejects scene payload metadata file references that are not JSON before persisting metadata', async () => {
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.writeScene(
@@ -4938,12 +5537,12 @@ describe('PlayCanvasProjectsService', () => {
             details: expect.objectContaining({ messageCode: 'playcanvas.files.role.scenePayloadMismatch' })
         })
 
-        expect(exec.query).toHaveBeenCalledTimes(1)
+        expectNoMetadataWrites(exec)
     })
 
     it('rejects scene payload metadata file references outside the scenes directory', async () => {
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.writeScene(
@@ -4972,12 +5571,12 @@ describe('PlayCanvasProjectsService', () => {
             details: expect.objectContaining({ messageCode: 'playcanvas.files.role.scenesPathMismatch' })
         })
 
-        expect(exec.query).toHaveBeenCalledTimes(1)
+        expectNoMetadataWrites(exec)
     })
 
     it('rejects script asset metadata file references that are not JavaScript before persisting metadata', async () => {
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.writeAssetMetadata(
@@ -5005,12 +5604,12 @@ describe('PlayCanvasProjectsService', () => {
             details: expect.objectContaining({ messageCode: 'playcanvas.files.role.assetScriptMismatch' })
         })
 
-        expect(exec.query).toHaveBeenCalledTimes(1)
+        expectNoMetadataWrites(exec)
     })
 
     it('rejects asset metadata file references outside the assets directory', async () => {
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.writeAssetMetadata(
@@ -5043,7 +5642,7 @@ describe('PlayCanvasProjectsService', () => {
 
     it('rejects generated artifact metadata file references that are not JavaScript before persisting metadata', async () => {
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.upsertGeneratedArtifact(
@@ -5081,7 +5680,7 @@ describe('PlayCanvasProjectsService', () => {
 
     it('rejects generated artifact metadata file references outside the generated directory', async () => {
         const exec = createProjectLookupExecutor()
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.upsertGeneratedArtifact(
@@ -5119,7 +5718,7 @@ describe('PlayCanvasProjectsService', () => {
 
     it('rejects role-specific metadata file references without an explicit MIME class', async () => {
         const sceneExec = createProjectLookupExecutor()
-        const sceneService = new PlayCanvasProjectsService(sceneExec, makeSchemaService() as never)
+        const sceneService = createTestPlayCanvasProjectsService(sceneExec, makeSchemaService() as never)
         await expect(
             sceneService.writeScene(
                 'metahub-1',
@@ -5148,7 +5747,7 @@ describe('PlayCanvasProjectsService', () => {
         })
 
         const assetExec = createProjectLookupExecutor()
-        const assetService = new PlayCanvasProjectsService(assetExec, makeSchemaService() as never)
+        const assetService = createTestPlayCanvasProjectsService(assetExec, makeSchemaService() as never)
         await expect(
             assetService.writeAssetMetadata(
                 'metahub-1',
@@ -5176,7 +5775,7 @@ describe('PlayCanvasProjectsService', () => {
         })
 
         const artifactExec = createProjectLookupExecutor()
-        const artifactService = new PlayCanvasProjectsService(artifactExec, makeSchemaService() as never)
+        const artifactService = createTestPlayCanvasProjectsService(artifactExec, makeSchemaService() as never)
         await expect(
             artifactService.upsertGeneratedArtifact(
                 'metahub-1',
@@ -5208,9 +5807,9 @@ describe('PlayCanvasProjectsService', () => {
             details: expect.objectContaining({ messageCode: 'playcanvas.files.role.generatedArtifactMismatch' })
         })
 
-        expect(sceneExec.query).toHaveBeenCalledTimes(1)
-        expect(assetExec.query).toHaveBeenCalledTimes(1)
-        expect(artifactExec.query).toHaveBeenCalledTimes(1)
+        expectNoMetadataWrites(sceneExec)
+        expectNoMetadataWrites(assetExec)
+        expectNoMetadataWrites(artifactExec)
     })
 
     it('persists canonical metadata file paths after role-specific validation', async () => {
@@ -5302,7 +5901,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await service.writeScene(
             'metahub-1',
@@ -5409,7 +6008,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.updateProjectSettings(
@@ -5471,7 +6070,7 @@ describe('PlayCanvasProjectsService', () => {
                 events.push('delete-files')
             })
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never, true)
 
         await expect(service.deleteProject('metahub-1', PROJECT_ID, { expectedVersion: 1 }, 'user-1')).resolves.toMatchObject({
             id: PROJECT_ID
@@ -5532,7 +6131,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
         await expect(
             service.writeAssetMetadata(
@@ -5574,7 +6173,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, undefined, true)
 
         await expect(service.deleteProject('metahub-1', PROJECT_ID, { expectedVersion: 9 }, 'user-1')).rejects.toMatchObject({
             conflict: {
@@ -5616,7 +6215,7 @@ describe('PlayCanvasProjectsService', () => {
         const fileService = {
             write: jest.fn()
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
 
         await expect(
             service.writeProjectFile(
@@ -5670,7 +6269,7 @@ describe('PlayCanvasProjectsService', () => {
         const fileService = {
             write: jest.fn()
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
 
         await expect(
             service.writeProjectFile(
@@ -5737,13 +6336,13 @@ describe('PlayCanvasProjectsService', () => {
             })
         } as unknown as DbExecutor
         const fileService = {
-            stat: jest.fn(async () => ({ exists: false, checksum: null, size: null })),
+            stat: jest.fn(async () => ({ exists: true, checksum: 'd'.repeat(64), size: 2 })),
             deleteIfCurrentChecksum: jest.fn(async () => {
                 events.push('delete-file')
                 return true
             })
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never, true)
 
         await expect(service.deleteProjectFile('metahub-1', PROJECT_ID, sourcePath, 'd'.repeat(64), 'user-1')).resolves.toBeUndefined()
 
@@ -5812,13 +6411,13 @@ describe('PlayCanvasProjectsService', () => {
             })
         } as unknown as DbExecutor
         const fileService = {
-            stat: jest.fn(async () => ({ exists: false, checksum: null, size: null })),
+            stat: jest.fn(async () => ({ exists: true, checksum: 'd'.repeat(64), size: 2 })),
             deleteIfCurrentChecksum: jest.fn(async () => {
                 events.push('delete-file')
                 return true
             })
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never, true)
 
         await expect(
             service.deleteAssetFile('metahub-1', PROJECT_ID, ASSET_ID, sourcePath, 'd'.repeat(64), 'user-1')
@@ -5832,7 +6431,7 @@ describe('PlayCanvasProjectsService', () => {
         )
     })
 
-    it('restores project file metadata when delete checksum is stale', async () => {
+    it('leaves project metadata rollback to the database when delete checksum is stale', async () => {
         const events: string[] = []
         const sourcePath = `playcanvas-projects/${PROJECT_ID}/scenes/scene-one.json`
         const exec = {
@@ -5906,22 +6505,17 @@ describe('PlayCanvasProjectsService', () => {
                 return false
             })
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never, true)
 
         await expect(service.deleteProjectFile('metahub-1', PROJECT_ID, sourcePath, 'd'.repeat(64), 'user-1')).rejects.toMatchObject({
             details: expect.objectContaining({ messageCode: 'playcanvas.files.path.currentChecksumMismatch' })
         })
 
-        expect(events).toEqual([
-            'mark-scene-missing',
-            'mark-artifact-missing',
-            'delete-file-stale',
-            'restore-scene-ready',
-            'restore-artifact-ready'
-        ])
+        expect(events).toEqual(['mark-scene-missing', 'mark-artifact-missing'])
+        expect(fileService.deleteIfCurrentChecksum).not.toHaveBeenCalled()
     })
 
-    it('restores project file metadata when physical delete fails after marking the reference missing', async () => {
+    it('keeps a staged file recoverable when committed physical delete fails', async () => {
         const events: string[] = []
         const sourcePath = `playcanvas-projects/${PROJECT_ID}/scenes/scene-one.json`
         const exec = {
@@ -5995,19 +6589,12 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error('physical delete failed')
             })
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never, true)
 
-        await expect(service.deleteProjectFile('metahub-1', PROJECT_ID, sourcePath, 'd'.repeat(64), 'user-1')).rejects.toThrow(
-            'physical delete failed'
-        )
+        await expect(service.deleteProjectFile('metahub-1', PROJECT_ID, sourcePath, 'd'.repeat(64), 'user-1')).resolves.toBeUndefined()
 
-        expect(events).toEqual([
-            'mark-scene-missing',
-            'mark-artifact-missing',
-            'delete-file',
-            'restore-scene-ready',
-            'restore-artifact-ready'
-        ])
+        expect(events).toEqual(['mark-scene-missing', 'mark-artifact-missing', 'delete-file'])
+        expect(fileService.deleteIfCurrentChecksum).toHaveBeenCalledTimes(1)
     })
 
     it('marks scene and generated artifact metadata ready after writing an owned project file', async () => {
@@ -6067,7 +6654,7 @@ describe('PlayCanvasProjectsService', () => {
                 }
             })
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
 
         await expect(
             service.writeProjectFile(
@@ -6091,11 +6678,13 @@ describe('PlayCanvasProjectsService', () => {
         const sourceFileId = 'main-script'
         const requestedSourceFileId = `${sourceFileId}.mjs`
         const sourcePath = `playcanvas-projects/${PROJECT_ID}/sourcefiles/${sourceFileId}.mjs`
-        const checksum = 'f'.repeat(64)
+        const sourceContent = 'export default class MainScript {}'
+        const checksum = computePlayCanvasProjectFileChecksum(Buffer.from(sourceContent))
         jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'claimReplay').mockResolvedValue(true)
         jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'completeReplay').mockResolvedValue(true)
         const exec = {
             query: jest.fn(async (sql: string, params?: unknown[]) => {
+                if (sql.includes('pg_advisory_xact_lock')) return []
                 if (sql.includes('SELECT') && sql.includes('_mhb_playcanvas_projects')) {
                     return [
                         {
@@ -6227,9 +6816,12 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
+        exec.transaction = async (callback) => callback(exec)
         const fileService = {
             buildDefaultSourceFilePath: jest.fn(() => sourcePath),
-            stat: jest.fn(async () => ({ exists: false, checksum: null, size: null })),
+            stat: jest.fn(async () =>
+                events.includes('write-file') ? { exists: true, checksum, size: 39 } : { exists: false, checksum: null, size: null }
+            ),
             write: jest.fn(async () => {
                 events.push('write-file')
                 return {
@@ -6240,7 +6832,7 @@ describe('PlayCanvasProjectsService', () => {
                 }
             }),
             read: jest.fn(async () => ({
-                content: Buffer.from('export default class MainScript {}'),
+                content: Buffer.from(sourceContent),
                 checksum,
                 sourcePath,
                 absolutePath: `/tmp/${sourcePath}`,
@@ -6251,7 +6843,7 @@ describe('PlayCanvasProjectsService', () => {
                 return true
             })
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never, true)
 
         await expect(
             service.writeEditorCompatibilitySourceFile(
@@ -6261,7 +6853,7 @@ describe('PlayCanvasProjectsService', () => {
                 {
                     requestId: '019e8afa-0000-7000-8000-000000000201',
                     path: 'scripts/main-script.mjs',
-                    content: 'export default class MainScript {}',
+                    content: sourceContent,
                     expectedCurrentChecksum: null
                 },
                 'user-1'
@@ -6274,7 +6866,7 @@ describe('PlayCanvasProjectsService', () => {
             service.readEditorCompatibilitySourceFile('metahub-1', PROJECT_ID, requestedSourceFileId, 'user-1')
         ).resolves.toMatchObject({
             id: sourceFileId,
-            content: 'export default class MainScript {}'
+            content: sourceContent
         })
         await expect(
             service.deleteEditorCompatibilitySourceFile(
@@ -6286,12 +6878,8 @@ describe('PlayCanvasProjectsService', () => {
             )
         ).resolves.toEqual({ id: sourceFileId, deleted: true })
 
-        expect(events).toEqual(['sourcefile-created', 'write-file', 'sourcefile-ready', 'delete-file', 'sourcefile-soft-deleted'])
-        expect(fileService.deleteIfCurrentChecksum).toHaveBeenCalledWith(
-            { metahubId: 'metahub-1', branchSlug: TEST_SCHEMA },
-            sourcePath,
-            checksum
-        )
+        expect(events).toEqual(['sourcefile-created', 'write-file', 'sourcefile-ready', 'sourcefile-soft-deleted', 'delete-file'])
+        expect(fileService.deleteIfCurrentChecksum).toHaveBeenCalledTimes(1)
     })
 
     it('replays compatibility sourcefile writes by request id without writing the file twice', async () => {
@@ -6315,6 +6903,7 @@ describe('PlayCanvasProjectsService', () => {
             .mockResolvedValue({ status: 'completed', response })
         const exec = {
             query: jest.fn(async (sql: string, params?: unknown[]) => {
+                if (sql.includes('pg_advisory_xact_lock')) return []
                 if (sql.includes('SELECT') && sql.includes('_mhb_playcanvas_projects')) {
                     return [
                         {
@@ -6368,7 +6957,7 @@ describe('PlayCanvasProjectsService', () => {
             write: jest.fn(async () => ({ sourcePath, checksum, size: 39, mime: 'text/javascript' })),
             deleteIfCurrentChecksum: jest.fn(async () => true)
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
         const input = {
             requestId: '019e8afa-0000-7000-8000-000000000205',
             path: 'scripts/main-script.js',
@@ -6387,14 +6976,16 @@ describe('PlayCanvasProjectsService', () => {
         expect(fileService.write).toHaveBeenCalledTimes(1)
     })
 
-    it('rejects compatibility sourcefile writes that try to move an existing sourcefile path', async () => {
+    it('writes a renamed compatibility sourcefile and retains the old path for rollback safety', async () => {
         const sourceFileId = 'main-script'
         const existingSourcePath = `playcanvas-projects/${PROJECT_ID}/sourcefiles/${sourceFileId}.mjs`
         const nextSourcePath = `playcanvas-projects/${PROJECT_ID}/sourcefiles/${sourceFileId}.js`
         const checksum = 'f'.repeat(64)
+        const nextChecksum = 'a'.repeat(64)
         jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'claimReplay').mockResolvedValue(true)
         const releaseReplay = jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'releaseReplay').mockResolvedValue(true)
         const completeReplay = jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'completeReplay').mockResolvedValue(true)
+        let sourcefileWriteCount = 0
         const exec = {
             query: jest.fn(async (sql: string) => {
                 if (sql.includes('SELECT') && sql.includes('_mhb_playcanvas_projects')) {
@@ -6443,6 +7034,34 @@ describe('PlayCanvasProjectsService', () => {
                         }
                     ]
                 }
+                if (sql.includes('INSERT INTO') && sql.includes('_mhb_playcanvas_sourcefiles')) {
+                    sourcefileWriteCount += 1
+                    return [
+                        {
+                            id: '019e8afa-0000-7000-8000-000000000105',
+                            projectId: PROJECT_ID,
+                            stableSourceFileId: sourceFileId,
+                            name: `${sourceFileId}.js`,
+                            virtualPath: [`${sourceFileId}.js`],
+                            file: {
+                                provider: 'local',
+                                root: 'playcanvas-projects',
+                                path: nextSourcePath,
+                                hash: sourcefileWriteCount === 1 ? checksum : nextChecksum,
+                                mime: 'text/javascript',
+                                size: 39,
+                                status: sourcefileWriteCount === 1 ? 'ready' : 'ready'
+                            },
+                            scriptKind: 'esm',
+                            checksum: sourcefileWriteCount === 1 ? checksum : nextChecksum,
+                            parsedAttributes: {},
+                            parseStatus: 'ready',
+                            parseDiagnostics: null,
+                            publish: true,
+                            version: sourcefileWriteCount + 2
+                        }
+                    ]
+                }
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
@@ -6450,11 +7069,26 @@ describe('PlayCanvasProjectsService', () => {
             buildDefaultSourceFilePath: jest.fn((_projectId: string, _sourceFileId: string, extension: '.js' | '.mjs') =>
                 extension === '.js' ? nextSourcePath : existingSourcePath
             ),
-            stat: jest.fn(async () => ({ exists: false, checksum: null, size: null })),
-            write: jest.fn(async () => ({ sourcePath: nextSourcePath, checksum, size: 39, mime: 'text/javascript' })),
+            stat: jest.fn(async () => ({ exists: true, checksum, size: 39 })),
+            read: jest.fn(async () => ({
+                content: Buffer.from('export default class MainScript {}'),
+                checksum,
+                sourcePath: existingSourcePath,
+                absolutePath: existingSourcePath,
+                size: 39
+            })),
+            rename: jest.fn(async () => ({
+                content: Buffer.from('export default class MainScript {}'),
+                checksum,
+                sourcePath: nextSourcePath,
+                absolutePath: nextSourcePath,
+                size: 39,
+                mime: 'text/javascript'
+            })),
+            write: jest.fn(async () => ({ sourcePath: nextSourcePath, checksum: nextChecksum, size: 39, mime: 'text/javascript' })),
             deleteIfCurrentChecksum: jest.fn(async () => true)
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never, true)
 
         await expect(
             service.writeEditorCompatibilitySourceFile(
@@ -6469,17 +7103,190 @@ describe('PlayCanvasProjectsService', () => {
                 },
                 'user-1'
             )
-        ).rejects.toMatchObject({
-            details: expect.objectContaining({
-                messageCode: 'playcanvas.files.sourcefile.pathChangeUnsupported',
-                existingSourcePath,
-                sourcePath: nextSourcePath
-            })
+        ).resolves.toMatchObject({ id: sourceFileId, path: nextSourcePath, name: `${sourceFileId}.js`, hash: nextChecksum })
+
+        expect(fileService.rename).not.toHaveBeenCalled()
+        expect(fileService.write).toHaveBeenCalledWith(
+            { metahubId: 'metahub-1', branchSlug: TEST_SCHEMA },
+            nextSourcePath,
+            Buffer.from('export default class MainScript {}'),
+            expect.objectContaining({ expectedCurrentChecksum: null })
+        )
+        expect(fileService.deleteIfCurrentChecksum).toHaveBeenCalledTimes(1)
+        expect(completeReplay).toHaveBeenCalledTimes(1)
+        expect(releaseReplay).not.toHaveBeenCalled()
+    })
+
+    describe('sourcefile filesystem rollback', () => {
+        beforeEach(() => {
+            jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'claimReplay').mockResolvedValue(true)
+            jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'completeReplay').mockResolvedValue(true)
+            jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'releaseReplay').mockResolvedValue(true)
         })
 
-        expect(fileService.write).not.toHaveBeenCalled()
-        expect(completeReplay).not.toHaveBeenCalled()
-        expect(releaseReplay).toHaveBeenCalledTimes(1)
+        it('fails closed on raw external sourcefile drift without changing bytes or durable metadata', async () => {
+            const root = await fs.mkdtemp(path.join(os.tmpdir(), 'upl-sourcefile-drift-'))
+            try {
+                const harness = createSourceFileRollbackHarness(root)
+                const sourceFileId = 'raw-drift'
+                const initialContent = 'export default class RawDrift {}\n'
+                const created = await harness.service.writeEditorCompatibilitySourceFile(
+                    'metahub-1',
+                    PROJECT_ID,
+                    sourceFileId,
+                    {
+                        requestId: '019e8afa-0000-7000-8000-000000000301',
+                        path: 'scripts/raw-drift.mjs',
+                        content: initialContent,
+                        expectedCurrentChecksum: null
+                    },
+                    'user-1'
+                )
+                const absolutePath = harness.fileService.resolveSourcePath(harness.scope, created.path)
+                const metadataBefore = harness.getSourceFile()
+                const externalContent = Buffer.from(`${initialContent}// external raw edit\n`)
+                const externalChecksum = computePlayCanvasProjectFileChecksum(externalContent)
+
+                await fs.writeFile(absolutePath, externalContent)
+
+                expect(externalChecksum).not.toBe(created.hash)
+                expect(harness.getSourceFile()).toEqual(metadataBefore)
+                await expect(
+                    harness.service.writeEditorCompatibilitySourceFile(
+                        'metahub-1',
+                        PROJECT_ID,
+                        sourceFileId,
+                        {
+                            requestId: '019e8afa-0000-7000-8000-000000000302',
+                            path: 'scripts/raw-drift.mjs',
+                            content: 'export default class RawDrift { value = 2 }\n',
+                            expectedCurrentChecksum: created.hash
+                        },
+                        'user-1'
+                    )
+                ).rejects.toMatchObject({
+                    details: expect.objectContaining({
+                        messageCode: 'playcanvas.files.path.currentChecksumMismatch',
+                        expectedCurrentChecksum: created.hash,
+                        actualCurrentChecksum: externalChecksum
+                    })
+                })
+
+                expect(await fs.readFile(absolutePath)).toEqual(externalContent)
+                expect(harness.getSourceFile()).toEqual(metadataBefore)
+                expect(await fs.readdir(path.dirname(absolutePath))).toEqual(['raw-drift.mjs'])
+                await expect(harness.service.listEditorCompatibilitySourceFiles('metahub-1', PROJECT_ID, 'user-1')).resolves.toEqual([
+                    expect.objectContaining({ id: sourceFileId, path: created.path, hash: created.hash })
+                ])
+            } finally {
+                await fs.rm(root, { recursive: true, force: true })
+            }
+        })
+
+        it('restores exact bytes and metadata and removes a partial rename target after a post-write metadata failure', async () => {
+            const root = await fs.mkdtemp(path.join(os.tmpdir(), 'upl-sourcefile-write-rollback-'))
+            try {
+                const harness = createSourceFileRollbackHarness(root)
+                const sourceFileId = 'write-rollback'
+                const initialContent = 'export default class WriteRollback {}\n'
+                const created = await harness.service.writeEditorCompatibilitySourceFile(
+                    'metahub-1',
+                    PROJECT_ID,
+                    sourceFileId,
+                    {
+                        requestId: '019e8afa-0000-7000-8000-000000000303',
+                        path: 'scripts/write-rollback.mjs',
+                        content: initialContent,
+                        expectedCurrentChecksum: null
+                    },
+                    'user-1'
+                )
+                const originalAbsolutePath = harness.fileService.resolveSourcePath(harness.scope, created.path)
+                const renamedPath = `${PLAYCANVAS_PROJECT_FILE_ROOT}/${PROJECT_ID}/sourcefiles/${sourceFileId}.js`
+                const renamedAbsolutePath = harness.fileService.resolveSourcePath(harness.scope, renamedPath)
+                const originalBytes = await fs.readFile(originalAbsolutePath)
+                const metadataBefore = harness.getSourceFile()
+                const nextContent = 'export default class WriteRollback { value = 2 }\n'
+                const writeSpy = jest.spyOn(harness.fileService, 'write')
+                const renameSpy = jest.spyOn(harness.fileService, 'rename')
+                harness.failNextReadyMetadataWrite()
+
+                await expect(
+                    harness.service.writeEditorCompatibilitySourceFile(
+                        'metahub-1',
+                        PROJECT_ID,
+                        sourceFileId,
+                        {
+                            requestId: '019e8afa-0000-7000-8000-000000000304',
+                            path: 'scripts/write-rollback.js',
+                            content: nextContent,
+                            expectedCurrentChecksum: created.hash
+                        },
+                        'user-1'
+                    )
+                ).rejects.toMatchObject({
+                    details: expect.objectContaining({
+                        messageCode: 'playcanvas.files.metadataUpdateFailed',
+                        sourcePath: renamedPath
+                    })
+                })
+
+                expect(renameSpy).not.toHaveBeenCalled()
+                expect(writeSpy).toHaveBeenCalledWith(
+                    harness.scope,
+                    renamedPath,
+                    Buffer.from(nextContent),
+                    expect.objectContaining({ expectedCurrentChecksum: null })
+                )
+                expect(await fs.readFile(originalAbsolutePath)).toEqual(originalBytes)
+                await expect(fs.readFile(renamedAbsolutePath)).rejects.toMatchObject({ code: 'ENOENT' })
+                expect(await fs.readdir(path.dirname(originalAbsolutePath))).toEqual(['write-rollback.mjs'])
+                expect(harness.getSourceFile()).toEqual(metadataBefore)
+                await expect(
+                    harness.service.readEditorCompatibilitySourceFile('metahub-1', PROJECT_ID, sourceFileId, 'user-1')
+                ).resolves.toMatchObject({ content: initialContent, hash: created.hash })
+                await expect(harness.service.listEditorCompatibilitySourceFiles('metahub-1', PROJECT_ID, 'user-1')).resolves.toEqual([
+                    expect.objectContaining({ id: sourceFileId, path: created.path, hash: created.hash })
+                ])
+            } finally {
+                await fs.rm(root, { recursive: true, force: true })
+            }
+        })
+
+        it('removes a freshly written sourcefile and prepared metadata when final persistence fails', async () => {
+            const root = await fs.mkdtemp(path.join(os.tmpdir(), 'upl-sourcefile-create-rollback-'))
+            try {
+                const harness = createSourceFileRollbackHarness(root)
+                const sourceFileId = 'create-rollback'
+                const sourcePath = `${PLAYCANVAS_PROJECT_FILE_ROOT}/${PROJECT_ID}/sourcefiles/${sourceFileId}.mjs`
+                const absolutePath = harness.fileService.resolveSourcePath(harness.scope, sourcePath)
+                harness.failNextReadyMetadataWrite()
+
+                await expect(
+                    harness.service.writeEditorCompatibilitySourceFile(
+                        'metahub-1',
+                        PROJECT_ID,
+                        sourceFileId,
+                        {
+                            requestId: '019e8afa-0000-7000-8000-000000000305',
+                            path: 'scripts/create-rollback.mjs',
+                            content: 'export default class CreateRollback {}\n',
+                            expectedCurrentChecksum: null
+                        },
+                        'user-1'
+                    )
+                ).rejects.toMatchObject({
+                    details: expect.objectContaining({ messageCode: 'playcanvas.files.metadataUpdateFailed', sourcePath })
+                })
+
+                expect(harness.getSourceFile()).toBeNull()
+                await expect(fs.readFile(absolutePath)).rejects.toMatchObject({ code: 'ENOENT' })
+                expect(await fs.readdir(path.dirname(absolutePath))).toEqual([])
+                await expect(harness.service.listEditorCompatibilitySourceFiles('metahub-1', PROJECT_ID, 'user-1')).resolves.toEqual([])
+            } finally {
+                await fs.rm(root, { recursive: true, force: true })
+            }
+        })
     })
 
     it('rejects compatibility sourcefile write replay when the same request id has a different fingerprint', async () => {
@@ -6543,7 +7350,7 @@ describe('PlayCanvasProjectsService', () => {
             write: jest.fn(async () => ({ sourcePath, checksum: 'f'.repeat(64), size: 39, mime: 'text/javascript' })),
             deleteIfCurrentChecksum: jest.fn(async () => true)
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
         const input = {
             requestId: '019e8afa-0000-7000-8000-000000000206',
             path: 'scripts/main-script.js',
@@ -6580,6 +7387,7 @@ describe('PlayCanvasProjectsService', () => {
             .mockResolvedValue({ status: 'completed', response })
         const exec = {
             query: jest.fn(async (sql: string, params?: unknown[]) => {
+                if (sql.includes('pg_advisory_xact_lock')) return []
                 if (sql.includes('SELECT') && sql.includes('_mhb_playcanvas_projects')) {
                     return [
                         {
@@ -6637,6 +7445,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
+        exec.transaction = async (callback) => callback(exec)
         const fileService = {
             stat: jest.fn(async () => ({ exists: true, checksum, sourcePath, absolutePath: `/tmp/${sourcePath}`, size: 39 })),
             read: jest.fn(async () => ({
@@ -6648,7 +7457,7 @@ describe('PlayCanvasProjectsService', () => {
             })),
             deleteIfCurrentChecksum: jest.fn(async () => true)
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never, true)
         const input = { requestId: '019e8afa-0000-7000-8000-000000000207', expectedCurrentChecksum: checksum }
 
         await expect(service.deleteEditorCompatibilitySourceFile('metahub-1', PROJECT_ID, sourceFileId, input, 'user-1')).resolves.toEqual(
@@ -6670,6 +7479,7 @@ describe('PlayCanvasProjectsService', () => {
         jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'readReplayResponse').mockResolvedValue(null)
         const exec = {
             query: jest.fn(async (sql: string, params?: unknown[]) => {
+                if (sql.includes('pg_advisory_xact_lock')) return []
                 if (sql.includes('SELECT') && sql.includes('_mhb_playcanvas_projects')) {
                     return [
                         {
@@ -6727,6 +7537,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
+        exec.transaction = async (callback) => callback(exec)
         const fileService = {
             stat: jest.fn(async () => ({ exists: true, checksum, sourcePath, absolutePath: `/tmp/${sourcePath}`, size: 39 })),
             read: jest.fn(async () => ({
@@ -6738,7 +7549,7 @@ describe('PlayCanvasProjectsService', () => {
             })),
             deleteIfCurrentChecksum: jest.fn(async () => true)
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never, true)
         const input = { requestId: '019e8afa-0000-7000-8000-000000000208', expectedCurrentChecksum: checksum }
 
         await expect(service.deleteEditorCompatibilitySourceFile('metahub-1', PROJECT_ID, sourceFileId, input, 'user-1')).resolves.toEqual({
@@ -6765,6 +7576,7 @@ describe('PlayCanvasProjectsService', () => {
         jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'releaseReplay').mockResolvedValue(undefined)
         const exec = {
             query: jest.fn(async (sql: string, params?: unknown[]) => {
+                if (sql.includes('pg_advisory_xact_lock')) return []
                 if (sql.includes('SELECT') && sql.includes('_mhb_playcanvas_projects')) {
                     return [
                         {
@@ -6836,7 +7648,7 @@ describe('PlayCanvasProjectsService', () => {
                 })
             })
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
 
         await expect(
             service.writeEditorCompatibilitySourceFile(
@@ -6949,7 +7761,7 @@ describe('PlayCanvasProjectsService', () => {
                 })
             })
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never, true)
 
         await expect(
             service.writeEditorCompatibilitySourceFile(
@@ -6970,7 +7782,7 @@ describe('PlayCanvasProjectsService', () => {
         expect(events).toEqual(['sourcefile-marked-missing', 'write-file', 'sourcefile-rollback-restore'])
     })
 
-    it('fails closed when sourcefile metadata cannot be soft-deleted after the physical delete', async () => {
+    it('fails closed when sourcefile metadata cannot be soft-deleted', async () => {
         const sourceFileId = 'main-script'
         const sourcePath = `playcanvas-projects/${PROJECT_ID}/sourcefiles/${sourceFileId}.js`
         const checksum = 'f'.repeat(64)
@@ -6978,6 +7790,7 @@ describe('PlayCanvasProjectsService', () => {
         jest.spyOn(PlayCanvasEditorBridgeSessionService.prototype, 'releaseReplay').mockResolvedValue(undefined)
         const exec = {
             query: jest.fn(async (sql: string, params?: unknown[]) => {
+                if (sql.includes('pg_advisory_xact_lock')) return []
                 if (sql.includes('SELECT') && sql.includes('_mhb_playcanvas_projects')) {
                     return [
                         {
@@ -7035,6 +7848,7 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error(`Unexpected SQL: ${sql}`)
             })
         } as unknown as DbExecutor
+        exec.transaction = async (callback) => callback(exec)
         const fileService = {
             stat: jest.fn(async () => ({
                 exists: true,
@@ -7060,7 +7874,7 @@ describe('PlayCanvasProjectsService', () => {
                 mime: 'text/javascript'
             }))
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
 
         await expect(
             service.deleteEditorCompatibilitySourceFile(
@@ -7143,7 +7957,7 @@ describe('PlayCanvasProjectsService', () => {
                 }
             })
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
 
         await expect(
             service.writeAssetFile(
@@ -7165,6 +7979,7 @@ describe('PlayCanvasProjectsService', () => {
 
     it('rolls back a project file write when ready metadata update fails', async () => {
         const sourcePath = `playcanvas-projects/${PROJECT_ID}/scenes/scene-one.json`
+        const expectedWrittenChecksum = computePlayCanvasProjectFileChecksum(Buffer.from('{}'))
         const exec = {
             query: jest.fn(async (sql: string) => {
                 if (sql.includes('SELECT') && sql.includes('_mhb_playcanvas_projects')) {
@@ -7199,13 +8014,13 @@ describe('PlayCanvasProjectsService', () => {
             stat: jest.fn(async () => ({ exists: false, checksum: null, size: null })),
             write: jest.fn(async () => ({
                 sourcePath,
-                checksum: 'c'.repeat(64),
+                checksum: expectedWrittenChecksum,
                 size: 2,
                 mime: 'application/json'
             })),
             deleteIfCurrentChecksum: jest.fn(async () => true)
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never, true)
 
         await expect(
             service.writeProjectFile(
@@ -7224,12 +8039,13 @@ describe('PlayCanvasProjectsService', () => {
         expect(fileService.deleteIfCurrentChecksum).toHaveBeenCalledWith(
             { metahubId: 'metahub-1', branchSlug: TEST_SCHEMA },
             sourcePath,
-            'c'.repeat(64)
+            expectedWrittenChecksum
         )
     })
 
     it('rolls back a project file write when ready metadata update touches zero rows', async () => {
         const sourcePath = `playcanvas-projects/${PROJECT_ID}/scenes/scene-one.json`
+        const expectedWrittenChecksum = computePlayCanvasProjectFileChecksum(Buffer.from('{}'))
         const exec = {
             query: jest.fn(async (sql: string) => {
                 if (sql.includes('SELECT') && sql.includes('_mhb_playcanvas_projects')) {
@@ -7270,13 +8086,13 @@ describe('PlayCanvasProjectsService', () => {
             stat: jest.fn(async () => ({ exists: false, checksum: null, size: null })),
             write: jest.fn(async () => ({
                 sourcePath,
-                checksum: 'c'.repeat(64),
+                checksum: expectedWrittenChecksum,
                 size: 2,
                 mime: 'application/json'
             })),
             deleteIfCurrentChecksum: jest.fn(async () => true)
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never, true)
 
         await expect(
             service.writeProjectFile(
@@ -7297,7 +8113,7 @@ describe('PlayCanvasProjectsService', () => {
         expect(fileService.deleteIfCurrentChecksum).toHaveBeenCalledWith(
             { metahubId: 'metahub-1', branchSlug: TEST_SCHEMA },
             sourcePath,
-            'c'.repeat(64)
+            expectedWrittenChecksum
         )
     })
 
@@ -7343,7 +8159,7 @@ describe('PlayCanvasProjectsService', () => {
             stat: jest.fn(async () => ({ exists: false, checksum: null, size: null })),
             deleteIfCurrentChecksum: jest.fn()
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
 
         await expect(service.deleteProjectFile('metahub-1', PROJECT_ID, sourcePath, 'd'.repeat(64), 'user-1')).rejects.toMatchObject({
             details: expect.objectContaining({ messageCode: 'playcanvas.files.metadataUpdateFailed' })
@@ -7394,11 +8210,11 @@ describe('PlayCanvasProjectsService', () => {
                 throw new Error('file cleanup failed')
             })
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never, true)
 
-        await expect(service.deleteProject('metahub-1', PROJECT_ID, { expectedVersion: 1 }, 'user-1')).rejects.toThrow(
-            'file cleanup failed'
-        )
+        await expect(service.deleteProject('metahub-1', PROJECT_ID, { expectedVersion: 1 }, 'user-1')).resolves.toMatchObject({
+            id: PROJECT_ID
+        })
 
         expect(jest.mocked(exec.query).mock.calls.some((call) => String(call[0]).includes('rel_metahub_packages'))).toBe(true)
         expect(restorePointerCalls).toBe(0)
@@ -7445,7 +8261,7 @@ describe('PlayCanvasProjectsService', () => {
         const fileService = {
             deleteProjectTree: jest.fn(async () => undefined)
         }
-        const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never, true)
 
         await expect(service.deleteProject('metahub-1', PROJECT_ID, { expectedVersion: 1 }, 'user-1')).rejects.toThrow(
             'pointer cleanup failed'
@@ -7507,7 +8323,7 @@ describe('PlayCanvasProjectsService', () => {
             const fileService = {
                 deleteProjectTree: jest.fn(async () => undefined)
             }
-            const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+            const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never, true)
 
             await service.deleteBoundProject('metahub-1', { projectId: PROJECT_ID, projectCodename: 'mmoomm_world' }, 'user-1')
 
@@ -7543,7 +8359,7 @@ describe('PlayCanvasProjectsService', () => {
             const fileService = {
                 deleteProjectTree: jest.fn(async () => undefined)
             }
-            const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+            const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never, true)
 
             await service.deleteBoundProject('metahub-1', { projectId: null, projectCodename: 'mmoomm_world' }, 'user-1')
 
@@ -7582,7 +8398,7 @@ describe('PlayCanvasProjectsService', () => {
             const fileService = {
                 deleteProjectTree: jest.fn(async () => undefined)
             }
-            const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+            const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
 
             await expect(
                 service.deleteBoundProject('metahub-1', { projectId: PROJECT_ID, projectCodename: 'mmoomm_world' }, 'user-1')
@@ -7597,7 +8413,7 @@ describe('PlayCanvasProjectsService', () => {
             const fileService = {
                 deleteProjectTree: jest.fn()
             }
-            const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+            const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
 
             await expect(
                 service.deleteBoundProject('metahub-1', { projectId: null, projectCodename: null }, 'user-1')
@@ -7609,7 +8425,7 @@ describe('PlayCanvasProjectsService', () => {
 
     describe('editor compatibility asset CRUD', () => {
         it('derives a stable folder document id from its virtual path', async () => {
-            const service = new PlayCanvasProjectsService(createProjectLookupExecutor(), makeSchemaService() as never)
+            const service = createTestPlayCanvasProjectsService(createProjectLookupExecutor(), makeSchemaService() as never)
             const privateService = service as unknown as {
                 loadEditorCompatibilityAssetEntries: jest.Mock
             }
@@ -7675,10 +8491,12 @@ describe('PlayCanvasProjectsService', () => {
         })
 
         it('writes text assets with the file-service MIME/checksum and rolls the file back on metadata failure', async () => {
+            const assetContent = Buffer.from('export class Pilot {}')
+            const checksum = checksumOf(assetContent)
             const fileService = {
                 write: jest.fn().mockResolvedValue({
-                    content: Buffer.from('export class Pilot {}'),
-                    checksum: 'a'.repeat(64),
+                    content: assetContent,
+                    checksum,
                     sourcePath: `${'playcanvas-projects'}/${PROJECT_ID}/assets/pilot.mjs`,
                     absolutePath: '/tmp/pilot.mjs',
                     size: 22,
@@ -7687,7 +8505,12 @@ describe('PlayCanvasProjectsService', () => {
                 delete: jest.fn(),
                 deleteIfCurrentChecksum: jest.fn().mockResolvedValue(true)
             }
-            const service = new PlayCanvasProjectsService(createProjectLookupExecutor(), makeSchemaService() as never, fileService as never)
+            const service = createTestPlayCanvasProjectsService(
+                createProjectLookupExecutor(),
+                makeSchemaService() as never,
+                fileService as never,
+                true
+            )
             const privateService = service as unknown as {
                 loadEditorCompatibilityAssetEntries: jest.Mock
             }
@@ -7699,7 +8522,7 @@ describe('PlayCanvasProjectsService', () => {
                     'metahub-1',
                     PROJECT_ID,
                     { name: 'Pilot', type: 'script' },
-                    { buffer: Buffer.from('export class Pilot {}'), filename: 'pilot.mjs' },
+                    { buffer: assetContent, filename: 'pilot.mjs' },
                     'user-1'
                 )
             ).rejects.toThrow('metadata unavailable')
@@ -7713,7 +8536,7 @@ describe('PlayCanvasProjectsService', () => {
             expect(fileService.deleteIfCurrentChecksum).toHaveBeenCalledWith(
                 { metahubId: 'metahub-1', branchSlug: TEST_SCHEMA },
                 `${'playcanvas-projects'}/${PROJECT_ID}/assets/pilot.mjs`,
-                'a'.repeat(64)
+                checksum
             )
             expect(writeAssetMetadata.mock.calls[0]?.[2]?.metadata).not.toHaveProperty('editorDocumentKey')
             expect(writeAssetMetadata.mock.calls[0]?.[2]?.lifecycleMetadata).toEqual({
@@ -7723,10 +8546,11 @@ describe('PlayCanvasProjectsService', () => {
         })
 
         it('rolls a newly written asset file back when the database transaction commit fails', async () => {
-            const checksum = 'c'.repeat(64)
+            const assetContent = Buffer.from('export class Pilot {}')
+            const checksum = checksumOf(assetContent)
             const fileService = {
                 write: jest.fn().mockResolvedValue({
-                    content: Buffer.from('export class Pilot {}'),
+                    content: assetContent,
                     checksum,
                     sourcePath: `${PLAYCANVAS_PROJECT_FILE_ROOT}/${PROJECT_ID}/assets/pilot.mjs`,
                     absolutePath: '/tmp/pilot.mjs',
@@ -7746,7 +8570,7 @@ describe('PlayCanvasProjectsService', () => {
                     throw new Error('database commit failed')
                 }
             } as unknown as DbExecutor
-            const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+            const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never, true)
             const privateService = service as unknown as {
                 loadEditorCompatibilityAssetEntries: jest.Mock
             }
@@ -7769,7 +8593,7 @@ describe('PlayCanvasProjectsService', () => {
                     'metahub-1',
                     PROJECT_ID,
                     { name: 'Pilot', type: 'script' },
-                    { buffer: Buffer.from('export class Pilot {}'), filename: 'pilot.mjs' },
+                    { buffer: assetContent, filename: 'pilot.mjs' },
                     'user-1'
                 )
             ).rejects.toThrow('database commit failed')
@@ -7784,7 +8608,11 @@ describe('PlayCanvasProjectsService', () => {
 
         it('persists data-only material assets without attempting a binary file write', async () => {
             const fileService = { write: jest.fn(), delete: jest.fn() }
-            const service = new PlayCanvasProjectsService(createProjectLookupExecutor(), makeSchemaService() as never, fileService as never)
+            const service = createTestPlayCanvasProjectsService(
+                createProjectLookupExecutor(),
+                makeSchemaService() as never,
+                fileService as never
+            )
             const privateService = service as unknown as {
                 loadEditorCompatibilityAssetEntries: jest.Mock
             }
@@ -7822,12 +8650,13 @@ describe('PlayCanvasProjectsService', () => {
                     if (sql.includes('SELECT') && sql.includes('_mhb_playcanvas_projects')) {
                         return createProjectLookupExecutor().query(sql)
                     }
+                    if (sql.includes('SELECT ga.id') || sql.includes('SELECT sa.id')) return []
                     if (sql.includes('UPDATE') && sql.includes('_mhb_playcanvas_assets')) return []
                     throw new Error(`Unexpected SQL: ${sql}`)
                 }),
                 transaction: async (callback: (tx: DbExecutor) => Promise<unknown>) => callback(exec as unknown as DbExecutor)
             } as unknown as DbExecutor
-            const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+            const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
             const privateService = service as unknown as {
                 loadEditorCompatibilityAssetEntries: jest.Mock
             }
@@ -7837,7 +8666,7 @@ describe('PlayCanvasProjectsService', () => {
                         id: ASSET_ID,
                         projectId: PROJECT_ID,
                         stableAssetId: 'asset-stable-id',
-                        type: 'script',
+                        type: 'json',
                         name: 'Pilot',
                         virtualPath: ['pilot.mjs'],
                         file: null,
@@ -7854,7 +8683,7 @@ describe('PlayCanvasProjectsService', () => {
             )
         })
 
-        it('restores physical files when the transactional asset delete rolls back', async () => {
+        it('keeps physical files intact when the transactional asset delete rolls back', async () => {
             const sourcePath = `${PLAYCANVAS_PROJECT_FILE_ROOT}/${PROJECT_ID}/assets/pilot.mjs`
             const content = Buffer.from('export class Pilot {}')
             const checksum = 'a'.repeat(64)
@@ -7870,12 +8699,13 @@ describe('PlayCanvasProjectsService', () => {
                     if (sql.includes('SELECT') && sql.includes('_mhb_playcanvas_projects')) {
                         return createProjectLookupExecutor().query(sql)
                     }
+                    if (sql.includes('SELECT ga.id') || sql.includes('SELECT sa.id')) return []
                     if (sql.includes('UPDATE') && sql.includes('_mhb_playcanvas_assets')) return []
                     throw new Error(`Unexpected SQL: ${sql}`)
                 }),
                 transaction: async (callback: (tx: DbExecutor) => Promise<unknown>) => callback(exec as unknown as DbExecutor)
             } as unknown as DbExecutor
-            const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+            const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
             const privateService = service as unknown as {
                 loadEditorCompatibilityAssetEntries: jest.Mock
             }
@@ -7885,7 +8715,7 @@ describe('PlayCanvasProjectsService', () => {
                         id: ASSET_ID,
                         projectId: PROJECT_ID,
                         stableAssetId: 'pilot-stable-id',
-                        type: 'script',
+                        type: 'json',
                         name: 'Pilot',
                         virtualPath: ['pilot.mjs'],
                         file: {
@@ -7908,20 +8738,11 @@ describe('PlayCanvasProjectsService', () => {
             await expect(service.deleteEditorCompatibilityAssets('metahub-1', PROJECT_ID, [700001], 'user-1')).rejects.toBeInstanceOf(
                 MetahubConflictError
             )
-            expect(fileService.deleteIfCurrentChecksum).toHaveBeenCalledWith(
-                { metahubId: 'metahub-1', branchSlug: TEST_SCHEMA },
-                sourcePath,
-                checksum
-            )
-            expect(fileService.write).toHaveBeenCalledWith(
-                { metahubId: 'metahub-1', branchSlug: TEST_SCHEMA },
-                sourcePath,
-                content,
-                expect.objectContaining({ expectedChecksum: checksum, expectedCurrentChecksum: null })
-            )
+            expect(fileService.deleteIfCurrentChecksum).not.toHaveBeenCalled()
+            expect(fileService.write).not.toHaveBeenCalled()
         })
 
-        it('restores physical files when the outer lifecycle transaction commit fails after row deletion', async () => {
+        it('keeps physical files intact when the outer lifecycle transaction commit fails after row deletion', async () => {
             const sourcePath = `${PLAYCANVAS_PROJECT_FILE_ROOT}/${PROJECT_ID}/assets/pilot.mjs`
             const content = Buffer.from('export class Pilot {}')
             const checksum = 'b'.repeat(64)
@@ -7938,6 +8759,7 @@ describe('PlayCanvasProjectsService', () => {
                     if (sql.includes('SELECT') && sql.includes('_mhb_playcanvas_projects')) {
                         return createProjectLookupExecutor().query(sql)
                     }
+                    if (sql.includes('SELECT ga.id') || sql.includes('SELECT sa.id')) return []
                     if (sql.includes('UPDATE') && sql.includes('_mhb_playcanvas_assets')) {
                         return [{ id: ASSET_ID, file_ref: { path: sourcePath } }]
                     }
@@ -7954,7 +8776,7 @@ describe('PlayCanvasProjectsService', () => {
                     }
                 }
             } as unknown as DbExecutor
-            const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+            const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never, true)
             const privateService = service as unknown as {
                 loadEditorCompatibilityAssetEntries: jest.Mock
             }
@@ -7964,7 +8786,7 @@ describe('PlayCanvasProjectsService', () => {
                         id: ASSET_ID,
                         projectId: PROJECT_ID,
                         stableAssetId: 'pilot-stable-id',
-                        type: 'script',
+                        type: 'json',
                         name: 'Pilot',
                         virtualPath: ['pilot.mjs'],
                         file: {
@@ -7987,21 +8809,12 @@ describe('PlayCanvasProjectsService', () => {
             await expect(service.deleteEditorCompatibilityAssets('metahub-1', PROJECT_ID, [700001], 'user-1')).rejects.toThrow(
                 'database commit failed'
             )
-            expect(fileService.deleteIfCurrentChecksum).toHaveBeenCalledWith(
-                { metahubId: 'metahub-1', branchSlug: TEST_SCHEMA },
-                sourcePath,
-                checksum
-            )
-            expect(fileService.write).toHaveBeenCalledWith(
-                { metahubId: 'metahub-1', branchSlug: TEST_SCHEMA },
-                sourcePath,
-                content,
-                expect.objectContaining({ expectedChecksum: checksum, expectedCurrentChecksum: null })
-            )
+            expect(fileService.deleteIfCurrentChecksum).not.toHaveBeenCalled()
+            expect(fileService.write).not.toHaveBeenCalled()
         })
 
         it('rejects unsafe data-only asset names before writing metadata', async () => {
-            const service = new PlayCanvasProjectsService(
+            const service = createTestPlayCanvasProjectsService(
                 createProjectLookupExecutor(),
                 makeSchemaService() as never,
                 {
@@ -8030,7 +8843,7 @@ describe('PlayCanvasProjectsService', () => {
 
         it('rejects unsafe names on the generic asset metadata write path', async () => {
             const exec = createProjectLookupExecutor()
-            const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+            const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
             await expect(
                 service.writeAssetMetadata(
@@ -8056,7 +8869,7 @@ describe('PlayCanvasProjectsService', () => {
 
         it('rejects reserved editor lifecycle metadata on the generic asset write path', async () => {
             const exec = createProjectLookupExecutor()
-            const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+            const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
             await expect(
                 service.writeAssetMetadata(
@@ -8081,10 +8894,44 @@ describe('PlayCanvasProjectsService', () => {
             expect(exec.query).toHaveBeenCalledTimes(1)
         })
 
+        it('rejects malformed stable sourcefile links on the generic asset metadata write path', async () => {
+            const exec = createProjectLookupExecutor()
+            const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
+
+            await expect(
+                service.writeAssetMetadata(
+                    'metahub-1',
+                    PROJECT_ID,
+                    {
+                        id: ASSET_ID,
+                        stableAssetId: 'linked-script',
+                        type: 'script',
+                        name: 'pilot.mjs',
+                        virtualPath: ['pilot.mjs'],
+                        file: {
+                            provider: 'local',
+                            root: 'playcanvas-projects',
+                            path: `playcanvas-projects/${PROJECT_ID}/assets/pilot.mjs`,
+                            mime: 'text/javascript'
+                        },
+                        metadata: { sourceFileId: ' pilot ' },
+                        publish: true
+                    },
+                    'user-1'
+                )
+            ).rejects.toMatchObject({
+                details: expect.objectContaining({ messageCode: 'playcanvas.scriptAssets.sourceFileLinkInvalid' })
+            })
+
+            expect(exec.query).toHaveBeenCalledTimes(1)
+        })
+
         it('cascades folder moves to descendant metadata and physical files', async () => {
             const childId = '019e8afa-0000-7000-8000-000000000006'
             const childPath = `${PLAYCANVAS_PROJECT_FILE_ROOT}/${PROJECT_ID}/assets/Ships/pilot.mjs`
             const movedChildPath = `${PLAYCANVAS_PROJECT_FILE_ROOT}/${PROJECT_ID}/assets/Renamed Ships/pilot.mjs`
+            const childContent = Buffer.from('ok')
+            const childChecksum = checksumOf(childContent)
             const entries = [
                 {
                     asset: {
@@ -8113,7 +8960,7 @@ describe('PlayCanvasProjectsService', () => {
                             provider: 'local',
                             root: PLAYCANVAS_PROJECT_FILE_ROOT,
                             path: childPath,
-                            hash: 'a'.repeat(64),
+                            hash: childChecksum,
                             size: 2,
                             mime: 'text/javascript',
                             status: 'ready'
@@ -8128,12 +8975,20 @@ describe('PlayCanvasProjectsService', () => {
             const fileService = {
                 rename: jest.fn().mockResolvedValue({
                     sourcePath: movedChildPath,
-                    checksum: 'a'.repeat(64),
+                    checksum: childChecksum,
                     size: 2,
                     mime: 'text/javascript',
-                    content: Buffer.from('ok'),
+                    content: childContent,
                     absolutePath: movedChildPath
-                })
+                }),
+                read: jest.fn(async () => ({
+                    sourcePath: childPath,
+                    checksum: childChecksum,
+                    content: childContent,
+                    size: childContent.byteLength,
+                    mime: 'text/javascript',
+                    absolutePath: childPath
+                }))
             }
             const exec = {
                 query: jest.fn(async (sql: string, params?: unknown[]) => {
@@ -8159,7 +9014,7 @@ describe('PlayCanvasProjectsService', () => {
                 }),
                 transaction: async (callback: (tx: DbExecutor) => Promise<unknown>) => callback(exec as unknown as DbExecutor)
             } as unknown as DbExecutor
-            const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+            const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
             const privateService = service as unknown as {
                 loadEditorCompatibilityAssetEntries: jest.Mock
             }
@@ -8172,7 +9027,7 @@ describe('PlayCanvasProjectsService', () => {
                 { metahubId: 'metahub-1', branchSlug: TEST_SCHEMA },
                 childPath,
                 movedChildPath,
-                expect.objectContaining({ expectedChecksum: 'a'.repeat(64) })
+                expect.objectContaining({ expectedChecksum: childChecksum })
             )
             const updateCalls = jest.mocked(exec.query).mock.calls.filter((call) => String(call[0]).includes('UPDATE'))
             expect(updateCalls).toHaveLength(2)
@@ -8215,7 +9070,11 @@ describe('PlayCanvasProjectsService', () => {
                 }
             ]
             const fileService = { rename: jest.fn() }
-            const service = new PlayCanvasProjectsService(createProjectLookupExecutor(), makeSchemaService() as never, fileService as never)
+            const service = createTestPlayCanvasProjectsService(
+                createProjectLookupExecutor(),
+                makeSchemaService() as never,
+                fileService as never
+            )
             const privateService = service as unknown as {
                 loadEditorCompatibilityAssetEntries: jest.Mock
             }
@@ -8230,19 +9089,25 @@ describe('PlayCanvasProjectsService', () => {
         })
 
         it('maps duplicate file metadata to a conflict and removes only its own file', async () => {
-            const checksum = 'b'.repeat(64)
+            const duplicateContent = Buffer.from('ok')
+            const checksum = checksumOf(duplicateContent)
             const fileService = {
                 write: jest.fn().mockResolvedValue({
                     sourcePath: `${PLAYCANVAS_PROJECT_FILE_ROOT}/${PROJECT_ID}/assets/duplicate.mjs`,
                     checksum,
                     size: 2,
                     mime: 'text/javascript',
-                    content: Buffer.from('ok'),
+                    content: duplicateContent,
                     absolutePath: '/tmp/duplicate.mjs'
                 }),
                 deleteIfCurrentChecksum: jest.fn().mockResolvedValue(true)
             }
-            const service = new PlayCanvasProjectsService(createProjectLookupExecutor(), makeSchemaService() as never, fileService as never)
+            const service = createTestPlayCanvasProjectsService(
+                createProjectLookupExecutor(),
+                makeSchemaService() as never,
+                fileService as never,
+                true
+            )
             const privateService = service as unknown as {
                 loadEditorCompatibilityAssetEntries: jest.Mock
             }
@@ -8254,7 +9119,7 @@ describe('PlayCanvasProjectsService', () => {
                     'metahub-1',
                     PROJECT_ID,
                     { name: 'duplicate', type: 'script' },
-                    { filename: 'duplicate.mjs', buffer: Buffer.from('ok') },
+                    { filename: 'duplicate.mjs', buffer: duplicateContent },
                     'user-1'
                 )
             ).rejects.toBeInstanceOf(MetahubConflictError)
@@ -8266,7 +9131,7 @@ describe('PlayCanvasProjectsService', () => {
         })
 
         it('fails closed when raw asset bytes do not match their stored checksum', async () => {
-            const service = new PlayCanvasProjectsService(createProjectLookupExecutor(), makeSchemaService(), {
+            const service = createTestPlayCanvasProjectsService(createProjectLookupExecutor(), makeSchemaService(), {
                 read: jest.fn().mockResolvedValue({
                     content: Buffer.from('changed'),
                     checksum: 'c'.repeat(64),
@@ -8313,7 +9178,7 @@ describe('PlayCanvasProjectsService', () => {
             const scriptAssetId = '019e8afa-0000-7000-8000-000000000005'
             const sourcePath = `${PLAYCANVAS_PROJECT_FILE_ROOT}/${PROJECT_ID}/assets/pilot.mjs`
             const sourceChecksum = 'a'.repeat(64)
-            const artifactChecksum = 'b'.repeat(64)
+            let writtenArtifactChecksum: string | undefined
             const scriptAsset = {
                 id: scriptAssetId,
                 assetId: ASSET_ID,
@@ -8343,16 +9208,18 @@ describe('PlayCanvasProjectsService', () => {
                     (projectId: string, artifactId: string, extension: '.js' | '.mjs') =>
                         `${PLAYCANVAS_PROJECT_FILE_ROOT}/${projectId}/generated/${artifactId}${extension}`
                 ),
-                write: jest.fn(async (_scope: unknown, artifactPath: string) => ({
-                    content: Buffer.from(
-                        "import { Script } from 'playcanvas'\nexport default class Pilot extends Script { static scriptName = 'Pilot' }"
-                    ),
-                    checksum: artifactChecksum,
-                    sourcePath: artifactPath,
-                    absolutePath: artifactPath,
-                    size: 30,
-                    mime: 'text/javascript'
-                })),
+                write: jest.fn(async (_scope: unknown, artifactPath: string, content: Buffer | string) => {
+                    const bytes = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8')
+                    writtenArtifactChecksum = checksumOf(bytes)
+                    return {
+                        content: bytes,
+                        checksum: writtenArtifactChecksum,
+                        sourcePath: artifactPath,
+                        absolutePath: artifactPath,
+                        size: bytes.byteLength,
+                        mime: 'text/javascript'
+                    }
+                }),
                 deleteIfCurrentChecksum: jest.fn().mockResolvedValue(true)
             }
             const projectLookup = createProjectLookupExecutor()
@@ -8371,15 +9238,16 @@ describe('PlayCanvasProjectsService', () => {
                 }),
                 transaction: async (callback: (tx: DbExecutor) => Promise<unknown>) => callback(exec as unknown as DbExecutor)
             } as unknown as DbExecutor
-            const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+            const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never, true)
 
             await expect(service.ensureGeneratedScriptArtifacts('metahub-1', PROJECT_ID, 'user-1')).rejects.toThrow(
                 'artifact metadata unavailable'
             )
+            expect(writtenArtifactChecksum).toBeDefined()
             expect(fileService.deleteIfCurrentChecksum).toHaveBeenCalledWith(
                 { metahubId: 'metahub-1', branchSlug: TEST_SCHEMA },
                 expect.stringContaining(`${PLAYCANVAS_PROJECT_FILE_ROOT}/${PROJECT_ID}/generated/`),
-                artifactChecksum
+                writtenArtifactChecksum
             )
         })
 
@@ -8387,7 +9255,7 @@ describe('PlayCanvasProjectsService', () => {
             const scriptAssetId = '019e8afa-0000-7000-8000-000000000008'
             const sourcePath = `${PLAYCANVAS_PROJECT_FILE_ROOT}/${PROJECT_ID}/assets/pilot.mjs`
             const sourceChecksum = 'd'.repeat(64)
-            const artifactChecksum = 'e'.repeat(64)
+            let writtenArtifactChecksum: string | undefined
             const scriptAsset = {
                 id: scriptAssetId,
                 assetId: ASSET_ID,
@@ -8417,14 +9285,18 @@ describe('PlayCanvasProjectsService', () => {
                     (projectId: string, artifactId: string, extension: '.js' | '.mjs') =>
                         `${PLAYCANVAS_PROJECT_FILE_ROOT}/${projectId}/generated/${artifactId}${extension}`
                 ),
-                write: jest.fn(async (_scope: unknown, artifactPath: string) => ({
-                    content: Buffer.from('compiled'),
-                    checksum: artifactChecksum,
-                    sourcePath: artifactPath,
-                    absolutePath: artifactPath,
-                    size: 8,
-                    mime: 'text/javascript'
-                })),
+                write: jest.fn(async (_scope: unknown, artifactPath: string, content: Buffer | string) => {
+                    const bytes = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8')
+                    writtenArtifactChecksum = checksumOf(bytes)
+                    return {
+                        content: bytes,
+                        checksum: writtenArtifactChecksum,
+                        sourcePath: artifactPath,
+                        absolutePath: artifactPath,
+                        size: bytes.byteLength,
+                        mime: 'text/javascript'
+                    }
+                }),
                 deleteIfCurrentChecksum: jest.fn().mockResolvedValue(true)
             }
             const projectLookup = createProjectLookupExecutor()
@@ -8463,16 +9335,17 @@ describe('PlayCanvasProjectsService', () => {
                     throw new Error('publication commit failed')
                 }
             } as unknown as DbExecutor
-            const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never)
+            const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never, fileService as never, true)
 
             await expect(service.ensureGeneratedScriptArtifacts('metahub-1', PROJECT_ID, 'user-1')).rejects.toThrow(
                 'publication commit failed'
             )
             expect(fileService.deleteIfCurrentChecksum).toHaveBeenCalledTimes(1)
+            expect(writtenArtifactChecksum).toBeDefined()
             expect(fileService.deleteIfCurrentChecksum).toHaveBeenCalledWith(
                 { metahubId: 'metahub-1', branchSlug: TEST_SCHEMA },
                 expect.stringContaining(`${PLAYCANVAS_PROJECT_FILE_ROOT}/${PROJECT_ID}/generated/`),
-                artifactChecksum
+                writtenArtifactChecksum
             )
         })
     })
@@ -8488,7 +9361,7 @@ describe('PlayCanvasProjectsService', () => {
                 })
             } as unknown as DbExecutor
             const schemaService = makeSchemaService()
-            const service = new PlayCanvasProjectsService(exec, schemaService as never)
+            const service = createTestPlayCanvasProjectsService(exec, schemaService as never)
 
             await expect(service.resolveBoundProjectByCodename('metahub-1', 'mmoomm_world')).resolves.toEqual({ id: PROJECT_ID })
             // Resolves against the default-branch project-store schema: no userId is
@@ -8501,7 +9374,7 @@ describe('PlayCanvasProjectsService', () => {
             const exec = {
                 query: jest.fn(async () => [])
             } as unknown as DbExecutor
-            const service = new PlayCanvasProjectsService(exec, makeSchemaService() as never)
+            const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
 
             await expect(service.resolveBoundProjectByCodename('metahub-1', 'vanished')).resolves.toBeNull()
         })

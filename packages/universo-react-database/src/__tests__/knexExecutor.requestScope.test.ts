@@ -18,6 +18,58 @@ describe('createRlsExecutor request scope', () => {
         }
     })
 
+    it('merges request transaction hooks until middleware finalizes the outer transaction', async () => {
+        const { knex, connection } = createMockRlsKnex()
+        const hook = jest.fn()
+        let requestScope!: ReturnType<typeof createRlsOperationScope>
+        const executor = createRlsExecutor(knex, connection, {
+            inTransaction: true,
+            onRequestScopeCreated: (scope) => {
+                requestScope = scope
+            }
+        })
+
+        await executor.transaction(async (tx) => {
+            tx.registerTransactionOutcomeHook?.(hook, 'asset:request-1')
+            await tx.query('UPDATE request_asset SET name = $1', ['Ship'])
+        })
+
+        expect(hook).not.toHaveBeenCalled()
+        await requestScope.closeAndDrain()
+        await requestScope.finalizeTransactionOutcome({ status: 'committed' })
+        expect(hook).toHaveBeenCalledWith({ status: 'committed' })
+    })
+
+    it('runs only the failed savepoint hooks at savepoint rollback and leaves parent hooks to outer finalization', async () => {
+        const { knex, connection } = createMockRlsKnex()
+        const parentHook = jest.fn()
+        const childHook = jest.fn()
+        let requestScope!: ReturnType<typeof createRlsOperationScope>
+        const executor = createRlsExecutor(knex, connection, {
+            inTransaction: true,
+            onRequestScopeCreated: (scope) => {
+                requestScope = scope
+            }
+        })
+
+        await expect(
+            executor.transaction(async (tx) => {
+                tx.registerTransactionOutcomeHook?.(parentHook, 'asset:parent')
+                await tx.transaction(async (innerTx) => {
+                    innerTx.registerTransactionOutcomeHook?.(childHook, 'asset:child')
+                    throw new Error('inner savepoint failed')
+                })
+            })
+        ).rejects.toThrow('inner savepoint failed')
+
+        expect(childHook).toHaveBeenCalledWith(expect.objectContaining({ status: 'rolled_back' }))
+        expect(parentHook).not.toHaveBeenCalled()
+        await requestScope.closeAndDrain()
+        await requestScope.finalizeTransactionOutcome({ status: 'rolled_back' })
+        expect(parentHook).toHaveBeenCalledWith({ status: 'rolled_back' })
+        expect(childHook).toHaveBeenCalledTimes(1)
+    })
+
     it('routes base-executor queries and nested transactions through the active request transaction', async () => {
         const { knex, rawFn, connectionFn, connection } = createMockRlsKnex()
         const executor = createRlsExecutor(knex, connection, { inTransaction: true })

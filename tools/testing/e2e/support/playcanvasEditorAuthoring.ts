@@ -1,8 +1,11 @@
 import type { Page } from '@playwright/test'
 import { PNG } from 'pngjs'
-import { generateUuidV7 } from '@universo-react/utils'
+import type { PlayCanvasScene } from '@universo-react/types'
+import { buildVLC, createCodenameVLC, generateUuidV7 } from '@universo-react/utils'
 import { expect } from '../fixtures/test'
 import { expectNoTechnicalLeakage, expectNoVisibleTextPatterns } from './browser/runtimeUx'
+
+type LocalizedSceneName = { en: string; ru: string }
 
 export const playCanvasEditorSaveShortcut = process.platform === 'darwin' ? 'Meta+S' : 'Control+S'
 
@@ -737,6 +740,25 @@ export const createSerializablePlayCanvasEditorEntity = async (page: Page): Prom
     return createdEntity
 }
 
+const readPlayCanvasCompatibilityTokenOrigin = (accessToken: string): string => {
+    const encodedClaims = accessToken.split('.')[0]
+    let claims: unknown
+    try {
+        claims = JSON.parse(Buffer.from(encodedClaims, 'base64url').toString('utf8'))
+    } catch {
+        throw new Error('PlayCanvas Editor compatibility token has an invalid claims payload')
+    }
+
+    if (typeof claims !== 'object' || claims === null || !('origin' in claims) || typeof claims.origin !== 'string') {
+        throw new Error('PlayCanvas Editor compatibility token does not include an origin claim')
+    }
+
+    const tokenOrigin = new URL(claims.origin)
+    expect(['http:', 'https:']).toContain(tokenOrigin.protocol)
+    expect(tokenOrigin.origin).toBe(claims.origin)
+    return tokenOrigin.origin
+}
+
 export const createPlayCanvasCompatibilityAuthHeaders = (page: Page, config: PlayCanvasEditorCompatibilityConfig) => {
     expect(config.auth).toMatchObject({
         scheme: 'signed-header',
@@ -744,10 +766,10 @@ export const createPlayCanvasCompatibilityAuthHeaders = (page: Page, config: Pla
         accessToken: expect.any(String),
         expiresAt: expect.any(String)
     })
-    const pageUrl = new URL(page.url())
+    const tokenOrigin = readPlayCanvasCompatibilityTokenOrigin(String(config.auth?.accessToken))
     return {
-        Origin: pageUrl.origin,
-        Referer: page.url(),
+        Origin: tokenOrigin,
+        Referer: `${tokenOrigin}/`,
         [String(config.auth?.headerName)]: String(config.auth?.accessToken)
     }
 }
@@ -815,6 +837,11 @@ const readPlayCanvasEditorRuntimeConfig = async (page: Page): Promise<PlayCanvas
 
 export const fetchPlayCanvasEditorCompatibilityConfig = async (page: Page, metahubId: string) => {
     const runtimeConfig = await readPlayCanvasEditorRuntimeConfig(page)
+    const loadedCompatibilityConfig = runtimeConfig.restCompatibilityConfig ?? runtimeConfig.compatibilityConfig
+    if (loadedCompatibilityConfig?.mode === 'universo-compatibility-rest-minimal') {
+        return loadedCompatibilityConfig
+    }
+
     const urlFor = (path: string) => new URL(path, page.url()).toString()
     const configPath =
         runtimeConfig.restBaseUrl && runtimeConfig.restBaseUrl.includes('/playcanvas/editor-compatible/projects/')
@@ -849,14 +876,22 @@ export const writePlayCanvasEditorCompatibilityScene = async (
     page: Page,
     config: PlayCanvasEditorCompatibilityConfig,
     payload: Record<string, unknown>,
-    options: { sceneId?: string; expectedCurrentChecksum?: string | null; requestId: string }
+    options: {
+        sceneId?: string
+        expectedCurrentChecksum: string | null
+        requestId: string
+        codename?: PlayCanvasScene['codename']
+        displayName?: PlayCanvasScene['displayName']
+    }
 ) => {
     const sceneId = options.sceneId ?? String(config.defaultSceneId)
     const response = await page.request.put(new URL(`${config.endpoints?.scenes ?? ''}/${sceneId}`, page.url()).toString(), {
         data: {
             requestId: options.requestId,
             payload,
-            expectedCurrentChecksum: options.expectedCurrentChecksum ?? null
+            ...(options.codename === undefined ? {} : { codename: options.codename }),
+            ...(options.displayName === undefined ? {} : { displayName: options.displayName }),
+            expectedCurrentChecksum: options.expectedCurrentChecksum
         },
         headers: await createPlayCanvasCompatibilityWriteHeaders(page, config)
     })
@@ -882,7 +917,7 @@ export const saveSerializedPlayCanvasEditorSceneThroughCompatibilityRest = async
     page: Page,
     metahubId: string,
     payload: Record<string, unknown>,
-    options: { sceneId?: string } = {}
+    options: { sceneId?: string; sceneCodename?: string; sceneName?: LocalizedSceneName } = {}
 ) => {
     const compatibilityConfig = await fetchPlayCanvasEditorCompatibilityConfig(page, metahubId)
     const sceneId = options.sceneId ?? String(compatibilityConfig.defaultSceneId)
@@ -901,7 +936,9 @@ export const saveSerializedPlayCanvasEditorSceneThroughCompatibilityRest = async
     const responseBody = await writePlayCanvasEditorCompatibilityScene(page, compatibilityConfig, payload, {
         sceneId,
         expectedCurrentChecksum,
-        requestId
+        requestId,
+        ...(options.sceneCodename === undefined ? {} : { codename: createCodenameVLC('en', options.sceneCodename) }),
+        ...(options.sceneName === undefined ? {} : { displayName: buildVLC(options.sceneName.en, options.sceneName.ru) })
     })
     expect(responseBody).toEqual(expect.objectContaining({ ok: true }))
     return { requestId, responseBody, sceneId, compatibilityConfig }

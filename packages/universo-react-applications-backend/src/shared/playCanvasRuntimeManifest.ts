@@ -1,11 +1,16 @@
-import { createHash } from 'node:crypto'
 import {
     isPortablePlayCanvasRuntimeDataUrl,
     isPortablePlayCanvasScriptDataUrl,
     playCanvasRuntimeManifestSchema,
     type PlayCanvasRuntimeManifest
 } from '@universo-react/types'
-import { serialization } from '@universo-react/utils'
+import {
+    canonicalizePlayCanvasRuntimeManifest,
+    computePlayCanvasRuntimeManifestChecksum,
+    getPlayCanvasRuntimeManifestChecksumPayload
+} from '@universo-react/utils/serialization/playCanvasRuntimeManifest'
+
+export { canonicalizePlayCanvasRuntimeManifest, computePlayCanvasRuntimeManifestChecksum, getPlayCanvasRuntimeManifestChecksumPayload }
 
 export interface PlayCanvasRuntimeManifestRowIdentity {
     /** Project UUID stored alongside the published manifest row. */
@@ -15,28 +20,6 @@ export interface PlayCanvasRuntimeManifestRowIdentity {
     /** Lowercase hexadecimal checksum stored alongside the published manifest row. */
     manifestChecksum: string
 }
-
-/**
- * Return the manifest payload covered by the checksum.
- *
- * The checksum field is deliberately excluded so that a producer can compute
- * the value before attaching it and a consumer can recompute it from the
- * persisted object. Keep this normalization beside the validator and use the
- * shared stable serializer from `@universo-react/utils` for every producer.
- */
-export const getPlayCanvasRuntimeManifestChecksumPayload = (manifest: unknown): Record<string, unknown> => {
-    const record = manifest && typeof manifest === 'object' && !Array.isArray(manifest) ? (manifest as Record<string, unknown>) : {}
-    const { checksum: _checksum, ...withoutChecksum } = record
-    return withoutChecksum
-}
-
-/** Serialize a runtime manifest with the canonical key ordering used by SHA-256. */
-export const canonicalizePlayCanvasRuntimeManifest = (manifest: unknown): string =>
-    serialization.stableStringify(getPlayCanvasRuntimeManifestChecksumPayload(manifest))
-
-/** Compute the lowercase hexadecimal SHA-256 checksum of a runtime manifest. */
-export const computePlayCanvasRuntimeManifestChecksum = (manifest: unknown): string =>
-    createHash('sha256').update(canonicalizePlayCanvasRuntimeManifest(manifest)).digest('hex')
 
 /** Reject runtime URLs that could escape the portable data-URL contract. */
 export const assertPlayCanvasRuntimeManifestUrls = (manifest: PlayCanvasRuntimeManifest): void => {

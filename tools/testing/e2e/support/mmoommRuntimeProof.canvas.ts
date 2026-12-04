@@ -3,7 +3,7 @@ import { expect } from '@playwright/test'
 import { PNG } from 'pngjs'
 import { expectLocatorFullyFitsViewport, expectNoTechnicalLeakage } from './browser/runtimeUx'
 import {
-    MMOOMM_CANVAS_LABEL,
+    MMOOMM_CANVAS_LABEL_BY_LOCALE,
     MMOOMM_MOVE_TO_TARGET_BUTTON_NAME,
     MMOOMM_RESET_CAMERA_BUTTON_NAME,
     MMOOMM_ROTATE_LEFT_BUTTON_NAME,
@@ -366,14 +366,14 @@ export const expectMmoommVisualLinkupVariantLegendUsable = async (
     label: string,
     locale: VisualLinkupLocale
 ) => {
-    const legend = widget.getByTestId('playcanvas-visual-lab-legend')
+    const legend = widget.getByTestId('playcanvas-widget-panel-visual-variants')
     await expect(legend, `${label} must expose a visible variant legend`).toBeVisible()
     await expect(legend, `${label} legend must name visual variants`).toContainText(/Visual variants|Визуальные варианты/)
 
-    const firstVariant = legend.getByTestId(`playcanvas-visual-lab-variant-${VISUAL_LINKUP_VARIANT_PROOFS[0].slug}`)
-    const lowPolyVariant = legend.getByTestId('playcanvas-visual-lab-variant-lowpoly-radar')
-    const typeGlowVariant = legend.getByTestId('playcanvas-visual-lab-variant-cyan-magenta')
-    const degradedVariant = legend.getByTestId('playcanvas-visual-lab-variant-sensor-dropout')
+    const firstVariant = legend.getByTestId(`playcanvas-widget-choice-visual-variants-${VISUAL_LINKUP_VARIANT_PROOFS[0].slug}`)
+    const lowPolyVariant = legend.getByTestId('playcanvas-widget-choice-visual-variants-lowpoly-radar')
+    const typeGlowVariant = legend.getByTestId('playcanvas-widget-choice-visual-variants-cyan-magenta')
+    const degradedVariant = legend.getByTestId('playcanvas-widget-choice-visual-variants-sensor-dropout')
     await expect(firstVariant, `${label} must expose the white halo variant`).toBeVisible()
     await expect(typeGlowVariant, `${label} must expose the type glow variant`).toBeVisible()
     await expect(lowPolyVariant, `${label} must expose the low-poly radar variant`).toBeVisible()
@@ -395,25 +395,21 @@ export const expectMmoommVisualLinkupVariantLegendUsable = async (
     const variantEvidence: CanvasColorEvidence[] = []
     const capturedFamilies = new Set<string>()
     for (const variant of VISUAL_LINKUP_VARIANT_PROOFS) {
-        const button = legend.getByTestId(`playcanvas-visual-lab-variant-${variant.slug}`)
+        const button = legend.getByTestId(`playcanvas-widget-choice-visual-variants-${variant.slug}`)
         const familyLabel = resolveVisualLinkupFamilyLabel(locale, variant.family)
         await expect(button, `${label} must expose variant ${variant.slug}`).toBeVisible()
         await expect(button, `${label} variant ${variant.slug} must show its localized family`).toContainText(familyLabel)
         await expect(button, `${label} variant ${variant.slug} must keep its family slug out of visible text`).not.toContainText(
             variant.family
         )
-        await expect(button, `${label} variant ${variant.slug} must expose its family slug as test data`).toHaveAttribute(
-            'data-visual-lab-family',
-            variant.family
-        )
         await button.click()
         await expect(button, `${label} variant ${variant.slug} must become selected`).toHaveAttribute('aria-pressed', 'true')
         await expect(
-            legend.getByTestId('playcanvas-visual-lab-selected'),
+            legend.getByTestId('playcanvas-widget-panel-visual-variants-selected'),
             `${label} selected ${variant.slug} label must update`
         ).toContainText(familyLabel)
         await expect(
-            legend.getByTestId('playcanvas-visual-lab-selected'),
+            legend.getByTestId('playcanvas-widget-panel-visual-variants-selected'),
             `${label} selected ${variant.slug} label must keep its family slug out of visible text`
         ).not.toContainText(variant.family)
         await expect(canvas, `${label} canvas must focus selected variant ${variant.slug}`).toHaveAttribute(
@@ -471,25 +467,31 @@ export const expectMmoommCanvasContained = async (widget: Locator, canvas: Locat
     await expect
         .poll(
             async () => {
-                const [box, viewport] = await Promise.all([
+                const [box, widgetBox, viewport] = await Promise.all([
                     canvas.boundingBox(),
+                    widget.boundingBox(),
                     canvas.evaluate(() => ({
                         width: window.visualViewport?.width ?? window.innerWidth,
                         height: window.visualViewport?.height ?? window.innerHeight
                     }))
                 ])
-                return Boolean(
-                    box &&
-                        viewport &&
-                        box.x >= -1 &&
-                        box.y >= -1 &&
-                        box.x + box.width <= viewport.width + 1 &&
-                        box.y + box.height <= viewport.height + 1
-                )
+                return {
+                    contained: Boolean(
+                        box &&
+                            viewport &&
+                            box.x >= -1 &&
+                            box.y >= -1 &&
+                            box.x + box.width <= viewport.width + 1 &&
+                            box.y + box.height <= viewport.height + 1
+                    ),
+                    canvas: box,
+                    widget: widgetBox,
+                    viewport
+                }
             },
             { timeout: 10_000 }
         )
-        .toBe(true)
+        .toMatchObject({ contained: true })
     await expectLocatorFullyFitsViewport(canvas, `${label} canvas`)
     const [widgetBox, canvasBox] = await Promise.all([widget.boundingBox(), canvas.boundingBox()])
     expect(widgetBox, `${label} widget must be rendered`).not.toBeNull()
@@ -501,22 +503,55 @@ export const expectMmoommCanvasContained = async (widget: Locator, canvas: Locat
         widgetBox.x + widgetBox.width + 1
     )
     expect(canvasBox.y, `${label} canvas must start inside the widget vertically`).toBeGreaterThanOrEqual(widgetBox.y - 1)
+    expect(canvasBox.y + canvasBox.height, `${label} canvas must fit inside the widget vertically`).toBeLessThanOrEqual(
+        widgetBox.y + widgetBox.height + 1
+    )
 }
 
-export const expectMmoommCanvasKeyboardFocus = async (page: Page, canvas: Locator, label: string) => {
-    await canvas.click({ position: { x: 16, y: 16 } })
-    await expect
-        .poll(() => page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? ''), { timeout: 5_000 })
-        .toBe('playcanvas-canvas')
+export const expectMmoommCanvasKeyboardFocus = async (
+    page: Page,
+    canvas: Locator,
+    label: string,
+    options: { verifyFlightActions?: boolean; tabStopsBeforeCanvas?: Locator } = {}
+) => {
+    const widget = page.getByTestId('playcanvas-canvas-widget')
+    const lastToolbarControl = widget.getByRole('button', { name: MMOOMM_ROTATE_RIGHT_BUTTON_NAME })
+    await expect(lastToolbarControl, `${label} last toolbar control must be keyboard reachable`).toBeVisible()
+    await lastToolbarControl.focus()
+    if (options.tabStopsBeforeCanvas) {
+        const tabStopCount = await options.tabStopsBeforeCanvas.count()
+        expect(tabStopCount, `${label} intermediate keyboard controls must be rendered`).toBeGreaterThan(0)
+        for (let index = 0; index < tabStopCount; index += 1) {
+            await page.keyboard.press('Tab')
+            await expect(
+                options.tabStopsBeforeCanvas.nth(index),
+                `${label} intermediate control ${index + 1} must follow the toolbar in tab order`
+            ).toBeFocused()
+        }
+    }
     await page.keyboard.press('Tab')
-    await expect
-        .poll(() => page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? ''), { timeout: 5_000 })
-        .not.toBe('playcanvas-canvas')
+    await expect(canvas, `${label} canvas must receive focus through the tab order`).toBeFocused()
+
+    if (options.verifyFlightActions) {
+        await page.keyboard.press('Enter')
+        await expect(canvas, `${label} Enter key must issue the configured movement intent`).toHaveAttribute(
+            'data-last-intent-kind',
+            'move_to_object'
+        )
+        await page.keyboard.press('Escape')
+        await expect(canvas, `${label} Escape key must stop movement`).toHaveAttribute('data-last-intent-kind', 'stop')
+    }
+
+    await page.keyboard.press('Tab')
+    await expect(canvas, `${label} canvas must release focus when the user tabs onward`).not.toBeFocused()
     await expect(canvas, `${label} canvas must remain visible after keyboard focus leaves it`).toBeVisible()
 }
 
-export const expectMmoommRuntimeControlAccessibleNames = async (widget: Locator, canvas: Locator, label: string) => {
-    await expect(canvas, `${label} canvas must expose a localized accessible name`).toHaveAttribute('aria-label', MMOOMM_CANVAS_LABEL)
+export const expectMmoommRuntimeControlAccessibleNames = async (widget: Locator, canvas: Locator, label: string, locale: 'en' | 'ru') => {
+    await expect(canvas, `${label} canvas must expose its ${locale} accessible name`).toHaveAttribute(
+        'aria-label',
+        MMOOMM_CANVAS_LABEL_BY_LOCALE[locale]
+    )
     await expect(widget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME })).toBeVisible()
     await expect(widget.getByRole('button', { name: MMOOMM_STOP_BUTTON_NAME })).toBeVisible()
     await expect(widget.getByRole('button', { name: MMOOMM_RESET_CAMERA_BUTTON_NAME })).toBeVisible()

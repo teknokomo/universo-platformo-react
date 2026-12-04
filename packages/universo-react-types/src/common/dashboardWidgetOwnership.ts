@@ -5,7 +5,8 @@ import { applicationTemplateHostCapabilitySchema, type ApplicationTemplateHostCa
 import {
     layoutWidgetAuthoringCapabilitiesSchema,
     layoutWidgetPresentationFieldSchema,
-    widgetBindingSlotDefinitionSchema
+    widgetBindingSlotDefinitionSchema,
+    widgetBindingSlotRequirementsSchema
 } from './widgetBindings'
 
 export const DASHBOARD_LAYOUT_ZONES = ['left', 'top', 'right', 'bottom', 'center'] as const
@@ -96,7 +97,7 @@ const bindingSlotFamilySchema = z
         selectorKinds: z.tuple([z.literal('relation-set')]),
         cardinality: z.object({ min: z.number().int().min(0).max(32), max: z.number().int().min(1).max(32) }).strict(),
         maxMembers: z.number().int().min(1).max(32),
-        requirements: widgetBindingSlotDefinitionSchema.innerType().shape.requirements,
+        requirements: widgetBindingSlotRequirementsSchema,
         relation: z.object({ field: z.string().trim().min(1).max(64), parentSlot: z.string().trim().min(1).max(64) }).strict()
     })
     .strict()

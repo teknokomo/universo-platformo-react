@@ -14,6 +14,10 @@ export * from '@colyseus/core'
 
 It is seeded into the metahub package registry as a server-targeted package.
 
+## Schema Runtime Compatibility
+
+The wrapper declares `@colyseus/schema@4.0.31` directly alongside `@colyseus/core@0.17.50`; the root PNPM override keeps core, SDK and host imports on one physical runtime. Focused tests cover golden encode/decode bytes, collections, incremental `StateView` growth, `ArraySchema` reindex/append patches, CJS/ESM externalization and loaded-module identity.
+
 ## Runtime Guarantees
 
 The production realtime room built on this wrapper enforces:

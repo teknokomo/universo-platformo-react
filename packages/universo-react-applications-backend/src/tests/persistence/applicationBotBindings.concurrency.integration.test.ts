@@ -12,6 +12,7 @@ import {
     waitForLockWait,
     runConflictingBindingInsertRace,
     createTestShortId,
+    createTransactionBoundExecutor,
     withDatabaseRole,
     withRequestClaims
 } from './applicationBotBindings.integrationSupport'
@@ -157,9 +158,10 @@ describeIntegration('Application bot binding concurrency PostgreSQL invariants',
 
         try {
             deleting = await knex.transaction()
+            const deletingExecutor = await createTransactionBoundExecutor(knex, deleting)
             await expect(
                 withRequestClaims(deleting, ownerUserId, () =>
-                    deleteApplicationWithSchema(createKnexExecutor(deleting!), {
+                    deleteApplicationWithSchema(deletingExecutor, {
                         applicationId,
                         schemaName: null,
                         userId: ownerUserId
@@ -240,8 +242,9 @@ describeIntegration('Application bot binding concurrency PostgreSQL invariants',
             deleting = await knex.transaction()
             const pidResult = await deleting.raw(`SELECT pg_backend_pid() AS pid`)
             const deletingPid = Number(pidResult.rows[0]?.pid)
+            const deletingExecutor = await createTransactionBoundExecutor(knex, deleting)
             deleteOutcome = withRequestClaims(deleting, ownerUserId, () =>
-                deleteApplicationWithSchema(createKnexExecutor(deleting!), {
+                deleteApplicationWithSchema(deletingExecutor, {
                     applicationId,
                     schemaName: null,
                     userId: ownerUserId

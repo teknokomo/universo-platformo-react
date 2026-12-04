@@ -20,7 +20,7 @@ describe('emailSchema', () => {
 
         expect(result.success).toBe(false)
         if (!result.success) {
-            expect(result.error.errors[0].message).toBe('Email is required')
+            expect(result.error.issues[0].message).toBe('Email is required')
         }
     })
 
@@ -30,7 +30,7 @@ describe('emailSchema', () => {
         expect(result.success).toBe(false)
         if (!result.success) {
             // Zod trims and validates as email, so whitespace fails email validation
-            expect(result.error.errors[0].message).toBe('Invalid email address')
+            expect(result.error.issues[0].message).toBe('Invalid email address')
         }
     })
 
@@ -41,7 +41,7 @@ describe('emailSchema', () => {
             const result = emailSchema.safeParse(email)
             expect(result.success).toBe(false)
             if (!result.success) {
-                expect(result.error.errors[0].message).toBe('Invalid email address')
+                expect(result.error.issues[0].message).toBe('Invalid email address')
             }
         })
     })
@@ -77,7 +77,7 @@ describe('roleSchema', () => {
         const result = roleSchema.safeParse('')
         expect(result.success).toBe(false)
         if (!result.success) {
-            expect(result.error.errors[0].message).toBe('Please select a role')
+            expect(result.error.issues[0].message).toBe('Please select a role')
         }
     })
 
@@ -145,7 +145,7 @@ describe('memberFormSchema', () => {
 
         expect(result.success).toBe(false)
         if (!result.success) {
-            const emailError = result.error.errors.find((err) => err.path[0] === 'email')
+            const emailError = result.error.issues.find((err) => err.path[0] === 'email')
             expect(emailError).toBeDefined()
             expect(emailError?.message).toBe('Invalid email address')
         }
@@ -161,7 +161,7 @@ describe('memberFormSchema', () => {
 
         expect(result.success).toBe(false)
         if (!result.success) {
-            const emailError = result.error.errors.find((err) => err.path[0] === 'email')
+            const emailError = result.error.issues.find((err) => err.path[0] === 'email')
             expect(emailError?.message).toBe('Email is required')
         }
     })
@@ -192,7 +192,7 @@ describe('memberFormSchema', () => {
 
         expect(result.success).toBe(false)
         if (!result.success) {
-            const roleError = result.error.errors.find((err) => err.path[0] === 'role')
+            const roleError = result.error.issues.find((err) => err.path[0] === 'role')
             expect(roleError).toBeDefined()
             expect(roleError?.message).toBe('Please select a role')
         }
@@ -207,9 +207,9 @@ describe('memberFormSchema', () => {
 
         expect(result.success).toBe(false)
         if (!result.success) {
-            expect(result.error.errors.length).toBeGreaterThanOrEqual(2)
-            const emailError = result.error.errors.find((err) => err.path[0] === 'email')
-            const roleError = result.error.errors.find((err) => err.path[0] === 'role')
+            expect(result.error.issues.length).toBeGreaterThanOrEqual(2)
+            const emailError = result.error.issues.find((err) => err.path[0] === 'email')
+            const roleError = result.error.issues.find((err) => err.path[0] === 'role')
             expect(emailError).toBeDefined()
             expect(roleError).toBeDefined()
         }

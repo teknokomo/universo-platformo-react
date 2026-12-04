@@ -3,10 +3,27 @@ export interface DbSession {
     isReleased(): boolean
 }
 
+export type DbTransactionOutcomeStatus = 'committed' | 'rolled_back' | 'unknown'
+
+/**
+ * Describes the outcome of the transaction that owns filesystem participants.
+ * `recoveryExecutor` is a fresh, non-request-scoped executor used only after the
+ * owning transaction has ended to reconcile durable side effects against SQL.
+ */
+export interface DbTransactionOutcome {
+    status: DbTransactionOutcomeStatus
+    error?: unknown
+    recoveryExecutor?: DbExecutor
+}
+
+export type DbTransactionOutcomeHook = (outcome: DbTransactionOutcome) => void | Promise<void>
+
 export interface DbExecutor {
     query<T = unknown>(sql: string, parameters?: unknown[]): Promise<T[]>
     transaction<T>(callback: (executor: DbExecutor) => Promise<T>): Promise<T>
     isReleased(): boolean
+    /** Register a durable side-effect participant for the enclosing transaction. */
+    registerTransactionOutcomeHook?(hook: DbTransactionOutcomeHook, key?: string): void
 }
 
 /**
@@ -26,6 +43,7 @@ export interface CreateDbExecutorOptions {
     query<T = unknown>(sql: string, parameters?: unknown[]): Promise<T[]>
     transaction<T>(callback: (executor: DbExecutor) => Promise<T>): Promise<T>
     isReleased(): boolean
+    registerTransactionOutcomeHook?: (hook: DbTransactionOutcomeHook, key?: string) => void
 }
 
 /**
@@ -54,7 +72,8 @@ export function createDbExecutor(options: CreateDbExecutorOptions): DbExecutor {
     return {
         query: <T = unknown>(sql: string, parameters?: unknown[]) => options.query<T>(sql, parameters),
         transaction: <T>(callback: (executor: DbExecutor) => Promise<T>) => options.transaction(callback),
-        isReleased: () => options.isReleased()
+        isReleased: () => options.isReleased(),
+        ...(options.registerTransactionOutcomeHook ? { registerTransactionOutcomeHook: options.registerTransactionOutcomeHook } : {})
     }
 }
 

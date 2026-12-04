@@ -533,7 +533,10 @@ test.describe('Application Runtime View Settings', () => {
                 russianCreateDialog.getByText('Введите от 3 до 255 символов в переводе на русский язык.', { exact: true })
             ).toBeVisible()
             await expect(russianCreateDialog.getByTestId(entityDialogSelectors.submitButton)).toBeDisabled()
-            await expectLocalizedValidation(russianCreateDialog, 'ru', { label: 'Dashboard create dialog Russian validation' })
+            await expectLocalizedValidation(russianCreateDialog, 'ru', {
+                label: 'Dashboard create dialog Russian validation',
+                requireMessage: true
+            })
             await testInfo.attach('dashboard-create-validation-ru.png', {
                 body: await page.screenshot({ fullPage: true, animations: 'disabled' }),
                 contentType: 'image/png'
@@ -615,7 +618,10 @@ test.describe('Application Runtime View Settings', () => {
             await titleInput.blur()
             await expect(createDialog.getByText('Enter between 3 and 255 characters in English.', { exact: true })).toBeVisible()
             await expect(createDialog.getByTestId(entityDialogSelectors.submitButton)).toBeDisabled()
-            await expectLocalizedValidation(createDialog, 'en', { label: 'Dashboard create dialog validation' })
+            await expectLocalizedValidation(createDialog, 'en', {
+                label: 'Dashboard create dialog validation',
+                requireMessage: true
+            })
             await titleInput.fill(rowTitle)
             await createDialog.getByLabel('Description').first().fill(longDescription)
             await createDialog.getByLabel('Cover').first().fill('https://example.test/course-cover.png')

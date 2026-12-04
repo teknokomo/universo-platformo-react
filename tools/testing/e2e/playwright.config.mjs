@@ -16,7 +16,10 @@ export default defineConfig({
     forbidOnly: Boolean(process.env.CI),
     retries: process.env.CI ? 1 : 0,
     failOnFlakyTests: true,
-    workers: process.env.CI ? 2 : 1,
+    // MMOOMM fixture specs import the same canonical snapshot into one
+    // dedicated database. File-level parallelism races the shared metahub
+    // names and publication state, so the gate runs one worker everywhere.
+    workers: 1,
     outputDir: path.resolve(repoRoot, 'test-results'),
     reporter: [
         ['list'],

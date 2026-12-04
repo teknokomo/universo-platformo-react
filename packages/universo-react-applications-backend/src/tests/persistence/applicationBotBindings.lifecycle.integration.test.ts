@@ -7,6 +7,7 @@ import {
     insertApplication,
     insertApplicationMember,
     insertBinding,
+    createTransactionBoundExecutor,
     withDatabaseRole,
     withRequestClaims
 } from './applicationBotBindings.integrationSupport'
@@ -105,7 +106,7 @@ describeIntegration('Application bot binding lifecycle PostgreSQL invariants', (
 
     it('does not copy bot bindings and audits their release when the source Application is deleted', async () => {
         await withRollback(knex, async (trx) => {
-            const executor = createKnexExecutor(trx)
+            const executor = await createTransactionBoundExecutor(knex, trx)
             const sourceApplicationId = await insertApplication(trx)
             const actorUserId = generateUuidV7()
             await insertApplicationMember(trx, sourceApplicationId, actorUserId)

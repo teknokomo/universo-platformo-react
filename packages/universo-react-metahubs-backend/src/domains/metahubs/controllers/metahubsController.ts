@@ -68,6 +68,7 @@ import {
     quoteIdentifier
 } from '@universo-react/migrations-core'
 import { escapeLikeWildcards, getRequestDbExecutor, getRequestDbSession, type DbExecutor } from '../../../utils'
+import type { DbTransactionOutcome } from '@universo-react/utils/database'
 import { MetahubSchemaService } from '../services/MetahubSchemaService'
 import { MetahubObjectsService } from '../services/MetahubObjectsService'
 import { MetahubTreeEntitiesService } from '../services/MetahubTreeEntitiesService'
@@ -80,6 +81,7 @@ import { ModuleSourceFileService } from '../../modules/services/ModuleSourceFile
 import { MetahubPackagesService } from '../../packages/services/MetahubPackagesService'
 import { PlayCanvasProjectFileService } from '../../playcanvas-projects/services/PlayCanvasProjectFileService'
 import { PlayCanvasProjectSnapshotService } from '../../playcanvas-projects/services/PlayCanvasProjectSnapshotService'
+import type { PlayCanvasRuntimeManifestMetadataNormalizer } from '../../playcanvas-projects/services/playCanvasRuntimeManifestMetadata'
 import { replacePlayCanvasPublicationManifests } from '../../playcanvas-projects/services/playCanvasProjectsStore'
 import type { RestoredPlayCanvasProjectFileBackup } from '../../playcanvas-projects/services/PlayCanvasProjectSnapshotService'
 import { MetahubSettingsService } from '../../settings/services/MetahubSettingsService'
@@ -108,7 +110,7 @@ import type { MetahubSnapshotTransportEnvelope } from '@universo-react/types'
 import { SNAPSHOT_BUNDLE_CONSTRAINTS } from '@universo-react/types'
 import { structureVersionToSemver } from '../services/structureVersions'
 import { MetahubBranchesService } from '../../branches/services/MetahubBranchesService'
-import { MetahubNotFoundError, MetahubDomainError, MetahubValidationError } from '../../shared/domainErrors'
+import { MetahubConflictError, MetahubNotFoundError, MetahubValidationError } from '../../shared/domainErrors'
 import { DEFAULT_TEMPLATE_CODENAME } from '../../templates/data'
 import { createLogger } from '../../../utils/logger'
 
@@ -308,11 +310,184 @@ const cleanupClonedSchemas = async (
     for (const schemaName of schemaNames.slice().reverse()) {
         try {
             await generator.dropSchema(schemaName)
-        } catch (error) {
-            cleanupFailures.push(`${schemaName}: ${safeErrorMessage(error)}`)
+        } catch {
+            cleanupFailures.push(schemaName)
         }
     }
     return cleanupFailures
+}
+
+const hasDatabaseErrorCode = (error: unknown, code: string): boolean => {
+    if (!error || typeof error !== 'object') return false
+    const root = error as { code?: string; driverError?: unknown; cause?: unknown }
+    const nestedCause = root.cause && typeof root.cause === 'object' ? (root.cause as { driverError?: unknown }) : null
+    return [root, root.driverError, root.cause, nestedCause?.driverError].some(
+        (candidate) => candidate !== null && typeof candidate === 'object' && (candidate as { code?: string }).code === code
+    )
+}
+
+type MetahubRecoveryState = 'active' | 'deleted' | 'missing' | 'unknown'
+
+const assertTransactionOutcomeHooksAvailable = (exec: DbExecutor): void => {
+    if (exec.registerTransactionOutcomeHook) return
+    const error = new Error('Transaction outcome hooks are required for metahub file and schema consistency') as Error & {
+        statusCode?: number
+        code?: string
+    }
+    error.statusCode = 503
+    error.code = 'TRANSACTION_OUTCOME_HOOKS_UNAVAILABLE'
+    throw error
+}
+
+const getMetahubRecoveryState = async (recoveryExecutor: DbExecutor, metahubId: string): Promise<MetahubRecoveryState> => {
+    const rows = await recoveryExecutor.query<{ uplDeleted: boolean; appDeleted: boolean }>(
+        `SELECT _upl_deleted AS "uplDeleted", _app_deleted AS "appDeleted"
+         FROM metahubs.obj_metahubs
+         WHERE id = $1
+         LIMIT 1`,
+        [metahubId]
+    )
+    const row = rows[0]
+    if (!row) return 'missing'
+    if (row.uplDeleted === true && row.appDeleted === true) return 'deleted'
+    if (row.uplDeleted === false && row.appDeleted === false) return 'active'
+    return 'unknown'
+}
+
+const hasCopiedSchemaOwnership = async (recoveryExecutor: DbExecutor, metahubId: string, schemaNames: string[]): Promise<boolean> => {
+    if (schemaNames.length === 0) return false
+    const rows = await recoveryExecutor.query<{ schemaName: string }>(
+        `SELECT schema_name AS "schemaName"
+         FROM metahubs.obj_metahub_branches
+         WHERE metahub_id = $1 AND schema_name = ANY($2::text[])
+         LIMIT 1`,
+        [metahubId, schemaNames]
+    )
+    return rows.length > 0
+}
+
+const registerTransactionOutcomeHook = (
+    exec: DbExecutor,
+    hook: (outcome: DbTransactionOutcome) => void | Promise<void>,
+    key: string
+): void => {
+    assertTransactionOutcomeHooksAvailable(exec)
+    if (!exec.registerTransactionOutcomeHook) return
+    exec.registerTransactionOutcomeHook(hook, key)
+}
+
+const cleanupMetahubFileTrees = async (
+    metahubId: string,
+    sourceFileService: ModuleSourceFileService,
+    playCanvasFileService: PlayCanvasProjectFileService
+): Promise<void> => {
+    const results = await Promise.allSettled([
+        sourceFileService.deleteMetahubTree(metahubId),
+        playCanvasFileService.deleteMetahubTree(metahubId)
+    ])
+    const failures = results.filter((result) => result.status === 'rejected')
+    if (failures.length > 0) {
+        log.error('Metahub file tree cleanup did not complete', {
+            metahubId,
+            failureCount: failures.length,
+            errorTypes: failures.map((result) => (result.reason instanceof Error ? 'Error' : typeof result.reason))
+        })
+        throw new Error('Metahub file tree cleanup did not complete')
+    }
+}
+
+const inspectUnknownCopyOutcome = async (
+    recoveryExecutor: DbExecutor | undefined,
+    metahubId: string,
+    schemaNames: string[]
+): Promise<'owned' | 'unowned' | 'unknown'> => {
+    if (!recoveryExecutor) return 'unknown'
+    try {
+        const state = await getMetahubRecoveryState(recoveryExecutor, metahubId)
+        if (state !== 'missing') return 'owned'
+        return (await hasCopiedSchemaOwnership(recoveryExecutor, metahubId, schemaNames)) ? 'owned' : 'unowned'
+    } catch {
+        return 'unknown'
+    }
+}
+
+const isConfirmedMetahubDeleted = async (recoveryExecutor: DbExecutor | undefined, metahubId: string): Promise<boolean> => {
+    if (!recoveryExecutor) return false
+    try {
+        return (await getMetahubRecoveryState(recoveryExecutor, metahubId)) === 'deleted'
+    } catch {
+        return false
+    }
+}
+
+const reconcileSnapshotImportOutcome = async (
+    outcome: DbTransactionOutcome,
+    importFailed: boolean,
+    metahubId: string,
+    userId: string,
+    schemaName: string,
+    generator: { dropSchema: (schemaName: string) => Promise<void> },
+    moduleSourceFileService: ModuleSourceFileService,
+    playCanvasProjectFileService: PlayCanvasProjectFileService
+): Promise<void> => {
+    if (!importFailed && outcome.status === 'committed') return
+
+    const recoveryExecutor = outcome.recoveryExecutor
+    if (!recoveryExecutor) {
+        log.warn('Preserved snapshot import artifacts because recovery access was unavailable', {
+            metahubId,
+            transactionStatus: outcome.status
+        })
+        return
+    }
+
+    let confirmedUnowned = false
+    try {
+        const state = await getMetahubRecoveryState(recoveryExecutor, metahubId)
+        const reconciledState =
+            state === 'active' && importFailed
+                ? await recoveryExecutor
+                      .transaction((tx) => cleanupImportedMetahubInTx(tx, metahubId, userId))
+                      .then(() => getMetahubRecoveryState(recoveryExecutor, metahubId))
+                : state
+        if (reconciledState === 'deleted') {
+            confirmedUnowned = true
+        } else if (reconciledState === 'missing') {
+            const branches = await recoveryExecutor.query<{ metahubId: string }>(
+                `SELECT metahub_id AS "metahubId"
+                 FROM metahubs.obj_metahub_branches
+                 WHERE metahub_id = $1
+                 LIMIT 1`,
+                [metahubId]
+            )
+            confirmedUnowned = branches.length === 0
+        }
+    } catch {
+        log.warn('Preserved snapshot import artifacts because ownership reconciliation failed', {
+            metahubId,
+            transactionStatus: outcome.status
+        })
+        return
+    }
+
+    if (!confirmedUnowned) {
+        log.warn('Preserved snapshot import artifacts because metahub ownership remains unresolved', {
+            metahubId,
+            transactionStatus: outcome.status
+        })
+        return
+    }
+
+    const cleanupResults = await Promise.allSettled([
+        generator.dropSchema(schemaName),
+        cleanupMetahubFileTrees(metahubId, moduleSourceFileService, playCanvasProjectFileService)
+    ])
+    const failedOperationCount = cleanupResults.filter((result) => result.status === 'rejected').length
+    if (failedOperationCount > 0) {
+        log.error('Failed snapshot import cleanup did not complete', { metahubId, failedOperationCount })
+        throw new Error('Failed snapshot import cleanup did not complete')
+    }
+    MetahubSchemaService.clearCache(metahubId)
 }
 
 const collectPlayCanvasSnapshotIdentityMaps = (
@@ -679,8 +854,7 @@ const rollbackCopiedPlayCanvasProjectFiles = async (
             log.warn('Failed to roll back copied PlayCanvas project file', {
                 metahubId: scope.metahubId,
                 schemaName: scope.branchSlug,
-                sourcePath: backup.sourcePath,
-                error: rollbackError
+                errorType: rollbackError instanceof Error ? 'Error' : typeof rollbackError
             })
         }
     }
@@ -690,7 +864,10 @@ const rollbackCopiedPlayCanvasProjectFiles = async (
 // Controller factory
 // ---------------------------------------------------------------------------
 
-export function createMetahubsController(getDbExecutor: () => DbExecutor) {
+export function createMetahubsController(
+    getDbExecutor: () => DbExecutor,
+    normalizeRuntimeManifestMetadata?: PlayCanvasRuntimeManifestMetadataNormalizer
+) {
     const getServices = (req: Request) => {
         const exec = getRequestDbExecutor(req, getDbExecutor())
         const schemaService = new MetahubSchemaService(exec)
@@ -977,11 +1154,11 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
         if (!userId) return res.status(401).json({ error: 'Unauthorized' })
 
         const localizedInputSchema = z
-            .union([z.string().min(1).max(255), z.record(z.string())])
+            .union([z.string().min(1).max(255), z.record(z.string(), z.string())])
             .transform((val) => (typeof val === 'string' ? { en: val } : val))
 
         const optionalLocalizedInputSchema = z
-            .union([z.string(), z.record(z.string())])
+            .union([z.string(), z.record(z.string(), z.string())])
             .transform((val) => (typeof val === 'string' ? { en: val } : val))
 
         const schema = z.object({
@@ -1001,7 +1178,7 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
             templateCodename: z.string().trim().min(1).max(120).optional(),
             createOptions: z
                 .object({
-                    presetToggles: z.record(z.boolean()).optional()
+                    presetToggles: z.record(z.string(), z.boolean()).optional()
                 })
                 .optional()
         })
@@ -1224,11 +1401,11 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
         await ensureMetahubAccess(exec, userId, metahubId, 'manageMetahub', dbSession)
 
         const localizedInputSchema = z
-            .union([z.string().min(1).max(255), z.record(z.string())])
+            .union([z.string().min(1).max(255), z.record(z.string(), z.string())])
             .transform((val) => (typeof val === 'string' ? { en: val } : val))
 
         const optionalLocalizedInputSchema = z
-            .union([z.string(), z.record(z.string())])
+            .union([z.string(), z.record(z.string(), z.string())])
             .transform((val) => (typeof val === 'string' ? { en: val } : val))
 
         const schema = z.object({
@@ -1350,38 +1527,117 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
 
         const { cloner, generator } = getDDLServices()
         const createdSchemas: string[] = []
-        try {
-            for (const planItem of branchClonePlan) {
-                await cloner.clone({
-                    sourceSchema: planItem.sourceBranch.schemaName,
-                    targetSchema: planItem.schemaName,
-                    dropTargetSchemaIfExists: true,
-                    createTargetSchema: true,
-                    copyData: true
-                })
-                createdSchemas.push(planItem.schemaName)
-            }
-        } catch (error) {
-            const cleanupFailures = await cleanupClonedSchemas(generator, createdSchemas)
-            if (cleanupFailures.length > 0) {
-                log.error('Failed to cleanup cloned schemas after clone failure', {
-                    metahubId,
-                    cleanupFailures
-                })
-                throw new MetahubDomainError({
-                    message: `Copy rollback cleanup failed: ${cleanupFailures.join('; ')}`,
-                    statusCode: 500,
-                    code: 'COPY_CLEANUP_FAILED'
-                })
-            }
-            throw error
-        }
-
+        const uncertainSchemaReservations: string[] = []
         const sourceFileService = new ModuleSourceFileService()
         const playCanvasProjectFileService = new PlayCanvasProjectFileService()
         const defaultBranchPlayCanvasProjectIdMap = new Map<string, string>()
+        const copyLockKey = uuidToLockKey(newMetahubId)
+        let copyLockAcquired = false
+        let copySideEffectsStarted = false
+        let fileCopyStarted = false
+        let copyMetadataCreated = false
+
+        registerTransactionOutcomeHook(
+            exec,
+            async (outcome) => {
+                try {
+                    if (!copySideEffectsStarted) return
+                    if (outcome.status === 'committed' && copyMetadataCreated) return
+                    let schemasToClean = createdSchemas
+                    if (outcome.status === 'unknown' || outcome.status === 'committed') {
+                        const targetState = await inspectUnknownCopyOutcome(
+                            outcome.recoveryExecutor,
+                            newMetahubId,
+                            branchClonePlan.map((item) => item.schemaName)
+                        )
+                        if (targetState !== 'unowned') {
+                            log.warn('Preserved copied metahub files and schemas because transaction ownership could not be disproved', {
+                                metahubId: newMetahubId,
+                                ownershipState: targetState
+                            })
+                            return
+                        }
+                        schemasToClean = [...createdSchemas, ...uncertainSchemaReservations]
+                    } else if (uncertainSchemaReservations.length > 0) {
+                        log.warn('Preserved schemas after an ambiguous schema reservation failure', {
+                            metahubId: newMetahubId,
+                            schemaCount: uncertainSchemaReservations.length
+                        })
+                    }
+
+                    const cleanupResults = await Promise.allSettled([
+                        fileCopyStarted
+                            ? cleanupMetahubFileTrees(newMetahubId, sourceFileService, playCanvasProjectFileService)
+                            : Promise.resolve(),
+                        cleanupClonedSchemas(generator, schemasToClean)
+                    ])
+                    const schemaCleanup = cleanupResults[1]
+                    const failedSchemaCount = schemaCleanup.status === 'fulfilled' ? schemaCleanup.value.length : 1
+                    const failedOperationCount = cleanupResults.filter((result) => result.status === 'rejected').length
+                    if (failedOperationCount > 0 || failedSchemaCount > 0) {
+                        log.error('Copied metahub rollback cleanup did not complete', {
+                            metahubId: newMetahubId,
+                            failedOperationCount,
+                            failedSchemaCount
+                        })
+                        throw new Error('Copied metahub rollback cleanup did not complete')
+                    }
+                } finally {
+                    if (copyLockAcquired) {
+                        copyLockAcquired = false
+                        await releasePoolAdvisoryLock(copyLockKey)
+                    }
+                }
+            },
+            `metahub-copy:${newMetahubId}`
+        )
+
+        copyLockAcquired = await acquirePoolAdvisoryLock(copyLockKey)
+        if (!copyLockAcquired) {
+            return res.status(409).json({ error: 'Could not acquire metahub copy lock. Please retry.' })
+        }
+
+        for (const planItem of branchClonePlan) {
+            if (await generator.schemaExists(planItem.schemaName)) {
+                throw new MetahubConflictError('Metahub copy target schema already exists', {
+                    messageCode: 'metahub.copy.targetSchemaConflict'
+                })
+            }
+        }
+
+        copySideEffectsStarted = true
+
+        for (const planItem of branchClonePlan) {
+            // Track before cloning so a partially-created schema is cleaned after the
+            // enclosing RLS transaction outcome is known. The advisory lock excludes
+            // a concurrent copy that received the same generated metahub UUID.
+            try {
+                await poolKnexTransaction(async (trx) => {
+                    await trx.raw(`CREATE SCHEMA ${quoteIdentifier(planItem.schemaName)}`)
+                })
+                createdSchemas.push(planItem.schemaName)
+            } catch (error) {
+                // A schema that appeared after preflight belongs to another operation;
+                // never add it to this request's rollback cleanup list. Other errors
+                // may hide a successful DDL COMMIT, so reconcile them only when the
+                // outer outcome is unknown and metadata confirms no owner.
+                if (!hasDatabaseErrorCode(error, '42P06')) {
+                    uncertainSchemaReservations.push(planItem.schemaName)
+                }
+                throw error
+            }
+            await cloner.clone({
+                sourceSchema: planItem.sourceBranch.schemaName,
+                targetSchema: planItem.schemaName,
+                dropTargetSchemaIfExists: false,
+                createTargetSchema: false,
+                copyData: true
+            })
+        }
+
         try {
             for (const planItem of branchClonePlan) {
+                fileCopyStarted = true
                 await sourceFileService.copyTree(
                     { metahubId, branchSlug: planItem.sourceBranch.schemaName },
                     { metahubId: newMetahubId, branchSlug: planItem.schemaName }
@@ -1389,7 +1645,8 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
                 const snapshot = await new PlayCanvasProjectSnapshotService(
                     exec,
                     { ensureSchema: async () => planItem.sourceBranch.schemaName } as never,
-                    playCanvasProjectFileService
+                    playCanvasProjectFileService,
+                    normalizeRuntimeManifestMetadata
                 ).exportSnapshotFromSchema(metahubId, planItem.sourceBranch.schemaName)
                 const { moduleIdMap, entityIdMap } = collectPlayCanvasSnapshotIdentityMaps(snapshot)
                 const restoredPlayCanvasFileBackups: RestoredPlayCanvasProjectFileBackup[] = []
@@ -1397,7 +1654,8 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
                     new PlayCanvasProjectSnapshotService(
                         createKnexExecutor(trx),
                         { ensureSchema: async () => planItem.schemaName } as never,
-                        playCanvasProjectFileService
+                        playCanvasProjectFileService,
+                        normalizeRuntimeManifestMetadata
                     ).restoreSnapshot({
                         trx,
                         metahubId: newMetahubId,
@@ -1528,6 +1786,7 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
                 if (!finalMetahub) throw new MetahubNotFoundError('metahub', copiedMetahub.id)
                 return finalMetahub
             })
+            copyMetadataCreated = true
 
             return res.status(201).json({
                 id: copied.id,
@@ -1544,32 +1803,6 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
                 permissions: ROLE_PERMISSIONS.owner
             })
         } catch (error) {
-            await sourceFileService.deleteMetahubTree(newMetahubId).catch((cleanupError) => {
-                log.warn('Failed to cleanup copied metahub module source tree after metadata transaction failure', {
-                    metahubId,
-                    newMetahubId,
-                    cleanupError
-                })
-            })
-            await playCanvasProjectFileService.deleteMetahubTree(newMetahubId).catch((cleanupError) => {
-                log.warn('Failed to cleanup copied metahub PlayCanvas project file tree after metadata transaction failure', {
-                    metahubId,
-                    newMetahubId,
-                    cleanupError
-                })
-            })
-            const cleanupFailures = await cleanupClonedSchemas(generator, createdSchemas)
-            if (cleanupFailures.length > 0) {
-                log.error('Failed to cleanup cloned schemas after metadata transaction failure', {
-                    metahubId,
-                    cleanupFailures
-                })
-                throw new MetahubDomainError({
-                    message: `Copy rollback cleanup failed: ${cleanupFailures.join('; ')}`,
-                    statusCode: 500,
-                    code: 'COPY_CLEANUP_FAILED'
-                })
-            }
             const conflictMessage = resolveMetahubCopyConflictError(error)
             if (conflictMessage) {
                 return res.status(409).json({ error: conflictMessage })
@@ -1590,11 +1823,11 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
         await ensureMetahubAccess(exec, userId, metahubId, 'manageMetahub', dbSession)
 
         const localizedInputSchema = z
-            .union([z.string().min(1).max(255), z.record(z.string())])
+            .union([z.string().min(1).max(255), z.record(z.string(), z.string())])
             .transform((val) => (typeof val === 'string' ? { en: val } : val))
 
         const optionalLocalizedInputSchema = z
-            .union([z.string(), z.record(z.string())])
+            .union([z.string(), z.record(z.string(), z.string())])
             .transform((val) => (typeof val === 'string' ? { en: val } : val))
 
         const schema = z.object({
@@ -1765,43 +1998,73 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
         if (!metahub) return res.status(404).json({ error: 'Metahub not found' })
 
         const lockKey = uuidToLockKey(metahubId)
-        const lockAcquired = await acquirePoolAdvisoryLock(lockKey)
-        if (!lockAcquired) {
+        let lockAcquired = false
+        let deletionStarted = false
+        const moduleSourceFileService = new ModuleSourceFileService()
+        const playCanvasProjectFileService = new PlayCanvasProjectFileService()
+        registerTransactionOutcomeHook(
+            exec,
+            async (outcome) => {
+                try {
+                    let shouldDeleteFiles = deletionStarted && outcome.status === 'committed'
+                    if (deletionStarted && outcome.status === 'unknown') {
+                        shouldDeleteFiles = await isConfirmedMetahubDeleted(outcome.recoveryExecutor, metahubId)
+                        if (!shouldDeleteFiles) {
+                            log.warn('Preserved metahub files because deletion could not be confirmed', { metahubId })
+                        }
+                    }
+                    if (shouldDeleteFiles) {
+                        MetahubSchemaService.clearCache(metahubId)
+                        await cleanupMetahubFileTrees(metahubId, moduleSourceFileService, playCanvasProjectFileService)
+                    }
+                } finally {
+                    if (lockAcquired) {
+                        lockAcquired = false
+                        await releasePoolAdvisoryLock(lockKey)
+                    }
+                }
+            },
+            `metahub-delete:${metahubId}`
+        )
+
+        const acquired = await acquirePoolAdvisoryLock(lockKey)
+        if (!acquired) {
             return res.status(409).json({
                 error: 'Could not acquire metahub delete lock. Please retry.'
             })
         }
 
-        try {
-            await exec.transaction(async (tx) => {
-                const lockedMetahub = await findMetahubForUpdate(tx, metahubId)
-                if (!lockedMetahub) {
-                    throw new MetahubNotFoundError('metahub', metahubId)
-                }
+        lockAcquired = true
+        deletionStarted = true
+        await exec.transaction(async (tx) => {
+            const lockedMetahub = await findMetahubForUpdate(tx, metahubId)
+            if (!lockedMetahub) {
+                throw new MetahubNotFoundError('metahub', metahubId)
+            }
 
-                const lockedBranches = await tx.query<{ schemaName: string | null }>(
-                    `SELECT schema_name AS "schemaName"
+            const lockedBranches = await tx.query<{ schemaName: string | null }>(
+                `SELECT schema_name AS "schemaName"
            FROM metahubs.obj_metahub_branches
            WHERE metahub_id = $1
            FOR UPDATE`,
-                    [metahubId]
-                )
+                [metahubId]
+            )
 
-                const schemasToDrop = lockedBranches
-                    .map((branch) => branch.schemaName)
-                    .filter((schemaName): schemaName is string => Boolean(schemaName))
+            const schemasToDrop = lockedBranches
+                .map((branch) => branch.schemaName)
+                .filter((schemaName): schemaName is string => Boolean(schemaName))
 
-                for (const schemaName of schemasToDrop) {
-                    assertMetahubSchemaName(schemaName)
-                }
+            for (const schemaName of schemasToDrop) {
+                assertMetahubSchemaName(schemaName)
+            }
 
-                for (const schemaName of schemasToDrop) {
-                    const schemaIdent = quoteIdentifier(schemaName)
-                    await tx.query(`DROP SCHEMA IF EXISTS ${schemaIdent} CASCADE`)
-                }
+            for (const schemaName of schemasToDrop) {
+                const schemaIdent = quoteIdentifier(schemaName)
+                await tx.query(`DROP SCHEMA IF EXISTS ${schemaIdent} CASCADE`)
+            }
 
-                await tx.query(
-                    `UPDATE metahubs.obj_metahub_branches
+            await tx.query(
+                `UPDATE metahubs.obj_metahub_branches
            SET _upl_deleted = true,
                _upl_deleted_at = NOW(),
                _upl_deleted_by = $2,
@@ -1811,11 +2074,11 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
                _upl_updated_at = NOW(),
                _upl_version = _upl_version + 1
            WHERE metahub_id = $1 AND _upl_deleted = false AND _app_deleted = false`,
-                    [metahubId, userId]
-                )
+                [metahubId, userId]
+            )
 
-                await tx.query(
-                    `UPDATE metahubs.rel_metahub_users
+            await tx.query(
+                `UPDATE metahubs.rel_metahub_users
            SET _upl_deleted = true,
                _upl_deleted_at = NOW(),
                _upl_deleted_by = $2,
@@ -1825,11 +2088,11 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
                _upl_updated_at = NOW(),
                _upl_version = _upl_version + 1
            WHERE metahub_id = $1 AND _upl_deleted = false AND _app_deleted = false`,
-                    [metahubId, userId]
-                )
+                [metahubId, userId]
+            )
 
-                await tx.query(
-                    `UPDATE metahubs.doc_publication_versions
+            await tx.query(
+                `UPDATE metahubs.doc_publication_versions
            SET _upl_deleted = true,
                _upl_deleted_at = NOW(),
                _upl_deleted_by = $2,
@@ -1841,11 +2104,11 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
            WHERE publication_id IN (
                SELECT id FROM metahubs.doc_publications WHERE metahub_id = $1
            ) AND _upl_deleted = false AND _app_deleted = false`,
-                    [metahubId, userId]
-                )
+                [metahubId, userId]
+            )
 
-                await tx.query(
-                    `UPDATE metahubs.doc_publications
+            await tx.query(
+                `UPDATE metahubs.doc_publications
            SET _upl_deleted = true,
                _upl_deleted_at = NOW(),
                _upl_deleted_by = $2,
@@ -1855,27 +2118,10 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
                _upl_updated_at = NOW(),
                _upl_version = _upl_version + 1
            WHERE metahub_id = $1 AND _upl_deleted = false AND _app_deleted = false`,
-                    [metahubId, userId]
-                )
+                [metahubId, userId]
+            )
 
-                await softDelete(tx, 'metahubs', 'obj_metahubs', metahubId, userId)
-            })
-        } finally {
-            await releasePoolAdvisoryLock(lockKey)
-        }
-
-        MetahubSchemaService.clearCache(metahubId)
-        await new ModuleSourceFileService().deleteMetahubTree(metahubId).catch((error) => {
-            log.warn('Module source files cleanup failed after metahub deletion', {
-                metahubId,
-                error: error instanceof Error ? error.message : String(error)
-            })
-        })
-        await new PlayCanvasProjectFileService().deleteMetahubTree(metahubId).catch((error) => {
-            log.warn('PlayCanvas project files cleanup failed after metahub deletion', {
-                metahubId,
-                error: error instanceof Error ? error.message : String(error)
-            })
+            await softDelete(tx, 'metahubs', 'obj_metahubs', metahubId, userId)
         })
 
         return res.status(204).send()
@@ -2133,6 +2379,7 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
         }
 
         const { exec } = getServices(req)
+        assertTransactionOutcomeHooksAvailable(exec)
         const accessToken = resolveBearerAccessToken(req)
         const rootExec = getPoolExecutor()
 
@@ -2191,9 +2438,36 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
         const branchDescription = buildLocalizedContent({ en: 'Imported branch', ru: 'Импортированная ветка' }, 'en', 'en')
 
         // 4. Create metahub + owner membership + initial branch (empty, no template entities)
+        const [{ id: importTargetMetahubId }] = await exec.query<{ id: string }>(`SELECT public.uuid_generate_v7() AS id`)
+        const importTargetSchemaName = buildDynamicSchemaName({ prefix: 'mhb', ownerId: importTargetMetahubId, branchNumber: 1 })
         let metahub: MetahubRow
+        let importFailed = false
+        let importTargetCreated = false
+        const importModuleSourceFileService = new ModuleSourceFileService()
+        const importPlayCanvasProjectFileService = new PlayCanvasProjectFileService()
+        const { generator } = getDDLServices()
+
+        registerTransactionOutcomeHook(
+            exec,
+            async (outcome) => {
+                if (!importTargetCreated) return
+                await reconcileSnapshotImportOutcome(
+                    outcome,
+                    importFailed,
+                    importTargetMetahubId,
+                    userId,
+                    importTargetSchemaName,
+                    generator,
+                    importModuleSourceFileService,
+                    importPlayCanvasProjectFileService
+                )
+            },
+            `metahub-import:${importTargetMetahubId}`
+        )
+
         const createMetahubInTx = async (tx: DbExecutor) => {
             const saved = await createMetahubStore(tx, {
+                id: importTargetMetahubId,
                 name: importedName,
                 description: importedDescription,
                 codename: importedCodename,
@@ -2203,6 +2477,7 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
                 templateVersionId: null,
                 userId
             })
+            importTargetCreated = true
 
             await addMetahubMember(tx, {
                 metahubId: saved.id,
@@ -2237,6 +2512,7 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
                 ? await runCommittedRlsTransaction(rootExec, accessToken, createMetahubInTx)
                 : await exec.transaction(createMetahubInTx)
         } catch (error) {
+            importFailed = true
             const conflictMessage = resolveMetahubUniqueConflictError(error)
             if (conflictMessage) {
                 return res.status(409).json({ error: conflictMessage })
@@ -2256,7 +2532,7 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
                 throw new Error('Branch schema not found')
             }
 
-            const restoreService = createPoolSnapshotRestoreService(branch.schemaName)
+            const restoreService = createPoolSnapshotRestoreService(branch.schemaName, normalizeRuntimeManifestMetadata)
             await restoreService.restoreFromSnapshot(
                 metahub.id,
                 importedSnapshot as unknown as import('../../publications/services/SnapshotSerializer').MetahubSnapshot,
@@ -2292,7 +2568,7 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
                 eventBindingService,
                 new MetahubSettingsService(exec, schemaService),
                 new MetahubPackagesService(exec),
-                new PlayCanvasProjectSnapshotService(exec, schemaService)
+                new PlayCanvasProjectSnapshotService(exec, schemaService, undefined, normalizeRuntimeManifestMetadata)
             )
             const canonicalPublicationSnapshot = await serializer.serializeMetahub(metahub.id, {
                 structureVersion: importedVersionEnvelope.structureVersion,
@@ -2374,6 +2650,7 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
                 }
             })
         } catch (error) {
+            importFailed = true
             try {
                 const cleanup = (tx: DbExecutor) => cleanupImportedMetahubInTx(tx, metahub.id, userId)
                 if (accessToken) {
@@ -2381,9 +2658,6 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
                 } else {
                     await exec.transaction(cleanup)
                 }
-                await new ModuleSourceFileService().deleteMetahubTree(metahub.id)
-                await new PlayCanvasProjectFileService().deleteMetahubTree(metahub.id)
-                MetahubSchemaService.clearCache(metahub.id)
             } catch (cleanupError) {
                 return res.status(500).json({
                     error: 'Snapshot import failed and cleanup did not complete',
@@ -2472,7 +2746,7 @@ export function createMetahubsController(getDbExecutor: () => DbExecutor) {
             eventBindingService,
             new MetahubSettingsService(exec, schemaService),
             new MetahubPackagesService(exec),
-            new PlayCanvasProjectSnapshotService(exec, schemaService)
+            new PlayCanvasProjectSnapshotService(exec, schemaService, undefined, normalizeRuntimeManifestMetadata)
         )
 
         const publicStructureVersion = await schemaService.resolvePublicStructureVersion(branch.schemaName, branch.structureVersion)

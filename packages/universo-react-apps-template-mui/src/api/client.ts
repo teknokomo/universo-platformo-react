@@ -52,6 +52,18 @@ export const buildRuntimeApiUrl = (apiBaseUrl: string, applicationId: string, pa
     return new URL(apiPath, window.location.origin).toString()
 }
 
+/** Build the anonymous published-application runtime URL. */
+export const buildPublicRuntimeApiUrl = (apiBaseUrl: string, applicationRef: string, path = ''): string => {
+    const normalizedBase = apiBaseUrl.replace(/\/$/, '')
+    const apiPath = `${normalizedBase}/public/applications/${encodeURIComponent(applicationRef)}/runtime${path}`
+
+    if (/^https?:\/\//i.test(normalizedBase)) {
+        return new URL(apiPath).toString()
+    }
+
+    return new URL(apiPath, window.location.origin).toString()
+}
+
 export const applyRuntimeLayoutTargetQuery = (url: URL, target?: RuntimeLayoutTarget | null): NormalizedRuntimeLayoutTarget => {
     const normalized = normalizeRuntimeLayoutTarget(target)
     if (normalized.targetKind) url.searchParams.set('targetKind', normalized.targetKind)

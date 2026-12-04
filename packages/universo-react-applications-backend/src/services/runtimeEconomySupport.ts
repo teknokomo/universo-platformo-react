@@ -4,13 +4,13 @@ import { acquireAdvisoryXactLock } from '@universo-react/utils/database'
 import { resolveApplicationLifecycleContractFromConfig } from '@universo-react/utils'
 import {
     economyAsteroidStateSchema,
-    economyMarketSideSchema,
     economyTradeKindSchema,
     type EconomyAsteroidState,
     type EconomyCargoEntry,
     type EconomySummary
 } from '@universo-react/types'
 import { loadApplicationRuntimeConstants } from './applicationRuntimeConstants'
+import { unwrapProductRuntimeEconomyPolicyResult } from '../realtime/productRuntimeAdapterTypes'
 import {
     buildRuntimeActiveRowCondition,
     IDENTIFIER_REGEX,
@@ -29,6 +29,7 @@ import { buildRuntimeRecordAccessClause } from './runtimeRowSupport/access'
 import type { RuntimeLedgerService } from './runtimeLedgersService'
 import { describeFlightContext } from './runtimeFlightRoomBridge'
 import type { RuntimeResolvedObjectCollection } from '../controllers/runtimeRowCommandHandlers/types'
+import type { ProductRuntimeEconomyPolicy } from '../realtime/productRuntimeAdapterTypes'
 
 /**
  * Pure resolution/reading helpers for the runtime economy service
@@ -56,30 +57,10 @@ export const WALLET_LEDGER_CODE = 'WalletLedger'
 export const INVENTORY_LEDGER_CODE = 'InventoryLedger'
 export const WALLET_BALANCE_PROJECTION = 'walletBalance'
 export const STOCK_BALANCE_PROJECTION = 'stockBalance'
-export const ORE_NOMENCLATURE_CODE = 'ORE'
-export const FUEL_NOMENCLATURE_CODE = 'FUEL'
-export const MINE_OPERATION_TYPE_CODE = 'Mine'
-export const MINE_OPERATION_KIND = 'Mine'
 
 const RECENT_OPERATIONS_LIMIT = 5
 
 export type EconomyTradeKind = z.infer<typeof economyTradeKindSchema>
-export type EconomyMarketSide = z.infer<typeof economyMarketSideSchema>
-
-/**
- * Market sides are derived from the EconomyConstants price constants: each
- * nomenclature code maps to the constant that governs its price (data-driven —
- * add an entry here and the market row appears without touching the flow).
- */
-export const MARKET_SIDE_CONFIGS: ReadonlyArray<{
-    nomenclatureCode: string
-    side: EconomyMarketSide
-    priceConstant: string
-    fallbackUnit: string
-}> = [
-    { nomenclatureCode: ORE_NOMENCLATURE_CODE, side: 'sell', priceConstant: 'OrePricePerKg', fallbackUnit: 'Kg' },
-    { nomenclatureCode: FUEL_NOMENCLATURE_CODE, side: 'buy', priceConstant: 'FuelPricePerLiter', fallbackUnit: 'Liter' }
-]
 
 export const REQUIRED_CONSTANT_CODES = [
     'CurrencyCode',
@@ -108,7 +89,7 @@ export type EconomyResolvedConfig = {
     inventoryLedgerId: string
 }
 
-export type NomenclatureRow = { id: string; code: string; name: string; unit: string; massPerUnit: number }
+export type NomenclatureRow = { id: string; code: string; name: string; unit: string | null; massPerUnit: number }
 
 export type EconomyCargo = { entries: EconomyCargoEntry[]; usedKg: number; quantityByCode: Map<string, number> }
 
@@ -150,34 +131,34 @@ export function throwEconomyFailure(code: EconomyErrorCode, error: string): neve
     throw new UpdateFailure(ECONOMY_ERROR_STATUS_BY_CODE[code], { error, code })
 }
 
-/**
- * NFR §12/D9 observability: one structured line per economy/mining mutation
- * carrying the correlation triad (`operationId`/`applicationId`/`principalId`).
- * Ids only — never secrets, key hashes, or raw trade payloads.
- */
-export const logEconomyEvent = (event: string, fields: Record<string, unknown>): void => {
-    console.info(`[runtimeEconomy] ${event}`, fields)
+export const throwEconomyPolicyFailure = (code: string, error = 'Economy policy rejected the request'): never => {
+    if (!Object.prototype.hasOwnProperty.call(ECONOMY_ERROR_STATUS_BY_CODE, code)) {
+        throwEconomyFailure('ECONOMY_POSTING_FAILED', 'Economy policy returned an invalid error code')
+    }
+    throwEconomyFailure(code as EconomyErrorCode, error)
 }
 
-/**
- * TZ §8.1: belt/fire remainders are rounded to 0.1 kg so fp artifacts
- * (`120 − 2.1 = 117.90000000000001`) never reach the JSON payloads.
- */
-export const roundToTenth = (value: number): number => Math.round(value * 10) / 10
+type EconomyEventFields = Readonly<{
+    applicationId?: string
+    operationId?: string
+    kind?: string
+    asteroidCode?: string
+}>
+
+const ECONOMY_EVENT_FIELD_ALLOWLIST = new Set<keyof EconomyEventFields>(['applicationId', 'operationId', 'kind', 'asteroidCode'])
 
 /**
- * TZ §9.2 effective radius — the ONE shared formula for the server distance
- * check and the client sphere pick/render: `radius = scale * effectiveScale *
- * 0.5` with `effectiveScale = 0.55 + 0.45 * remaining/total`.
+ * NFR §12/D9 observability: emit approved non-user economy correlation fields
+ * only. Principal/user identifiers, secrets, and arbitrary payloads stay out of logs.
  */
-export const asteroidEffectiveRadius = (scale: number, remainingKg: number, totalKg: number): number => {
-    if (!(totalKg > 0)) return scale * 0.5
-    const effectiveScale = 0.55 + 0.45 * (Math.min(Math.max(remainingKg, 0), totalKg) / totalKg)
-    return scale * effectiveScale * 0.5
+export const logEconomyEvent = (event: string, fields: EconomyEventFields): void => {
+    const safeFields = Object.fromEntries(
+        Object.entries(fields).filter(
+            ([key, value]) => ECONOMY_EVENT_FIELD_ALLOWLIST.has(key as keyof EconomyEventFields) && typeof value === 'string'
+        )
+    )
+    console.info(`[runtimeEconomy] ${event}`, safeFields)
 }
-
-export const distance3D = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }): number =>
-    Math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2)
 
 // ---------------------------------------------------------------------------
 // Pure value helpers
@@ -390,7 +371,6 @@ export const loadNomenclatureRowsByCode = async (
         [codes]
     )) as Array<{ id: string; code: unknown; name_value: unknown; unit_value: unknown; mass_per_unit: unknown }>
 
-    const fallbackUnits = new Map(MARKET_SIDE_CONFIGS.map((config) => [config.nomenclatureCode, config.fallbackUnit]))
     // REF units store enumeration value ids — batch-resolve them to
     // human-readable labels so summary panels never surface raw ids
     // (runtime UX rule: no raw user-facing ids).
@@ -405,9 +385,9 @@ export const loadNomenclatureRowsByCode = async (
               ]
             : []
     const unitLabels = await resolveEnumValueLabels(executor, ctx.schemaIdent, refUnitIds)
-    const resolveUnitLabel = (code: string, rawUnit: string | null): string => {
-        if (rawUnit && UUID_REGEX.test(rawUnit)) return unitLabels.get(rawUnit) ?? fallbackUnits.get(code) ?? rawUnit
-        return rawUnit || fallbackUnits.get(code) || code
+    const resolveUnitLabel = (rawUnit: string | null): string | null => {
+        if (rawUnit && UUID_REGEX.test(rawUnit)) return unitLabels.get(rawUnit) ?? null
+        return rawUnit || null
     }
     return rows
         .map((row): NomenclatureRow | null => {
@@ -417,7 +397,7 @@ export const loadNomenclatureRowsByCode = async (
                 id: String(row.id),
                 code,
                 name: resolveRowText(row.name_value) || code,
-                unit: resolveUnitLabel(code, resolveRowText(row.unit_value)),
+                unit: resolveUnitLabel(resolveRowText(row.unit_value)),
                 massPerUnit: toFiniteNumber(row.mass_per_unit) ?? 0
             }
         })
@@ -545,59 +525,61 @@ export const computeCargo = async (
     ledgerService: RuntimeLedgerService,
     executor: DbExecutor,
     ctx: RuntimeSchemaContext,
-    economy: EconomyResolvedConfig
+    economy: EconomyResolvedConfig,
+    policy: ProductRuntimeEconomyPolicy
 ): Promise<EconomyCargo> => {
     const projection = await queryEconomyProjection(ledgerService, executor, ctx, economy.inventoryLedgerId, STOCK_BALANCE_PROJECTION, {})
-
-    const quantityByCode = new Map<string, number>()
-    for (const row of projection.rows) {
+    const rawCargo = projection.rows.flatMap((row) => {
         const code = typeof row.NomenclatureCode === 'string' ? row.NomenclatureCode.trim() : ''
-        if (!code) continue
-        const quantity = toFiniteNumber(row.Quantity) ?? 0
-        quantityByCode.set(code, (quantityByCode.get(code) ?? 0) + quantity)
-    }
-
-    const rows = await loadNomenclatureRowsByCode(executor, ctx, economy, [...quantityByCode.keys()])
-    const rowByCode = new Map(rows.map((row) => [row.code, row]))
-    const entries: EconomyCargoEntry[] = []
-    for (const [code, quantity] of quantityByCode) {
-        const row = rowByCode.get(code)
-        if (!row) {
+        return code ? [{ nomenclatureCode: code, quantity: toFiniteNumber(row.Quantity) ?? 0 }] : []
+    })
+    const nomenclatureRows = await loadNomenclatureRowsByCode(executor, ctx, economy, [
+        ...new Set(rawCargo.map((row) => row.nomenclatureCode))
+    ])
+    const rowByCode = new Map(nomenclatureRows.map((row) => [row.code, row]))
+    for (const code of new Set(rawCargo.map((row) => row.nomenclatureCode))) {
+        if (!rowByCode.has(code)) {
             // A cargo fact without a matching Nomenclature row is data corruption — fail closed.
             throwEconomyFailure('ECONOMY_UNKNOWN_NOMENCLATURE', `Nomenclature ${code} referenced by cargo facts is missing`)
         }
-        entries.push({
-            nomenclatureCode: row.code,
-            nomenclatureName: row.name,
-            quantity,
-            unit: row.unit,
-            massKg: Math.max(0, quantity * row.massPerUnit)
-        })
     }
-    const usedKg = entries.reduce((sum, entry) => sum + entry.massKg, 0)
-    return { entries, usedKg, quantityByCode }
+    const summary = policy.summarizeCargo(
+        rawCargo.map((row) => ({
+            ...row,
+            massPerUnitKg: rowByCode.get(row.nomenclatureCode)?.massPerUnit ?? 0
+        }))
+    )
+    const entries: EconomyCargoEntry[] = summary.quantities.map((quantity) => {
+        const nomenclature = rowByCode.get(quantity.nomenclatureCode)
+        if (!nomenclature) {
+            throwEconomyFailure(
+                'ECONOMY_UNKNOWN_NOMENCLATURE',
+                `Nomenclature ${quantity.nomenclatureCode} referenced by cargo facts is missing`
+            )
+        }
+        return {
+            nomenclatureCode: nomenclature.code,
+            nomenclatureName: nomenclature.name,
+            quantity: quantity.quantity,
+            unit: policy.resolveNomenclatureUnit(nomenclature.code, nomenclature.unit),
+            massKg: quantity.massKg
+        }
+    })
+    return { entries, usedKg: summary.usedKg, quantityByCode: new Map(Object.entries(summary.quantityByCode)) }
 }
 
 export const buildMarketEntries = async (
     executor: DbExecutor,
     ctx: RuntimeSchemaContext,
-    economy: EconomyResolvedConfig
+    economy: EconomyResolvedConfig,
+    policy: ProductRuntimeEconomyPolicy
 ): Promise<EconomySummary['market']> => {
-    const rows = await loadNomenclatureRowsByCode(
-        executor,
-        ctx,
-        economy,
-        MARKET_SIDE_CONFIGS.map((config) => config.nomenclatureCode)
+    const rows = await loadNomenclatureRowsByCode(executor, ctx, economy, [...policy.marketNomenclatureCodes])
+    const result = policy.buildMarketEntries(
+        rows.map(({ code, name, unit }) => ({ code, name, unit })),
+        Object.fromEntries(economy.priceByConstant)
     )
-    const rowByCode = new Map(rows.map((row) => [row.code, row]))
-    const market: EconomySummary['market'] = []
-    for (const config of MARKET_SIDE_CONFIGS) {
-        const row = rowByCode.get(config.nomenclatureCode)
-        const price = economy.priceByConstant.get(config.priceConstant)
-        if (!row || price === undefined) continue
-        market.push({ nomenclatureCode: row.code, nomenclatureName: row.name, side: config.side, price, unit: row.unit })
-    }
-    return market
+    return unwrapProductRuntimeEconomyPolicyResult(result, (code) => throwEconomyPolicyFailure(code, 'The station market is disabled'))
 }
 
 // ---------------------------------------------------------------------------
@@ -608,13 +590,14 @@ export const resolveStationProximity = async (
     executor: DbExecutor,
     ctx: RuntimeSchemaContext,
     applicationId: string,
-    economy: EconomyResolvedConfig
+    economy: EconomyResolvedConfig,
+    policy: ProductRuntimeEconomyPolicy
 ): Promise<StationProximity> => {
     const flight = await describeFlightContext(applicationId, ctx.userId, ctx.currentWorkspaceId)
     if (!flight) return { atStation: false, stationName: null, stationId: null, marketEnabled: null }
 
     const withinRadius = flight.stations
-        .filter((station) => distance3D(flight.position, station.position) <= economy.marketRadiusMeters)
+        .filter((station) => policy.isWithinMarketRadius(flight.position, [station.position], economy.marketRadiusMeters))
         .map((station) => station.id)
     if (withinRadius.length === 0) return { atStation: false, stationName: null, stationId: null, marketEnabled: null }
 
@@ -796,31 +779,6 @@ export type AsteroidRuntimeRow = {
 
 const MINING_STATUS_VALUES = new Set(['Active', 'Depleted'])
 
-/**
- * QA MEDIUM backlog: presence checks alone cannot catch semantically broken
- * constants (max < min, skew <= 0) that would corrupt the chunk math or spin
- * the poller — every mining consumer fails closed on an insane config.
- */
-const assertMiningConstantsSane = (constants: MiningConstants): void => {
-    const violations: string[] = []
-    if (!(constants.miningRadiusMeters > 0)) violations.push('MiningRadiusMeters must be > 0')
-    if (!(constants.miningCooldownMs >= 0)) violations.push('MiningCooldownMs must be >= 0')
-    if (!(constants.chunksPerHitMin >= 1)) violations.push('ChunksPerHitMin must be >= 1')
-    if (constants.chunksPerHitMax < constants.chunksPerHitMin) violations.push('ChunksPerHitMax must be >= ChunksPerHitMin')
-    // TZ §7.4 caps a hit at 1-3 chunks and the fire response schema enforces
-    // `chunks.max(3)` — a larger configured bound would emit a response the
-    // client schema rejects (CodeRabbit, PR #934).
-    if (!(constants.chunksPerHitMax <= 3)) violations.push('ChunksPerHitMax must be <= 3')
-    if (!(constants.chunkMassMinKg > 0)) violations.push('ChunkMassMinKg must be > 0')
-    if (constants.chunkMassMaxKg < constants.chunkMassMinKg) violations.push('ChunkMassMaxKg must be >= ChunkMassMinKg')
-    if (!(constants.chunkMassSkew > 0)) violations.push('ChunkMassSkew must be > 0')
-    if (!(constants.chunkVisualLifetimeMs > 0)) violations.push('ChunkVisualLifetimeMs must be > 0')
-    if (!(constants.statePollMs > 0)) violations.push('MiningStatePollMs must be > 0')
-    if (violations.length > 0) {
-        throwEconomyFailure('MINING_POSTING_FAILED', `Mining constants are invalid: ${violations.join('; ')}`)
-    }
-}
-
 const resolveMiningConstants = async (executor: DbExecutor, ctx: RuntimeSchemaContext): Promise<MiningConstants> => {
     const allConstants = await loadApplicationRuntimeConstants(executor, ctx.schemaName)
     const groupRows = (await executor.query(
@@ -860,7 +818,6 @@ const resolveMiningConstants = async (executor: DbExecutor, ctx: RuntimeSchemaCo
         chunkVisualLifetimeMs: readNumberConstant(constants, 'ChunkVisualLifetimeMs'),
         statePollMs: readNumberConstant(constants, 'MiningStatePollMs')
     }
-    assertMiningConstantsSane(resolved)
     return resolved
 }
 
@@ -890,6 +847,7 @@ const buildAsteroidRow = async (
     executor: DbExecutor,
     ctx: RuntimeSchemaContext,
     mining: MiningResolvedConfig,
+    policy: ProductRuntimeEconomyPolicy,
     row: Record<string, unknown>
 ): Promise<AsteroidRuntimeRow | null> => {
     const code = resolveRowText(row.code_value).trim()
@@ -911,7 +869,7 @@ const buildAsteroidRow = async (
         rowId: String(row.id),
         code,
         name: resolveRowText(row.name_value) || code,
-        resourceCode: resolveRowText(row.resource_code_value).trim() || ORE_NOMENCLATURE_CODE,
+        resourceCode: resolveRowText(row.resource_code_value).trim() || policy.defaultMiningResourceCode,
         position,
         scale: toFiniteNumber(row.scale_value) ?? 0,
         totalQuantityKg: toFiniteNumber(row.total_quantity) ?? 0,
@@ -947,7 +905,8 @@ const buildAsteroidSelectList = (mining: MiningResolvedConfig): string => {
 export const loadAsteroidStateRows = async (
     executor: DbExecutor,
     ctx: RuntimeSchemaContext,
-    mining: MiningResolvedConfig
+    mining: MiningResolvedConfig,
+    policy: ProductRuntimeEconomyPolicy
 ): Promise<EconomyAsteroidState[]> => {
     const rows = (await executor.query(
         `
@@ -961,7 +920,7 @@ export const loadAsteroidStateRows = async (
 
     const asteroids: EconomyAsteroidState[] = []
     for (const row of rows) {
-        const asteroidRow = await buildAsteroidRow(executor, ctx, mining, row)
+        const asteroidRow = await buildAsteroidRow(executor, ctx, mining, policy, row)
         if (!asteroidRow) continue
         asteroids.push(
             economyAsteroidStateSchema.parse({
@@ -971,7 +930,7 @@ export const loadAsteroidStateRows = async (
                 position: asteroidRow.position,
                 scale: asteroidRow.scale,
                 totalQuantityKg: asteroidRow.totalQuantityKg,
-                remainingQuantityKg: roundToTenth(asteroidRow.remainingQuantityKg),
+                remainingQuantityKg: policy.roundMiningMass(asteroidRow.remainingQuantityKg),
                 status: asteroidRow.status,
                 visualVariant: asteroidRow.visualVariant
             })
@@ -989,7 +948,8 @@ export const loadAsteroidByCodeForUpdate = async (
     executor: DbExecutor,
     ctx: RuntimeSchemaContext,
     mining: MiningResolvedConfig,
-    code: string
+    code: string,
+    policy: ProductRuntimeEconomyPolicy
 ): Promise<AsteroidRuntimeRow | null> => {
     const codeAttr = requireAttr(mining.asteroid, 'Code')
     const rows = (await executor.query(
@@ -1008,7 +968,7 @@ export const loadAsteroidByCodeForUpdate = async (
 
     const row = rows[0]
     if (!row) return null
-    return buildAsteroidRow(executor, ctx, mining, row)
+    return buildAsteroidRow(executor, ctx, mining, policy, row)
 }
 
 /**
@@ -1018,27 +978,30 @@ export const loadAsteroidByCodeForUpdate = async (
  * soft-deleted Mine rows still count, so deleting rows cannot bypass the
  * cooldown (mirrors the StarterGrant once-only rationale).
  */
-export const assertMiningCooldown = async (
+export const lockAndReadLastMiningTimestamp = async (
     executor: DbExecutor,
     ctx: RuntimeSchemaContext,
     applicationId: string,
     economy: EconomyResolvedConfig,
-    mining: MiningResolvedConfig
-): Promise<void> => {
+    policy: ProductRuntimeEconomyPolicy
+): Promise<number | null> => {
     await acquireAdvisoryXactLock(executor, `mining:${applicationId}:${ctx.userId}`)
     const kindAttr = requireAttr(economy.operation, 'OperationKind') // STRING component → physical TEXT column
     const occurredAttr = requireAttr(economy.operation, 'OccurredAt') // DATE+'datetime' → physical TIMESTAMPTZ
     const dataTableIdent = `${ctx.schemaIdent}.${quoteIdentifier(economy.operation.table_name)}`
     const rows = (await executor.query(
         `
-      SELECT 1
+        SELECT ${quoteIdentifier(occurredAttr.column_name)} AS occurred_at
       FROM ${dataTableIdent}
       WHERE _upl_created_by = $1
         AND ${quoteIdentifier(kindAttr.column_name)} = $2
-        AND ${quoteIdentifier(occurredAttr.column_name)} > $3
+      ORDER BY ${quoteIdentifier(occurredAttr.column_name)} DESC NULLS LAST
       LIMIT 1
     `,
-        [ctx.userId, MINE_OPERATION_KIND, new Date(Date.now() - mining.constants.miningCooldownMs)]
-    )) as Array<Record<string, unknown>>
-    if (rows.length > 0) throwEconomyFailure('MINING_COOLDOWN', 'Laser is recharging')
+        [ctx.userId, policy.miningOperationKind]
+    )) as Array<{ occurred_at: unknown }>
+    const occurredAt = rows[0]?.occurred_at
+    if (occurredAt === undefined || occurredAt === null) return null
+    const timestampMs = occurredAt instanceof Date ? occurredAt.getTime() : new Date(String(occurredAt)).getTime()
+    return Number.isFinite(timestampMs) ? timestampMs : Number.NaN
 }

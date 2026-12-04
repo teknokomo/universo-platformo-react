@@ -15,7 +15,7 @@ import { createBootstrapApiContext, disposeBootstrapApiContext } from '../../sup
 import { withE2eDatabaseClient } from '../../support/backend/e2eDatabase.mjs'
 import { createLoggedInBrowserContext } from '../../support/browser/auth'
 import { switchRuntimeLocale } from '../../support/browser/preferences'
-import { expectNoVerticalPageOverflow, expectRuntimeUxViewportMatrix } from '../../support/browser/runtimeUx'
+import { expectLocalizedValidation, expectNoVerticalPageOverflow, expectRuntimeUxViewportMatrix } from '../../support/browser/runtimeUx'
 import {
     recordCreatedApplication,
     recordCreatedGlobalUser,
@@ -29,7 +29,7 @@ import {
     ORE_PRICE_PER_KG,
     STARTING_BALANCE,
     STARTING_ORE_KG
-} from '../../support/mmoommAppGeneratorData'
+} from '../../support/mmoommRuntimeTestOracles'
 import { MMOOMM_MOVE_TO_TARGET_BUTTON_NAME } from '../../support/mmoommRuntimeProof.navigation'
 import { MMOOMM_RUNTIME_EXPECT_TIMEOUT, openMmoommSpaceSection } from '../../support/mmoommRuntimeProof'
 import {
@@ -60,7 +60,30 @@ type LoggedInApiContext = Awaited<ReturnType<typeof createLoggedInApiContext>>
 
 const APP_RUNTIME_TIMEOUT = 180_000
 
-// Fixture economy constants (tools/testing/e2e/support/mmoommAppGeneratorData.ts):
+const ECONOMY_QUANTITY_ERROR_BY_LOCALE = {
+    en: 'Enter a quantity greater than zero.',
+    ru: 'Укажите количество больше нуля.'
+} as const
+
+const expectLocalizedEconomyQuantityValidation = async (
+    page: import('@playwright/test').Page,
+    locale: 'en' | 'ru',
+    label: string
+): Promise<void> => {
+    const quantityInput = page.getByTestId('sell-quantity').getByRole('spinbutton')
+    const validationMessage = ECONOMY_QUANTITY_ERROR_BY_LOCALE[locale]
+    await quantityInput.fill('0')
+    await expect(
+        page.getByText(validationMessage, { exact: true }),
+        `${label} must show the concrete ${locale} quantity error`
+    ).toBeVisible()
+    await expect(page.getByTestId('economy-trade-sell'), `${label} invalid quantity must disable selling`).toBeDisabled()
+    await expectLocalizedValidation(page.getByTestId('economy-panel'), locale, { label })
+    await quantityInput.fill('1')
+    await expect(page.getByText(validationMessage, { exact: true })).toHaveCount(0)
+}
+
+// Runtime economy oracles (canonical shadow plan fixture):
 // StarterGrant 1000 CR + 10 kg ORE, ore sells at 10 CR/kg, fuel buys at 5 CR/L.
 const SELL_QUANTITY = 5
 const BUY_QUANTITY = 2
@@ -74,13 +97,23 @@ const BALANCE_AFTER_ALL_TRADES = BALANCE_AFTER_UI_TRADES + IDEMPOTENT_SELL_QUANT
 const ORE_AFTER_ALL_TRADES = STARTING_ORE_KG - SELL_QUANTITY - IDEMPOTENT_SELL_QUANTITY
 const FUEL_AFTER_ALL_TRADES = BUY_QUANTITY
 
-// G3 matrix: the standard 1920x1080 desktop plus the two responsive risk
-// viewports from the plan's UI Contract (1280x800 laptop, 390x844 mobile).
+// G3 matrix: desktop, laptop, tablet, and mobile across both themes/locales.
 const ECONOMY_SCREENSHOT_VIEWPORTS = [
     { name: 'desktop-1920', width: 1920, height: 1080 },
     { name: 'laptop-1280', width: 1280, height: 800 },
+    { name: 'tablet-768', width: 768, height: 1024 },
     { name: 'mobile-390', width: 390, height: 844 }
 ]
+
+const switchRuntimeThemeThroughControl = async (page: import('@playwright/test').Page, theme: 'light' | 'dark'): Promise<void> => {
+    const html = page.locator('html')
+    if ((await html.getAttribute('data-mui-color-scheme')) === theme) return
+    await page.locator('button[data-screenshot="toggle-mode"]').click()
+    const isRussian = (await html.getAttribute('lang'))?.toLowerCase().startsWith('ru') === true
+    const labels = isRussian ? { light: 'Светлая', dark: 'Тёмная' } : { light: 'Light', dark: 'Dark' }
+    await page.getByRole('menu').getByRole('menuitem', { name: labels[theme], exact: true }).click()
+    await expect(html).toHaveAttribute('data-mui-color-scheme', theme)
+}
 
 const resolveGlobalRoleIds = (roles: Array<{ id?: string; codename?: string }>, roleCodenames: string[]) => {
     const roleMap = new Map(roles.map((role) => [String(role.codename).toLowerCase(), role.id]))
@@ -194,8 +227,12 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import economy', () => {
         expect(sellCode, `${label} fixture must expose a sell-side nomenclature (ORE)`).toEqual(expect.any(String))
         expect(buyCode, `${label} fixture must expose a buy-side nomenclature (FUEL)`).toEqual(expect.any(String))
 
-        await expectEconomySummary(page, { balance: STARTING_BALANCE, oreKg: STARTING_ORE_KG }, label)
-        await expect(page.getByTestId('economy-operations-list'), `${label} operations feed must render`).toBeVisible()
+        await expectEconomySummary(
+            page,
+            { balance: STARTING_BALANCE, cargo: [{ nomenclatureCode: String(sellCode), quantity: STARTING_ORE_KG }] },
+            label
+        )
+        await expect(page.getByTestId('operations'), `${label} operations feed must render`).toBeVisible()
 
         const schemaName = await withE2eDatabaseClient(async (dbClient: EconomyDatabaseClient) =>
             resolveApplicationSchemaName(dbClient, applicationId)
@@ -237,8 +274,8 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import economy', () => {
             // trade buttons on `quantity > 0`, so the enabled assertion is meaningful
             // only with a non-empty quantity.
             await openEconomyDialog(page, label)
-            await page.getByTestId('economy-sell-quantity').fill(String(SELL_QUANTITY))
-            await page.getByTestId('economy-buy-quantity').fill(String(BUY_QUANTITY))
+            await page.getByTestId('sell-quantity').getByRole('spinbutton').fill(String(SELL_QUANTITY))
+            await page.getByTestId('buy-quantity').getByRole('spinbutton').fill(String(BUY_QUANTITY))
             await expectEconomyTradeButtonsDisabled(page, { disabled: false, label })
         }
 
@@ -252,7 +289,10 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import economy', () => {
         expect(sellPayload?.operationId, `${label} sell response operation id`).toEqual(expect.any(String))
         await expectEconomySummary(
             page,
-            { balance: STARTING_BALANCE + SELL_QUANTITY * ORE_PRICE_PER_KG, oreKg: STARTING_ORE_KG - SELL_QUANTITY },
+            {
+                balance: STARTING_BALANCE + SELL_QUANTITY * ORE_PRICE_PER_KG,
+                cargo: [{ nomenclatureCode: String(sellCode), quantity: STARTING_ORE_KG - SELL_QUANTITY }]
+            },
             label
         )
 
@@ -263,7 +303,13 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import economy', () => {
         expect(Number(buyPayload?.walletBalance), `${label} buy response wallet balance`).toBeCloseTo(BALANCE_AFTER_UI_TRADES, 6)
         await expectEconomySummary(
             page,
-            { balance: BALANCE_AFTER_UI_TRADES, oreKg: STARTING_ORE_KG - SELL_QUANTITY, fuelL: BUY_QUANTITY },
+            {
+                balance: BALANCE_AFTER_UI_TRADES,
+                cargo: [
+                    { nomenclatureCode: String(sellCode), quantity: STARTING_ORE_KG - SELL_QUANTITY },
+                    { nomenclatureCode: String(buyCode), quantity: BUY_QUANTITY }
+                ]
+            },
             label
         )
 
@@ -296,7 +342,13 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import economy', () => {
         await expectEconomyPanelVisible(page, label)
         await expectEconomySummary(
             page,
-            { balance: BALANCE_AFTER_UI_TRADES, oreKg: STARTING_ORE_KG - SELL_QUANTITY, fuelL: BUY_QUANTITY },
+            {
+                balance: BALANCE_AFTER_UI_TRADES,
+                cargo: [
+                    { nomenclatureCode: String(sellCode), quantity: STARTING_ORE_KG - SELL_QUANTITY },
+                    { nomenclatureCode: String(buyCode), quantity: BUY_QUANTITY }
+                ]
+            },
             label
         )
 
@@ -439,9 +491,9 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import economy', () => {
         )
 
         // The same rejection through the widget: the localized error surfaces in
-        // `economy-error` while the store stays untouched.
+        // the trade feedback row while the store stays untouched.
         await tradeViaUi(page, 'sell', 999, { expectedStatus: 409, label })
-        await expectEconomyError(page, undefined, label)
+        await expectEconomyError(page, 'Not enough cargo in the hold for this sale.', label)
 
         // ── h2. Disabled station market: trades are rejected 409 server-side ──
         await withE2eDatabaseClient(async (dbClient: EconomyDatabaseClient) => {
@@ -465,7 +517,9 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import economy', () => {
         let userBId: string | null = null
         try {
             const memberPassword = process.env.E2E_TEST_USER_PASSWORD || 'ChangeMe_E2E-123456!'
-            const memberEmail = `e2e+${runManifest.runId}.mmoomm-economy-user-b@${process.env.E2E_TEST_USER_EMAIL_DOMAIN || 'example.test'}`
+            const memberEmail = `e2e+${runManifest.runId}.${Date.now()}.mmoomm-economy-user-b@${
+                process.env.E2E_TEST_USER_EMAIL_DOMAIN || 'example.test'
+            }`
             const defaultRoleCodenames = String(process.env.E2E_TEST_USER_ROLE_CODENAMES || 'User')
                 .split(',')
                 .map((entry) => entry.trim())
@@ -505,7 +559,11 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import economy', () => {
             await sessionB.page.goto(`/a/${applicationId}`)
             await openMmoommSpaceSection(sessionB.page)
             await expectEconomyPanelVisible(sessionB.page, userBLabel)
-            await expectEconomySummary(sessionB.page, { balance: STARTING_BALANCE, oreKg: STARTING_ORE_KG }, userBLabel)
+            await expectEconomySummary(
+                sessionB.page,
+                { balance: STARTING_BALANCE, cargo: [{ nomenclatureCode: String(sellCode), quantity: STARTING_ORE_KG }] },
+                userBLabel
+            )
 
             const summaryB = await fetchEconomySummaryViaApi(apiB, applicationId)
             expect(summaryB.status, `${userBLabel} summary must load`).toBe(200)
@@ -542,36 +600,53 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import economy', () => {
             await sessionB.context.close()
         }
 
-        // ── j. G3 screenshots: viewport matrix x EN/RU (no committed baselines here) ──
+        // ── j. G3 screenshots: viewport matrix x EN/RU x light/dark ──
         // expectRuntimeUxViewportMatrix asserts expectNoPageHorizontalOverflow at
-        // every viewport, including the 1280x800 and 390x844 UI-Contract gates.
+        // every viewport, including tablet and mobile UI-Contract gates.
         for (const locale of ['en', 'ru'] as const) {
             await switchRuntimeLocale(page, locale)
             // The locale switch is a full page navigation — the runtime lands on the
             // default Welcome section; re-open Space so the scoped panel remounts.
             await openMmoommSpaceSection(page)
-            await expectEconomyPanelVisible(page, `${label} ${locale}`)
-            await expectEconomySummary(page, { balance: BALANCE_AFTER_ALL_TRADES }, `${label} ${locale}`)
-            await expectRuntimeUxViewportMatrix(page, `${label} ${locale} economy panel`, {
-                viewports: ECONOMY_SCREENSHOT_VIEWPORTS,
-                beforeEachViewport: async (viewport) => {
-                    const { panelPath, pagePath } = await collectEconomyScreenshots(page, testInfo, {
-                        viewportName: viewport.name,
-                        locale,
-                        label: `${label} ${locale}`
-                    })
-                    // M2: with MMOOMM_ECONOMY_DOCS_SCREENSHOTS=1 the desktop
-                    // captures are copied into the GitBook assets so the guides
-                    // embed committed screenshots instead of relying on the
-                    // screenshotExemptPages escape hatch.
-                    if (viewport.name === ECONOMY_DOCS_VIEWPORT_NAME && process.env.MMOOMM_ECONOMY_DOCS_SCREENSHOTS === '1') {
-                        const docsAssetsDir = path.resolve('docs', locale, '.gitbook', 'assets', 'mmoomm-economy')
-                        await mkdir(docsAssetsDir, { recursive: true })
-                        await copyFile(panelPath, path.join(docsAssetsDir, `mmoomm-economy-panel-${locale}.png`))
-                        await copyFile(pagePath, path.join(docsAssetsDir, `mmoomm-economy-page-${locale}.png`))
+            const localeSummary = await fetchEconomySummaryViaApi(api, applicationId)
+            if (localeSummary.payload?.atStation !== true) {
+                const localeCanvas = page.getByTestId('playcanvas-canvas')
+                await page.getByTestId('playcanvas-canvas-widget').getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME }).click()
+                await expect(localeCanvas).toHaveAttribute('data-last-intent-kind', 'move_to_object', { timeout: 15_000 })
+                await expectEconomyArrivalViaApi(api, applicationId, { label: `${label} ${locale} validation setup` })
+            }
+            await expectEconomyPanelVisible(page, `${label} ${locale} validation`)
+            await expectLocalizedEconomyQuantityValidation(page, locale, `${label} ${locale} economy validation`)
+            // Theme controls live in the application shell behind the strict-modal
+            // economy dialog, so close it before exercising the theme menu.
+            await closeEconomyDialog(page, `${label} ${locale} theme matrix setup`)
+            for (const theme of ['light', 'dark'] as const) {
+                await switchRuntimeThemeThroughControl(page, theme)
+                const matrixLabel = `${label} ${locale}/${theme}`
+                await openMmoommSpaceSection(page)
+                await expectEconomyPanelVisible(page, matrixLabel)
+                await expectEconomySummary(page, { balance: BALANCE_AFTER_ALL_TRADES }, matrixLabel)
+                await expectRuntimeUxViewportMatrix(page, `${matrixLabel} economy panel`, {
+                    viewports: ECONOMY_SCREENSHOT_VIEWPORTS,
+                    beforeEachViewport: async (viewport) => {
+                        const { panelPath, pagePath } = await collectEconomyScreenshots(page, testInfo, {
+                            viewportName: viewport.name,
+                            locale,
+                            label: matrixLabel
+                        })
+                        // M2: with MMOOMM_ECONOMY_DOCS_SCREENSHOTS=1 the desktop
+                        // captures are copied into the GitBook assets so the guides
+                        // embed committed screenshots instead of relying on the
+                        // screenshotExemptPages escape hatch.
+                        if (viewport.name === ECONOMY_DOCS_VIEWPORT_NAME && process.env.MMOOMM_ECONOMY_DOCS_SCREENSHOTS === '1') {
+                            const docsAssetsDir = path.resolve('docs', locale, '.gitbook', 'assets', 'mmoomm-economy')
+                            await mkdir(docsAssetsDir, { recursive: true })
+                            await copyFile(panelPath, path.join(docsAssetsDir, `mmoomm-economy-panel-${locale}.png`))
+                            await copyFile(pagePath, path.join(docsAssetsDir, `mmoomm-economy-page-${locale}.png`))
+                        }
                     }
-                }
-            })
+                })
+            }
         }
 
         // ── k. G5 manual-acceptance evidence ──
@@ -582,7 +657,7 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import economy', () => {
                 (viewport) =>
                     `${viewport.width}x${viewport.height}: economy dialog (opened from the flight canvas toolbar) + page screenshots attached (EN and RU), no page-level horizontal overflow`
             ),
-            localesSpotCheck: ['en', 'ru'],
+            localeThemeMatrix: ['en/light', 'en/dark', 'ru/light', 'ru/dark'],
             exercisedErrorCodes: [
                 'ECONOMY_NOT_AT_STATION',
                 'ECONOMY_UNKNOWN_NOMENCLATURE',

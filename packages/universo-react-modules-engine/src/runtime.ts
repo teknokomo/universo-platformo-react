@@ -1,4 +1,5 @@
 import { createHash } from 'crypto'
+import { stepFixedTickMovement as stepCanonicalFixedTickMovement } from '@universo-react/colyseus-server/movement'
 import type { ModuleLifecyclePayload, ModuleManifest } from '@universo-react/types'
 
 const DEFAULT_MEMORY_LIMIT_MB = 32
@@ -37,6 +38,7 @@ type HostFunctionMap = Map<string, HostFunction>
 
 type IsolatedVmReference<T = unknown> = {
     apply(receiver: unknown, argumentsList?: unknown[], options?: Record<string, unknown>): Promise<T>
+    applySync?(receiver: unknown, argumentsList?: unknown[], options?: Record<string, unknown>): unknown
     release?: () => void
 }
 
@@ -409,48 +411,7 @@ const __universoApplyStopIntent = (state) => ({
     velocity: __universoCloneVector3(state.velocity),
     target: null
 });
-const __universoStepFixedTickMovement = (state, deltaSeconds, options) => {
-    const safeDelta = Math.max(0, deltaSeconds);
-    const currentPosition = __universoCloneVector3(state.position);
-    if (!state.target) {
-        const nextSpeed = __universoMoveSpeedToward(state.speed, 0, options.deceleration * safeDelta);
-        const direction = __universoNormalizeVector3(state.velocity);
-        const nextVelocity = __universoScaleVector3(direction, nextSpeed);
-        const nextPosition = __universoAddVector3(currentPosition, __universoScaleVector3(nextVelocity, safeDelta));
-        const blocked = __universoIsMovementBlocked(currentPosition, nextPosition, options.guards, options.controlledHalfExtents);
-        return blocked
-            ? { state: { position: currentPosition, velocity: __universoCreateVector3(), target: null, speed: 0 }, arrived: false, blocked: true }
-            : { state: { position: nextPosition, velocity: nextVelocity, target: null, speed: nextSpeed }, arrived: false, blocked: false };
-    }
-    const target = __universoCloneVector3(state.target);
-    const remaining = __universoDistanceVector3(currentPosition, target);
-    if (remaining <= options.arrivalRadius) {
-        return { state: { position: target, velocity: __universoCreateVector3(), target: null, speed: 0 }, arrived: true, blocked: false };
-    }
-    const direction = __universoNormalizeVector3(__universoSubtractVector3(target, currentPosition));
-    const brakingDistance = state.speed > 0 && options.deceleration > 1e-6 ? (state.speed * state.speed) / (2 * options.deceleration) : 0;
-    const desiredSpeed = remaining <= Math.max(options.arrivalRadius, brakingDistance) ? 0 : options.cruiseSpeed;
-    const rate = desiredSpeed > state.speed ? options.acceleration : options.deceleration;
-    const nextSpeed = __universoMoveSpeedToward(state.speed, desiredSpeed, rate * safeDelta);
-    const stepDistance = Math.min(remaining, nextSpeed * safeDelta);
-    const nextPosition = __universoAddVector3(currentPosition, __universoScaleVector3(direction, stepDistance));
-    const blocked = __universoIsMovementBlocked(currentPosition, nextPosition, options.guards, options.controlledHalfExtents);
-    if (blocked) {
-        return { state: { position: currentPosition, velocity: __universoCreateVector3(), target: null, speed: 0 }, arrived: false, blocked: true };
-    }
-    const arrived = __universoDistanceVector3(nextPosition, target) <= options.arrivalRadius;
-    return {
-        state: {
-            position: arrived ? target : nextPosition,
-            velocity: arrived ? __universoCreateVector3() : __universoScaleVector3(direction, nextSpeed),
-            target: arrived ? null : target,
-            speed: arrived ? 0 : nextSpeed
-        },
-        arrived,
-        blocked: false
-    };
-};
-
+const __universoFixedTickMovementBridge = globalThis.__universoFixedTickMovementBridge;
 const __universoServerModulePackages = Object.freeze({
     '@universo-react/colyseus-server': Object.freeze({
         cloneVector3: __universoCloneVector3,
@@ -466,7 +427,15 @@ const __universoServerModulePackages = Object.freeze({
         createStoppedMovementState: __universoCreateStoppedMovementState,
         applyMoveToPointIntent: __universoApplyMoveToPointIntent,
         applyStopIntent: __universoApplyStopIntent,
-        stepFixedTickMovement: __universoStepFixedTickMovement
+        stepFixedTickMovement: (state, deltaSeconds, options) => {
+            if (!__universoFixedTickMovementBridge || typeof __universoFixedTickMovementBridge.applySync !== 'function') {
+                throw new Error('stepFixedTickMovement requires the Platformo host capability');
+            }
+            return __universoFixedTickMovementBridge.applySync(undefined, [state, deltaSeconds, options], {
+                arguments: { copy: true },
+                result: { copy: true }
+            });
+        }
     })
 });
 
@@ -592,6 +561,7 @@ export class IsolatedVmModuleRuntimeHost implements ModuleRuntimeHost {
 
             return await Promise.resolve(target(...(Array.isArray(args) ? args : [])))
         })
+        const fixedTickMovementReference = new ivm.Reference(stepCanonicalFixedTickMovement)
 
         try {
             const context = await pooledEntry.isolate.createContext()
@@ -605,6 +575,7 @@ export class IsolatedVmModuleRuntimeHost implements ModuleRuntimeHost {
             await jail.set('__universoMethodName', request.methodName)
             await jail.set('__universoArgs', new ivm.ExternalCopy(request.args ?? []).copyInto())
             await jail.set('__universoInvokeHost', hostCallReference)
+            await jail.set('__universoFixedTickMovementBridge', fixedTickMovementReference)
 
             const compiled = await pooledEntry.compiled
             await compiled.run(context, { timeout: timeoutMs })
@@ -620,6 +591,7 @@ export class IsolatedVmModuleRuntimeHost implements ModuleRuntimeHost {
             throw error
         } finally {
             releaseReference(hostCallReference)
+            releaseReference(fixedTickMovementReference)
         }
     }
 }

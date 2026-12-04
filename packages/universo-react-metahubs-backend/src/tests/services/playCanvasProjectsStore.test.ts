@@ -1,8 +1,11 @@
 import type { DbExecutor } from '@universo-react/utils'
+import { findSystemTableDefinition } from '../../domains/metahubs/services/systemTableDefinitions'
 import {
     clearPlayCanvasDefaultProjectPointers,
     deletePlayCanvasAssetsByIds,
     listPlayCanvasEditorDocumentIds,
+    listPlayCanvasEditorDocumentIdHistory,
+    listPlayCanvasAssetsByEditorDocumentIds,
     markPlayCanvasAssetFileReferenceReady,
     markPlayCanvasAssetFileReferenceMissing,
     listPlayCanvasReadyArtifactScriptIds,
@@ -14,6 +17,7 @@ import {
     replacePlayCanvasPublicationManifests,
     restoreSoftDeletedPlayCanvasProject,
     softDeletePlayCanvasProject,
+    softDeletePlayCanvasSceneScriptBinding,
     summarizePlayCanvasProject,
     updatePlayCanvasAssetTreeMetadata,
     upsertPlayCanvasAsset,
@@ -34,6 +38,16 @@ const makeExec = (responses: unknown[][] = []): DbExecutor => {
 }
 
 describe('playCanvasProjectsStore', () => {
+    it('defines active scene/script binding uniqueness without a new structure version', () => {
+        const table = findSystemTableDefinition('_mhb_playcanvas_scene_script_bindings')
+        expect(table?.indexes).toContainEqual({
+            name: 'idx_mhb_playcanvas_scene_binding_script_active',
+            columns: ['scene_id', 'script_asset_id'],
+            unique: true,
+            where: '_upl_deleted = false AND _mhb_deleted = false'
+        })
+    })
+
     it('guards historical editor document id casts with canonical integer bounds', async () => {
         const exec = makeExec([[{ documentId: 1 }, { documentId: 2_147_483_647 }, { documentId: null }]])
 
@@ -48,9 +62,57 @@ describe('playCanvasProjectsStore', () => {
         expect(params).toEqual(['project-1'])
     })
 
+    it('keeps tombstoned asset document identities in the editor id history', async () => {
+        const exec = makeExec([
+            [
+                { assetId: 'deleted-asset', documentId: 77 },
+                { assetId: 'active-asset', documentId: 88 },
+                { assetId: 'invalid-metadata', documentId: null }
+            ]
+        ])
+
+        await expect(listPlayCanvasEditorDocumentIdHistory(exec, 'mhb_a1b2c3d4e5f67890abcdef1234567890_b1', 'project-1')).resolves.toEqual([
+            { assetId: 'deleted-asset', documentId: 77 },
+            { assetId: 'active-asset', documentId: 88 }
+        ])
+
+        const [sql, params] = jest.mocked(exec.query).mock.calls[0] ?? []
+        expect(String(sql)).toContain('id::text AS "assetId"')
+        expect(String(sql)).not.toContain('_upl_deleted = false')
+        expect(String(sql)).not.toContain('_mhb_deleted = false')
+        expect(params).toEqual(['project-1'])
+    })
+
+    it('looks up only requested active assets by their persisted Editor document ids', async () => {
+        const exec = makeExec([
+            [
+                { documentId: '123', assetCount: 1 },
+                { documentId: '2147483647', assetCount: 1 }
+            ]
+        ])
+
+        await expect(
+            listPlayCanvasAssetsByEditorDocumentIds(exec, 'mhb_a1b2c3d4e5f67890abcdef1234567890_b1', 'project-1', [123, 2_147_483_647])
+        ).resolves.toEqual([123, 2_147_483_647])
+
+        const [sql, params] = jest.mocked(exec.query).mock.calls[0] ?? []
+        expect(String(sql)).toContain("metadata->>'editorDocumentId' = ANY($2::text[])")
+        expect(String(sql)).toContain('_upl_deleted = false')
+        expect(String(sql)).toContain('_mhb_deleted = false')
+        expect(params).toEqual(['project-1', ['123', '2147483647']])
+    })
+
+    it('fails closed when persisted Editor document ids collide', async () => {
+        const exec = makeExec([[{ documentId: '123', assetCount: 2 }]])
+
+        await expect(
+            listPlayCanvasAssetsByEditorDocumentIds(exec, 'mhb_a1b2c3d4e5f67890abcdef1234567890_b1', 'project-1', [123])
+        ).rejects.toThrow('PlayCanvas Editor asset document identity is ambiguous')
+    })
+
     it('casts UUID asset ids before soft-deleting editor assets', async () => {
         const assetId = '019e8afa-0000-7000-8000-000000000001'
-        const exec = makeExec([[{ id: assetId, file_ref: null }]])
+        const exec = makeExec([[], [{ id: assetId, file_ref: null }]])
 
         await expect(
             deletePlayCanvasAssetsByIds(
@@ -62,14 +124,14 @@ describe('playCanvasProjectsStore', () => {
             )
         ).resolves.toEqual([{ id: assetId, file_ref: null }])
 
-        const [sql, params] = jest.mocked(exec.query).mock.calls[0] ?? []
+        const [sql, params] = jest.mocked(exec.query).mock.calls.at(-1) ?? []
         expect(String(sql)).toContain('id = ANY($2::uuid[])')
         expect(params).toEqual(['project-1', [assetId], '019e8afa-0000-7000-8000-000000000002'])
     })
 
     it('guards asset deletion with the captured optimistic versions', async () => {
         const assetId = '019e8afa-0000-7000-8000-000000000001'
-        const exec = makeExec([[{ id: assetId, file_ref: null }]])
+        const exec = makeExec([[], [{ id: assetId, file_ref: null }]])
 
         await deletePlayCanvasAssetsByIds(
             exec,
@@ -80,7 +142,7 @@ describe('playCanvasProjectsStore', () => {
             [{ id: assetId, version: 3 }]
         )
 
-        const [sql, params] = jest.mocked(exec.query).mock.calls[0] ?? []
+        const [sql, params] = jest.mocked(exec.query).mock.calls.at(-1) ?? []
         expect(String(sql)).toContain('jsonb_to_recordset($4::jsonb)')
         expect(params).toEqual([
             'project-1',
@@ -88,6 +150,43 @@ describe('playCanvasProjectsStore', () => {
             '019e8afa-0000-7000-8000-000000000002',
             JSON.stringify([{ id: assetId, version: 3 }])
         ])
+    })
+
+    it('soft-deletes script bindings, generated artifacts and script assets before their owning asset', async () => {
+        const assetId = '019e8afa-0000-7000-8000-000000000001'
+        const scriptAssetId = '019e8afa-0000-7000-8000-000000000003'
+        const exec = makeExec([
+            [{ id: scriptAssetId }],
+            [{ id: 'binding-1' }],
+            [{ id: 'artifact-1' }],
+            [{ id: scriptAssetId }],
+            [{ id: 'manifest-1' }],
+            [{ id: assetId, file_ref: null }]
+        ])
+
+        await deletePlayCanvasAssetsByIds(
+            exec,
+            'mhb_a1b2c3d4e5f67890abcdef1234567890_b1',
+            'project-1',
+            [assetId],
+            '019e8afa-0000-7000-8000-000000000002',
+            [{ id: assetId, version: 3 }]
+        )
+
+        const sqlCalls = jest.mocked(exec.query).mock.calls.map(([sql]) => String(sql))
+        expect(sqlCalls[1]).toContain('UPDATE')
+        expect(sqlCalls[1]).toContain('_mhb_playcanvas_scene_script_bindings')
+        expect(sqlCalls[2]).toContain('_mhb_playcanvas_generated_artifacts')
+        expect(sqlCalls[3]).toContain('_mhb_playcanvas_script_assets')
+        expect(sqlCalls[4]).toContain('published = false')
+        expect(sqlCalls[5]).toContain('UPDATE')
+        expect(sqlCalls[5]).toContain('_mhb_playcanvas_assets')
+        // Every PostgreSQL placeholder used by the cascade must be bound;
+        // mocked stores otherwise hide `$3`-with-two-params mistakes.
+        for (const [sql, params] of jest.mocked(exec.query).mock.calls) {
+            const maximumPlaceholder = Math.max(...Array.from(String(sql).matchAll(/\$(\d+)/g), (match) => Number(match[1])))
+            expect(params?.length ?? 0).toBeGreaterThanOrEqual(maximumPlaceholder)
+        }
     })
 
     it('soft-deletes a project and its dependent PlayCanvas rows', async () => {
@@ -584,6 +683,44 @@ describe('playCanvasProjectsStore', () => {
         expect(jest.mocked(exec.query).mock.calls[0]?.[1]).toEqual(['project-1', '018f8a78-7b8f-7c1d-a111-222233334445'])
     })
 
+    it('soft-deletes scene script bindings with project scope, optimistic version confirmation, and RETURNING', async () => {
+        const schema = 'mhb_a1b2c3d4e5f67890abcdef1234567890_b1'
+        const bindingId = '019e8afa-0000-7000-8000-000000000001'
+        const sceneId = '019e8afa-0000-7000-8000-000000000002'
+        const userId = '019e8afa-0000-7000-8000-000000000003'
+        const exec = makeExec([[{ id: bindingId }]])
+
+        await expect(softDeletePlayCanvasSceneScriptBinding(exec, schema, 'project-1', sceneId, bindingId, 4, userId)).resolves.toBe(true)
+
+        const [sql, params] = jest.mocked(exec.query).mock.calls[0] ?? []
+        expect(String(sql)).toContain('UPDATE')
+        expect(String(sql)).toContain('_mhb_playcanvas_scene_script_bindings')
+        expect(String(sql)).toContain('s.project_id = $1')
+        expect(String(sql)).toContain('b.scene_id = $2')
+        expect(String(sql)).toContain('b.id = $3')
+        expect(String(sql)).toContain('b._upl_version = $4')
+        expect(String(sql)).toContain('b._upl_deleted = false')
+        expect(String(sql)).toContain('b._mhb_deleted = false')
+        expect(String(sql)).toContain('RETURNING b.id')
+        expect(params).toEqual(['project-1', sceneId, bindingId, 4, userId])
+    })
+
+    it('returns false when a scene script binding optimistic delete confirms zero rows', async () => {
+        const exec = makeExec([[]])
+
+        await expect(
+            softDeletePlayCanvasSceneScriptBinding(
+                exec,
+                'mhb_a1b2c3d4e5f67890abcdef1234567890_b1',
+                'project-1',
+                'scene-1',
+                'binding-1',
+                4,
+                'user-1'
+            )
+        ).resolves.toBe(false)
+    })
+
     it('guards child PlayCanvas upserts against cross-project conflict ownership changes', async () => {
         const exec = makeExec()
         const schema = 'mhb_a1b2c3d4e5f67890abcdef1234567890_b1'
@@ -659,6 +796,10 @@ describe('playCanvasProjectsStore', () => {
         expect(sqlCalls[2]).toContain('current_asset.project_id = $2')
         expect(sqlCalls[0]).toContain('$13::integer IS NULL')
         expect(sqlCalls[1]).toContain('$13::integer IS NULL')
+        expect(sqlCalls[1]).toContain('duplicate_binding.script_asset_id = $5')
+        expect(sqlCalls[1]).toContain('duplicate_binding.id <> $1')
+        expect(sqlCalls[1]).toContain('."_mhb_playcanvas_scene_script_bindings".scene_id = $3')
+        expect(sqlCalls[1]).toContain('."_mhb_playcanvas_scene_script_bindings".script_asset_id = $5')
         expect(sqlCalls[2]).toContain('$19::integer IS NULL')
         expect(jest.mocked(exec.query).mock.calls[0]?.[1]?.[12]).toBeNull()
         expect(jest.mocked(exec.query).mock.calls[1]?.[1]?.[12]).toBeNull()

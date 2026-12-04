@@ -76,13 +76,13 @@ export const workspaceSettingAddressSchema = z
     .strict()
 export type WorkspaceSettingAddress = z.infer<typeof workspaceSettingAddressSchema>
 
-export const applicationWorkspaceOverridePolicySchema = z
+export const applicationWorkspaceOverridePolicyObjectSchema = z
     .object({
         allowedAddresses: z.array(workspaceSettingAddressSchema).default([]),
         lockedAddresses: z.array(workspaceSettingAddressSchema).default([])
     })
     .strict()
-    .default({})
+export const applicationWorkspaceOverridePolicySchema = applicationWorkspaceOverridePolicyObjectSchema.prefault({})
 export type ApplicationWorkspaceOverridePolicy = z.infer<typeof applicationWorkspaceOverridePolicySchema>
 
 export const unifiedApplicationSettingsSchema = z
@@ -98,7 +98,7 @@ export const unifiedApplicationSettingsSchema = z
         schemaDiffLocalizedLabels: z.boolean().optional(),
         learningContent: applicationLearningContentSettingsSchema.optional(),
         rolePolicies: applicationRolePolicySettingsSchema.optional(),
-        workspaceOverrides: applicationWorkspaceOverridePolicySchema.optional()
+        workspaceOverrides: applicationWorkspaceOverridePolicyObjectSchema.optional()
     })
     .strict()
 export type UnifiedApplicationSettings = z.infer<typeof unifiedApplicationSettingsSchema>

@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
 import { compileModuleSource, compileScriptAssetEsm } from './compiler'
 
 const createInput = (sourceCode: string, overrides: Record<string, unknown> = {}) => ({
@@ -18,6 +21,32 @@ const createLibraryInput = (sourceCode: string, overrides: Record<string, unknow
         capabilities: ['metadata.read'],
         ...overrides
     })
+
+const createNeighborCheckoutFixture = (): string => {
+    const cwd = mkdtempSync(path.join(os.tmpdir(), 'universo-neighbor-checkout-'))
+    const sdkDir = path.join(cwd, 'node_modules', '@universo-react', 'extension-sdk')
+    mkdirSync(sdkDir, { recursive: true })
+    writeFileSync(
+        path.join(sdkDir, 'package.json'),
+        JSON.stringify({ name: '@universo-react/extension-sdk', version: '0.0.0', main: 'index.js' })
+    )
+    writeFileSync(
+        path.join(sdkDir, 'index.js'),
+        `class ExtensionModule { static neighborCheckout = 'neighbor-checkout-sdk' }
+class SharedLibraryModule {}
+const decorator = () => () => undefined
+module.exports = {
+    ExtensionModule,
+    SharedLibraryModule,
+    AtClient: decorator,
+    AtServer: decorator,
+    AtServerAndClient: decorator,
+    OnEvent: decorator
+}
+`
+    )
+    return cwd
+}
 
 const VALID_SOURCE = `import { ExtensionModule, AtClient, AtServer } from '@universo-react/extension-sdk'
 
@@ -194,6 +223,33 @@ export default class TsxWidgetModule extends ExtensionModule {
         )
     })
 
+    it('bundles the pinned neutral contracts Extension SDK import', async () => {
+        const artifact = await compileModuleSource(
+            createInput(`import { ExtensionModule, OnEvent } from '@teknokomo/platformo-react-contracts/extension-sdk'
+
+export default class ContractsPostingModule extends ExtensionModule {
+    @OnEvent('beforePost')
+    async buildMovements() {
+        return { movements: [] }
+    }
+}
+`)
+        )
+
+        expect(artifact.manifest.methods).toEqual([{ name: 'buildMovements', target: 'server', eventName: 'beforePost' }])
+        expect(artifact.serverBundle).not.toMatch(/(?:from\s*|require\(\s*)['"]@teknokomo\/platformo-react-contracts/u)
+        expect(artifact.clientBundle).not.toMatch(/(?:from\s*|require\(\s*)['"]@teknokomo\/platformo-react-contracts/u)
+        expect(artifact.manifest.packageImports ?? []).toEqual([])
+    })
+
+    it('rejects unapproved neutral contracts package subpaths', async () => {
+        await expect(
+            compileModuleSource(
+                createInput(`import { ExtensionModule } from '@teknokomo/platformo-react-contracts/extension-sdk/private'\n${VALID_SOURCE}`)
+            )
+        ).rejects.toThrow(/unsupported imports: "@teknokomo\/platformo-react-contracts\/extension-sdk\/private"/)
+    })
+
     it('externalizes declared executable package imports and records them in the manifest', async () => {
         const artifact = await compileModuleSource(
             createInput(
@@ -227,6 +283,47 @@ export default class TsxWidgetModule extends ExtensionModule {
             }
         ])
         expect(artifact.serverBundle).toContain('@universo-react/colyseus-server')
+    })
+
+    it('compiles fixed-tick movement exports for embedded server modules', async () => {
+        const artifact = await compileModuleSource(
+            createInput(
+                `import { stepFixedTickMovement } from '@universo-react/colyseus-server'
+   import { ExtensionModule, AtServer } from '@universo-react/extension-sdk'
+
+   export default class MovementModule extends ExtensionModule {
+       @AtServer()
+       async move() {
+           return stepFixedTickMovement({ position: { x: 0, y: 0, z: 0 }, velocity: { x: 0, y: 0, z: 0 }, target: null, speed: 0 }, 1, {
+               cruiseSpeed: 5,
+               acceleration: 5,
+               deceleration: 5,
+               arrivalRadius: 0.1
+           });
+       }
+   }
+   `,
+                {
+                    allowedPackageImports: [
+                        {
+                            packageName: '@universo-react/colyseus-server',
+                            version: '0.1.0',
+                            targets: ['server']
+                        }
+                    ]
+                }
+            )
+        )
+
+        expect(artifact.manifest.packageImports).toEqual([
+            {
+                packageName: '@universo-react/colyseus-server',
+                version: '0.1.0',
+                targets: ['server']
+            }
+        ])
+        expect(artifact.serverBundle).toContain('stepFixedTickMovement')
+        expect(artifact.clientBundle).not.toContain('@universo-react/colyseus-server')
     })
 
     it('compiles target-specific package imports without resolving them in the opposite bundle', async () => {
@@ -534,9 +631,11 @@ export class FlightControl extends Script {
         expect(artifact.scriptNames).toEqual(['flightControl'])
     })
 
-    it('strips the shared-library SDK marker import while inlining a library module', async () => {
-        const artifact = await compileScriptAssetEsm({
-            sourceCode: `import { Script } from 'playcanvas'
+    it.each(['@universo-react/extension-sdk', '@teknokomo/platformo-react-contracts/extension-sdk'])(
+        'strips the shared-library SDK marker import %s while inlining a library module',
+        async (sdkSpecifier) => {
+            const artifact = await compileScriptAssetEsm({
+                sourceCode: `import { Script } from 'playcanvas'
 import { clampSpeed } from '@shared/flight-math'
 
 export class FlightControl extends Script {
@@ -547,23 +646,24 @@ export class FlightControl extends Script {
     }
 }
 `,
-            diagnosticFileName: 'flight-control.mjs',
-            sharedLibraries: {
-                'flight-math': {
-                    codename: 'flight-math',
-                    sourceCode: `import { SharedLibraryModule } from '@universo-react/extension-sdk'
+                diagnosticFileName: 'flight-control.mjs',
+                sharedLibraries: {
+                    'flight-math': {
+                        codename: 'flight-math',
+                        sourceCode: `import { SharedLibraryModule } from '${sdkSpecifier}'
 
 export const clampSpeed = (value) => Math.min(25, Math.max(0, value))
 
 export default class FlightMathLibrary extends SharedLibraryModule {}`,
-                    diagnosticFileName: 'flight-math.ts'
+                        diagnosticFileName: 'flight-math.ts'
+                    }
                 }
-            }
-        })
+            })
 
-        expect(artifact.code).not.toContain('@universo-react/extension-sdk')
-        expect(artifact.code).toContain('Math.min(25')
-    })
+            expect(artifact.code).not.toContain(sdkSpecifier)
+            expect(artifact.code).toContain('Math.min(25')
+        }
+    )
 
     it('rejects unknown bare imports', async () => {
         await expect(
@@ -572,6 +672,15 @@ export default class FlightMathLibrary extends SharedLibraryModule {}`,
                 diagnosticFileName: 'unsupported-import.mjs'
             })
         ).rejects.toThrow(/Unsupported import in PlayCanvas script asset: "left-pad"/)
+    })
+
+    it('rejects the neutral contracts SDK import in a PlayCanvas script root', async () => {
+        await expect(
+            compileScriptAssetEsm({
+                sourceCode: `import { ExtensionModule } from '@teknokomo/platformo-react-contracts/extension-sdk'\n${validScriptSource}\nvoid ExtensionModule`,
+                diagnosticFileName: 'unsupported-contract-sdk-import.mjs'
+            })
+        ).rejects.toThrow(/Unsupported import in PlayCanvas script asset: "@teknokomo\/platformo-react-contracts\/extension-sdk"/)
     })
 
     it.each(['./private.mjs', '../private.mjs', '/etc/passwd'])('rejects filesystem imports (%s)', async (specifier) => {
@@ -689,5 +798,104 @@ export class Duplicate extends Script {
 
         expect(artifact.code).toContain('// __universo_script_asset__/flightControl.mjs')
         expect(artifact.code).not.toMatch(/^\/\/ (?:\.\.\/)+__universo_script_asset__\//m)
+    })
+})
+
+describe.sequential('compiler working-directory isolation', () => {
+    it('compiles identical module artifacts from different cwd directories without using a neighboring checkout', async () => {
+        const originalCwd = process.cwd()
+        const emptyCwd = mkdtempSync(path.join(os.tmpdir(), 'universo-empty-cwd-'))
+        const neighborCwd = createNeighborCheckoutFixture()
+        const input = createInput(
+            `import { ExtensionModule, AtServer } from '@universo-react/extension-sdk'
+import SharedHelpers from '@shared/shared-helpers'
+
+export default class ExampleModule extends ExtensionModule {
+    @AtServer()
+    async submit() {
+        return SharedHelpers.formatValue('  ok  ')
+    }
+}
+`,
+            {
+                sharedLibraries: {
+                    'shared-helpers': {
+                        codename: 'shared-helpers',
+                        sourceCode: VALID_LIBRARY_SOURCE
+                    }
+                }
+            }
+        )
+
+        try {
+            const compileFrom = async (cwd: string) => {
+                process.chdir(cwd)
+                vi.resetModules()
+                const { compileModuleSource: compile } = await import('./compiler')
+                return compile(input)
+            }
+
+            const baseline = await compileFrom(originalCwd)
+            const fromEmptyCwd = await compileFrom(emptyCwd)
+            const fromNeighborCwd = await compileFrom(neighborCwd)
+
+            expect(fromEmptyCwd).toEqual(baseline)
+            expect(fromNeighborCwd).toEqual(baseline)
+            expect(fromNeighborCwd.serverBundle).not.toContain('neighbor-checkout-sdk')
+            expect(fromNeighborCwd.clientBundle).not.toContain('neighbor-checkout-sdk')
+        } finally {
+            process.chdir(originalCwd)
+            rmSync(emptyCwd, { recursive: true, force: true })
+            rmSync(neighborCwd, { recursive: true, force: true })
+        }
+    })
+
+    it('compiles identical script assets from different cwd directories without using a neighboring checkout', async () => {
+        const originalCwd = process.cwd()
+        const emptyCwd = mkdtempSync(path.join(os.tmpdir(), 'universo-empty-cwd-'))
+        const neighborCwd = createNeighborCheckoutFixture()
+        const input = {
+            sourceCode: `import { Script } from 'playcanvas'
+import { clampSpeed } from '@shared/flight-math'
+
+export class FlightControl extends Script {
+    static scriptName = 'flightControl'
+
+    update(dt) {
+        this.speed = clampSpeed(dt * 100)
+    }
+}
+`,
+            diagnosticFileName: 'flight-control.mjs',
+            sharedLibraries: {
+                'flight-math': {
+                    codename: 'flight-math',
+                    sourceCode: `import { SharedLibraryModule } from '@universo-react/extension-sdk'
+export const clampSpeed = (value) => Math.min(25, Math.max(0, value))
+export default class FlightMathLibrary extends SharedLibraryModule {}`,
+                    diagnosticFileName: 'flight-math.ts'
+                }
+            }
+        }
+
+        try {
+            const compileFrom = async (cwd: string) => {
+                process.chdir(cwd)
+                vi.resetModules()
+                const { compileScriptAssetEsm: compile } = await import('./compiler')
+                return compile(input)
+            }
+
+            const baseline = await compileFrom(originalCwd)
+            const fromEmptyCwd = await compileFrom(emptyCwd)
+            const fromNeighborCwd = await compileFrom(neighborCwd)
+
+            expect(fromEmptyCwd).toEqual(baseline)
+            expect(fromNeighborCwd).toEqual(baseline)
+        } finally {
+            process.chdir(originalCwd)
+            rmSync(emptyCwd, { recursive: true, force: true })
+            rmSync(neighborCwd, { recursive: true, force: true })
+        }
     })
 })

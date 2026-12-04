@@ -26,6 +26,22 @@ import {
 } from './playCanvasProjectsStore'
 
 import { PlayCanvasProjectsServicePublication } from './playCanvasProjectsServicePublication'
+import { assertEditorAssetName } from './playCanvasProjectsServiceAssetHelpers'
+import {
+    deletePlayCanvasSourceFileScriptAssets,
+    persistPlayCanvasSourceFileScriptWrite,
+    preparePlayCanvasSourceFileScriptWrite,
+    writePlayCanvasSourceLinkedAssetFiles,
+    type WrittenPlayCanvasSourceLinkedAsset
+} from './playCanvasProjectsServiceSourceFileScripts'
+import {
+    hasReadyPlayCanvasFileReference,
+    notReadyFileReference,
+    readyFileReference,
+    resolvePlayCanvasFileReferenceOutcome,
+    stagePlayCanvasFileDeleteWithOutcome,
+    writePlayCanvasFileWithOutcome
+} from './playCanvasProjectsServiceTransactionOutcomes'
 import {
     COMPATIBILITY_SOURCEFILE_WRITE_COMMAND_TYPE,
     COMPATIBILITY_SOURCEFILE_DELETE_COMMAND_TYPE,
@@ -109,9 +125,19 @@ export class PlayCanvasProjectsServiceSourceFiles extends PlayCanvasProjectsServ
         },
         userId: string
     ): Promise<PlayCanvasEditorCompatibilitySourceFileDocument> {
-        return this.runProjectLifecycleLocked(metahubId, projectId, (executor) =>
-            this.writeEditorCompatibilitySourceFileUnlocked(metahubId, projectId, sourceFileId, input, userId, executor)
+        const writtenLinkedAssets: WrittenPlayCanvasSourceLinkedAsset[] = []
+        const result = await this.runProjectLifecycleLocked(metahubId, projectId, (executor) =>
+            this.writeEditorCompatibilitySourceFileUnlocked(
+                metahubId,
+                projectId,
+                sourceFileId,
+                input,
+                userId,
+                executor,
+                writtenLinkedAssets
+            )
         )
+        return result
     }
 
     protected async writeEditorCompatibilitySourceFileUnlocked(
@@ -126,7 +152,8 @@ export class PlayCanvasProjectsServiceSourceFiles extends PlayCanvasProjectsServ
             expectedCurrentChecksum?: string | null
         },
         userId: string,
-        executor: DbExecutor
+        executor: DbExecutor,
+        writtenLinkedAssets: WrittenPlayCanvasSourceLinkedAsset[]
     ): Promise<PlayCanvasEditorCompatibilitySourceFileDocument> {
         const schemaName = await this.resolveSchemaName(metahubId)
         await this.requireProject(schemaName, projectId, executor)
@@ -205,6 +232,9 @@ export class PlayCanvasProjectsServiceSourceFiles extends PlayCanvasProjectsServ
 
         let mutationCommitted = false
         let replayClaimReleased = false
+        let preparedMetadataVersion: number | null = null
+        let previousSourceFile: PlayCanvasSourceFile | null = null
+        const scope = { metahubId, branchSlug: schemaName }
         const releaseReplayClaim = async () => {
             if (replayClaimReleased) return
             replayClaimReleased = true
@@ -212,21 +242,33 @@ export class PlayCanvasProjectsServiceSourceFiles extends PlayCanvasProjectsServ
         }
         try {
             const existing = await findPlayCanvasSourceFileByStableId(executor, schemaName, projectId, stableSourceFileId)
+            previousSourceFile = existing
             const existingSourcePath = existing ? this.assertSourceFileReference(projectId, existing.file)?.path ?? null : null
-            if (existing && existingSourcePath !== sourcePath) {
-                throw new MetahubValidationError('PlayCanvas sourcefile path changes are not supported for existing sourcefile ids', {
-                    messageCode: 'playcanvas.files.sourcefile.pathChangeUnsupported',
-                    sourceFileId: stableSourceFileId,
-                    existingSourcePath,
-                    sourcePath
-                })
-            }
+            const requestedName = input.name?.trim() ? assertEditorAssetName(input.name) : null
+            const name =
+                existing && existingSourcePath === sourcePath
+                    ? requestedName ?? existing.name
+                    : requestedName ?? getEditorSourceFileName(stableSourceFileId, sourcePath)
+            const prepared = await preparePlayCanvasSourceFileScriptWrite({
+                executor,
+                schemaName,
+                projectId,
+                stableSourceFileId,
+                sourcePath,
+                content: input.content,
+                scope,
+                fileService: this.fileService
+            })
             const sourceFileIdForStorage = existing?.id ?? generateUuidV7()
-            const name = existing?.name ?? getEditorSourceFileName(stableSourceFileId, input.path, input.name)
+            // During a rename the durable row keeps pointing at the old path
+            // until the new bytes are written and committed. A crash therefore
+            // leaves either the old complete file or a safe orphaned new file,
+            // never a metadata row whose only file path is missing.
+            const metadataSourcePath = existing && existingSourcePath && existingSourcePath !== sourcePath ? existingSourcePath : sourcePath
             const initialFile = {
                 provider: 'local',
                 root: PLAYCANVAS_PROJECT_FILE_ROOT,
-                path: sourcePath,
+                path: metadataSourcePath,
                 hash: existing?.file.hash ?? input.expectedCurrentChecksum ?? null,
                 size: existing?.file.size ?? null,
                 mime: existing?.file.mime ?? 'text/javascript',
@@ -243,11 +285,11 @@ export class PlayCanvasProjectsServiceSourceFiles extends PlayCanvasProjectsServ
                     name,
                     virtualPath: [name],
                     file: initialFile,
-                    scriptKind: 'esm',
+                    scriptKind: existing?.scriptKind ?? 'esm',
                     checksum: initialFile.hash ?? null,
-                    parsedAttributes: existing?.parsedAttributes ?? {},
+                    parsedAttributes: prepared.parsed.parsedAttributes,
                     parseStatus: 'missing',
-                    parseDiagnostics: existing?.parseDiagnostics ?? null,
+                    parseDiagnostics: prepared.parsed.parseDiagnostics,
                     publish: existing?.publish ?? true,
                     expectedVersion: existing?.version
                 },
@@ -256,78 +298,157 @@ export class PlayCanvasProjectsServiceSourceFiles extends PlayCanvasProjectsServ
             if (!metadata) {
                 throw this.metadataUpdateError(projectId, sourcePath)
             }
-            const scope = { metahubId, branchSlug: schemaName }
+            preparedMetadataVersion = metadata.version
             const previous = await this.readFileForRollback(scope, sourcePath)
+            let finalMime = initialFile.mime ?? 'text/javascript'
+            let oldSourceFileChecksum: string | null = null
             let written: { sourcePath: string; checksum: string; size: number; mime: string | null }
-            try {
-                written = await this.fileService.write(scope, sourcePath, Buffer.from(input.content, 'utf8'), {
-                    expectedChecksum: null,
-                    expectedCurrentChecksum: input.expectedCurrentChecksum ?? null,
-                    mime: 'text/javascript'
-                })
-            } catch (error) {
-                await this.markSourceFileMetadataMissingAfterWriteFailure(
-                    schemaName,
-                    projectId,
+            if (existing && existingSourcePath && existingSourcePath !== sourcePath) {
+                if (input.expectedCurrentChecksum === null) {
+                    throw new MetahubValidationError('Current file checksum does not match', {
+                        messageCode: 'playcanvas.files.path.currentChecksumMismatch',
+                        expectedCurrentChecksum: null,
+                        actualCurrentChecksum: existing.file.hash,
+                        sourceFileId: stableSourceFileId
+                    })
+                }
+                const previousSource = await this.readFileForRollback(scope, existingSourcePath)
+                const expectedChecksum = input.expectedCurrentChecksum ?? existing.file.hash
+                if (!previousSource.exists || !expectedChecksum || previousSource.file.checksum !== expectedChecksum) {
+                    throw new MetahubValidationError('Current file checksum does not match', {
+                        messageCode: 'playcanvas.files.path.currentChecksumMismatch',
+                        expectedCurrentChecksum: expectedChecksum ?? null,
+                        actualCurrentChecksum: previousSource.exists ? previousSource.file.checksum : null,
+                        sourceFileId: stableSourceFileId
+                    })
+                }
+                oldSourceFileChecksum = previousSource.file.checksum
+                // Keep the old path intact until the new metadata is durable.
+                written = await writePlayCanvasFileWithOutcome({
+                    executor,
+                    fileService: this.fileService,
+                    scope,
                     sourcePath,
-                    stableSourceFileId,
-                    userId,
-                    existing ?? null,
-                    metadata.version,
-                    executor
-                )
-                throw error
+                    content: Buffer.from(input.content, 'utf8'),
+                    options: { expectedChecksum: null, expectedCurrentChecksum: null, mime: 'text/javascript' },
+                    previous,
+                    operation: 'sourcefile-path-write',
+                    resolveUnknown: (recoveryExecutor, writtenChecksum) =>
+                        resolvePlayCanvasFileReferenceOutcome(
+                            recoveryExecutor,
+                            schemaName,
+                            projectId,
+                            [readyFileReference(existingSourcePath, previousSource.file.checksum), notReadyFileReference(sourcePath)],
+                            [notReadyFileReference(existingSourcePath), readyFileReference(sourcePath, writtenChecksum)]
+                        )
+                })
+            } else {
+                written = await writePlayCanvasFileWithOutcome({
+                    executor,
+                    fileService: this.fileService,
+                    scope,
+                    sourcePath,
+                    content: Buffer.from(input.content, 'utf8'),
+                    options: {
+                        expectedChecksum: null,
+                        expectedCurrentChecksum: input.expectedCurrentChecksum ?? null,
+                        mime: 'text/javascript'
+                    },
+                    previous,
+                    operation: 'sourcefile-write',
+                    resolveUnknown: (recoveryExecutor, writtenChecksum, beforeImage) =>
+                        resolvePlayCanvasFileReferenceOutcome(
+                            recoveryExecutor,
+                            schemaName,
+                            projectId,
+                            [
+                                beforeImage.exists
+                                    ? readyFileReference(sourcePath, beforeImage.file.checksum)
+                                    : notReadyFileReference(sourcePath)
+                            ],
+                            [readyFileReference(sourcePath, writtenChecksum)]
+                        )
+                })
             }
-            const finalMime = written.mime ?? 'text/javascript'
+            finalMime = written.mime ?? 'text/javascript'
+            await writePlayCanvasSourceLinkedAssetFiles({
+                executor,
+                schemaName,
+                projectId,
+                content: input.content,
+                scope,
+                fileService: this.fileService,
+                assetWrites: prepared.assetWrites,
+                writtenAssets: writtenLinkedAssets
+            })
             const finalFile = {
                 ...initialFile,
+                path: sourcePath,
                 hash: written.checksum,
                 size: written.size,
                 mime: finalMime,
                 status: 'ready'
             } satisfies PlayCanvasSourceFile['file']
-            try {
-                const finalized = await upsertPlayCanvasSourceFile(
-                    executor,
-                    schemaName,
-                    projectId,
-                    {
-                        id: metadata.id,
-                        stableSourceFileId,
-                        name,
-                        virtualPath: [name],
-                        file: finalFile,
-                        scriptKind: metadata.scriptKind,
-                        checksum: written.checksum,
-                        parsedAttributes: metadata.parsedAttributes,
-                        parseStatus: 'ready',
-                        parseDiagnostics: metadata.parseDiagnostics,
-                        publish: metadata.publish,
-                        expectedVersion: metadata.version
-                    },
-                    userId
-                )
-                if (finalized) {
-                    mutationCommitted = true
-                }
-            } finally {
-                if (!mutationCommitted) {
-                    await this.markSourceFileMetadataMissingAfterWriteFailure(
-                        schemaName,
-                        projectId,
-                        sourcePath,
-                        stableSourceFileId,
-                        userId,
-                        existing ?? null,
-                        metadata.version,
-                        executor
-                    )
-                }
-            }
-            if (!mutationCommitted) {
-                await this.rollbackFileWrite(scope, sourcePath, written.checksum, previous, finalMime)
+            const finalized = await upsertPlayCanvasSourceFile(
+                executor,
+                schemaName,
+                projectId,
+                {
+                    id: metadata.id,
+                    stableSourceFileId,
+                    name,
+                    virtualPath: [name],
+                    file: finalFile,
+                    scriptKind: metadata.scriptKind,
+                    checksum: written.checksum,
+                    parsedAttributes: prepared.parsed.parsedAttributes,
+                    parseStatus: prepared.parsed.parseStatus,
+                    parseDiagnostics: prepared.parsed.parseDiagnostics,
+                    publish: metadata.publish,
+                    expectedVersion: metadata.version
+                },
+                userId
+            )
+            if (!finalized) {
                 throw this.metadataUpdateError(projectId, sourcePath)
             }
+            preparedMetadataVersion = finalized.version
+            await persistPlayCanvasSourceFileScriptWrite({
+                executor,
+                schemaName,
+                projectId,
+                prepared,
+                writtenAssets: writtenLinkedAssets,
+                userId
+            })
+            if (existingSourcePath && existingSourcePath !== sourcePath && oldSourceFileChecksum) {
+                const oldFileStillReferenced = await hasReadyPlayCanvasFileReference(executor, schemaName, projectId, existingSourcePath)
+                if (!oldFileStillReferenced) {
+                    const staged = await stagePlayCanvasFileDeleteWithOutcome({
+                        executor,
+                        fileService: this.fileService,
+                        scope,
+                        sourcePath: existingSourcePath,
+                        expectedChecksum: oldSourceFileChecksum,
+                        operation: 'sourcefile-old-path-delete',
+                        resolveUnknown: (recoveryExecutor) =>
+                            resolvePlayCanvasFileReferenceOutcome(
+                                recoveryExecutor,
+                                schemaName,
+                                projectId,
+                                [readyFileReference(existingSourcePath, oldSourceFileChecksum!)],
+                                [notReadyFileReference(existingSourcePath)]
+                            )
+                    })
+                    if (!staged) {
+                        throw new MetahubValidationError('PlayCanvas sourcefile old path changed before cleanup', {
+                            messageCode: 'playcanvas.files.path.currentChecksumMismatch',
+                            sourceFileId: stableSourceFileId
+                        })
+                    }
+                }
+            }
+            mutationCommitted = true
             const response = {
                 id: stableSourceFileId,
                 path: written.sourcePath,
@@ -347,18 +468,13 @@ export class PlayCanvasProjectsServiceSourceFiles extends PlayCanvasProjectsServ
                 })
             } catch (error) {
                 if (typeof this.exec.transaction === 'function') {
-                    // The surrounding lifecycle transaction will roll back the
-                    // metadata. Restore the physical bytes before it exits so
-                    // a completion-write failure cannot strand an orphan file.
                     mutationCommitted = false
-                    await this.rollbackFileWrite(scope, sourcePath, written.checksum, previous, finalMime).catch(() => undefined)
                 }
                 throw error
             }
             if (!completed) {
                 if (typeof this.exec.transaction === 'function') {
                     mutationCommitted = false
-                    await this.rollbackFileWrite(scope, sourcePath, written.checksum, previous, finalMime).catch(() => undefined)
                 }
                 throw new MetahubDomainError({
                     message: 'PlayCanvas Editor compatibility sourcefile write replay response could not be recorded',
@@ -373,7 +489,22 @@ export class PlayCanvasProjectsServiceSourceFiles extends PlayCanvasProjectsServ
             return response
         } catch (error) {
             if (!mutationCommitted) {
-                await releaseReplayClaim()
+                try {
+                    if (preparedMetadataVersion !== null) {
+                        await this.markSourceFileMetadataMissingAfterWriteFailure(
+                            schemaName,
+                            projectId,
+                            sourcePath,
+                            stableSourceFileId,
+                            userId,
+                            previousSourceFile,
+                            preparedMetadataVersion,
+                            executor
+                        ).catch(() => undefined)
+                    }
+                } finally {
+                    await releaseReplayClaim()
+                }
             }
             throw error
         }
@@ -407,6 +538,14 @@ export class PlayCanvasProjectsServiceSourceFiles extends PlayCanvasProjectsServ
         }
         const schemaName = await this.resolveSchemaName(metahubId)
         await this.requireProject(schemaName, projectId, executor)
+        if (typeof executor.transaction !== 'function') {
+            throw new MetahubDomainError({
+                message: 'PlayCanvas Editor sourcefile deletion requires a transactional database executor',
+                statusCode: 503,
+                code: 'SCHEMA_SYNC_FAILED',
+                details: { messageCode: 'playcanvas.editorCompatibility.sourcefileDeleteTransactionRequired', projectId }
+            })
+        }
         const stableSourceFileId = normalizeEditorSourceFileStableId(sourceFileId)
         const sessionService = new PlayCanvasEditorBridgeSessionService()
         const replayInput = {
@@ -486,8 +625,7 @@ export class PlayCanvasProjectsServiceSourceFiles extends PlayCanvasProjectsServ
             }
             const scope = { metahubId, branchSlug: schemaName }
             const previous = await this.readFileForRollback(scope, safePath)
-            const physicallyDeleted = await this.fileService.deleteIfCurrentChecksum(scope, safePath, input.expectedCurrentChecksum)
-            if (!physicallyDeleted) {
+            if (!previous.exists || previous.file.checksum !== input.expectedCurrentChecksum) {
                 throw new MetahubValidationError('Current file checksum does not match', {
                     messageCode: 'playcanvas.files.path.currentChecksumMismatch',
                     expectedCurrentChecksum: input.expectedCurrentChecksum,
@@ -503,8 +641,40 @@ export class PlayCanvasProjectsServiceSourceFiles extends PlayCanvasProjectsServ
                 sourceFile.version
             )
             if (!deleted) {
-                await this.rollbackPhysicalDelete(scope, safePath, previous, sourceFile.file.mime)
                 throw this.metadataUpdateError(projectId, sourcePath)
+            }
+            await deletePlayCanvasSourceFileScriptAssets({
+                executor,
+                schemaName,
+                projectId,
+                stableSourceFileId,
+                userId,
+                scope,
+                fileService: this.fileService
+            })
+            if (!(await hasReadyPlayCanvasFileReference(executor, schemaName, projectId, safePath))) {
+                const staged = await stagePlayCanvasFileDeleteWithOutcome({
+                    executor,
+                    fileService: this.fileService,
+                    scope,
+                    sourcePath: safePath,
+                    expectedChecksum: input.expectedCurrentChecksum,
+                    operation: 'sourcefile-delete',
+                    resolveUnknown: (recoveryExecutor) =>
+                        resolvePlayCanvasFileReferenceOutcome(
+                            recoveryExecutor,
+                            schemaName,
+                            projectId,
+                            [readyFileReference(safePath, input.expectedCurrentChecksum!)],
+                            [notReadyFileReference(safePath)]
+                        )
+                })
+                if (!staged) {
+                    throw new MetahubValidationError('PlayCanvas sourcefile checksum changed before deletion', {
+                        messageCode: 'playcanvas.files.path.currentChecksumMismatch',
+                        sourceFileId: stableSourceFileId
+                    })
+                }
             }
             mutationCommitted = true
             const response = { id: stableSourceFileId, deleted: true } as const
@@ -518,14 +688,12 @@ export class PlayCanvasProjectsServiceSourceFiles extends PlayCanvasProjectsServ
             } catch (error) {
                 if (typeof this.exec.transaction === 'function') {
                     mutationCommitted = false
-                    await this.rollbackPhysicalDelete(scope, safePath, previous, sourceFile.file.mime).catch(() => undefined)
                 }
                 throw error
             }
             if (!completed) {
                 if (typeof this.exec.transaction === 'function') {
                     mutationCommitted = false
-                    await this.rollbackPhysicalDelete(scope, safePath, previous, sourceFile.file.mime).catch(() => undefined)
                 }
                 throw new MetahubDomainError({
                     message: 'PlayCanvas Editor compatibility sourcefile delete replay response could not be recorded',

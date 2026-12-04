@@ -1,5 +1,6 @@
 import type { IncomingMessage } from 'node:http'
 import { WebSocketServer, type WebSocket } from 'ws'
+import { onSocketClose } from './socketClose.js'
 import type ShareDB from 'sharedb'
 import type { PlayCanvasEditorCompatibilityTokenClaims } from '@universo-react/types'
 import type {
@@ -21,6 +22,7 @@ export const createPlayCanvasEditorFullBootRuntime = (context: RealtimeRuntimeAt
         assertPlayCanvasEditorRealtimeWorkerTopology,
         PLAYCANVAS_EDITOR_REALTIME_ASSET_RECONCILIATION_INTERVAL_MS,
         createRealtimeScopeKey,
+        createPlayCanvasEditorNumericIds,
         realtimeProjectScopeKey,
         sendMessengerEvent,
         captureRealtimeAssetDocumentGrantVersions,
@@ -48,15 +50,19 @@ export const createPlayCanvasEditorFullBootRuntime = (context: RealtimeRuntimeAt
         clearPipelineReplayRegistry,
         createScopedShareDbBackend,
         registerRealtimeAssetDocumentSeeder,
+        registerRealtimeSceneDocumentSeeder,
+        seedShareDbDocument,
         seedShareDbAssetDocumentsInBatches,
         addAllowedShareDbDocumentKeys,
-        hasCurrentFullBootAuthorization
+        hasCurrentFullBootAuthorization,
+        logRealtimeWarning
     } = context
     const attachPlayCanvasEditorFullBootRuntime = (deps: PlayCanvasEditorRealtimeRuntimeDeps): PlayCanvasEditorRealtimeRuntimeHandle => {
         assertPlayCanvasEditorRealtimeWorkerTopology()
         const basePath = normalizeUpgradeBasePath(deps.basePath)
         const backends = new Map<string, ShareDB>()
         const unregisterAssetDocumentSeeders = new Map<ShareDB, () => void>()
+        const unregisterSceneDocumentSeeders = new Map<ShareDB, () => void>()
         const backendAuthorizationChecks = new WeakMap<ShareDB, Set<() => Promise<boolean>>>()
         const backendSocketCounts = new Map<string, number>()
         const backendEvictionTimers = new Map<string, NodeJS.Timeout>()
@@ -86,7 +92,7 @@ export const createPlayCanvasEditorFullBootRuntime = (context: RealtimeRuntimeAt
         const trackAuthenticatedSocket = (socket: WebSocket): void => {
             pendingUpgradeSockets.delete(socket)
             authenticatedSockets.add(socket)
-            socket.once('close', () => authenticatedSockets.delete(socket))
+            onSocketClose(socket, () => authenticatedSockets.delete(socket))
         }
         const releaseBackendSocket = (key: string): void => {
             const nextCount = Math.max(0, (backendSocketCounts.get(key) ?? 1) - 1)
@@ -105,6 +111,8 @@ export const createPlayCanvasEditorFullBootRuntime = (context: RealtimeRuntimeAt
                 const unregister = unregisterAssetDocumentSeeders.get(backend)
                 unregister?.()
                 unregisterAssetDocumentSeeders.delete(backend)
+                unregisterSceneDocumentSeeders.get(backend)?.()
+                unregisterSceneDocumentSeeders.delete(backend)
                 const close = (backend as ShareDB & { close?: (callback: (error?: Error) => void) => void }).close
                 if (typeof close === 'function') {
                     close.call(backend, () => undefined)
@@ -120,7 +128,7 @@ export const createPlayCanvasEditorFullBootRuntime = (context: RealtimeRuntimeAt
                 backendEvictionTimers.delete(key)
             }
             backendSocketCounts.set(key, (backendSocketCounts.get(key) ?? 0) + 1)
-            socket.once('close', () => releaseBackendSocket(key))
+            onSocketClose(socket, () => releaseBackendSocket(key))
         }
         const stopAssetReconciliationScope = (scope: AssetReconciliationScope): void => {
             if (!scope.active) return
@@ -257,7 +265,7 @@ export const createPlayCanvasEditorFullBootRuntime = (context: RealtimeRuntimeAt
                 projectScopes.add(scope)
             }
             scope.sockets.add(socket)
-            socket.once('close', () => {
+            onSocketClose(socket, () => {
                 scope?.sockets.delete(socket)
                 if (scope?.sockets.size === 0) stopAssetReconciliationScope(scope)
             })
@@ -310,7 +318,7 @@ export const createPlayCanvasEditorFullBootRuntime = (context: RealtimeRuntimeAt
             }
             const expiryTimer = setTimeout(() => closeUnauthorized(socket, 'playcanvasEditor.fullBoot.tokenExpired'), ttl)
             authTimers.set(socket, expiryTimer)
-            socket.once('close', () => {
+            onSocketClose(socket, () => {
                 if (activeSocketKeys.get(key) === socket) {
                     activeSocketKeys.delete(key)
                 }
@@ -349,13 +357,47 @@ export const createPlayCanvasEditorFullBootRuntime = (context: RealtimeRuntimeAt
                         seedShareDbAssetDocumentsInBatches(backend, deps.documentPort, claims, documentIds)
                     )
                 )
+                unregisterSceneDocumentSeeders.set(
+                    backend,
+                    registerRealtimeSceneDocumentSeeder(claims.metahubId, claims.projectId, async (sceneId) => {
+                        if (sceneId !== (claims.sceneId ?? claims.projectId)) return
+                        const currentAuthorizationChecks = backendAuthorizationChecks.get(backend)
+                        if (!currentAuthorizationChecks?.size) return
+                        try {
+                            for (const check of currentAuthorizationChecks) {
+                                if (!(await check())) {
+                                    closeRealtimeSocketsForClaims(claims)
+                                    return
+                                }
+                            }
+                            const numericIds = createPlayCanvasEditorNumericIds({
+                                metahubId: claims.metahubId,
+                                projectId: claims.projectId,
+                                sceneId: claims.sceneId ?? claims.projectId,
+                                userId: claims.userId
+                            })
+                            await seedShareDbDocument(backend, {
+                                port: deps.documentPort,
+                                claims,
+                                collection: 'scenes',
+                                documentId: String(numericIds.sceneId)
+                            })
+                        } catch {
+                            // A scene that cannot be refreshed must not remain writable
+                            // through a stale in-memory snapshot. Reconnection rehydrates
+                            // it from the authoritative REST-backed document port.
+                            closeRealtimeSocketsForClaims(claims)
+                            logRealtimeWarning('sceneSnapshotReseedFailed', {})
+                        }
+                    })
+                )
             } else {
                 addAllowedShareDbDocumentKeys(backend, claims)
             }
             const authorizationChecks = backendAuthorizationChecks.get(backend)
             if (authorizationChecks) {
                 authorizationChecks.add(revalidate)
-                socket?.once('close', () => authorizationChecks.delete(revalidate))
+                if (socket) onSocketClose(socket, () => authorizationChecks.delete(revalidate))
             }
             if (socket) trackBackendSocket(key, socket)
             return backend
@@ -381,7 +423,7 @@ export const createPlayCanvasEditorFullBootRuntime = (context: RealtimeRuntimeAt
             try {
                 webSocketServer.handleUpgrade(request, socket, head, (ws) => {
                     pendingUpgradeSockets.add(ws)
-                    ws.once('close', () => {
+                    onSocketClose(ws, () => {
                         pendingUpgradeSockets.delete(ws)
                         releasePendingAuth()
                     })
@@ -468,6 +510,10 @@ export const createPlayCanvasEditorFullBootRuntime = (context: RealtimeRuntimeAt
                     unregister()
                 }
                 unregisterAssetDocumentSeeders.clear()
+                for (const unregister of unregisterSceneDocumentSeeders.values()) {
+                    unregister()
+                }
+                unregisterSceneDocumentSeeders.clear()
                 for (const backend of backends.values()) {
                     clearPipelineReplayRegistry(backend)
                     await new Promise<void>((resolve) => {

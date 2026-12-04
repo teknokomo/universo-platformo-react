@@ -3,15 +3,15 @@ import type { createMetahubHandlerFactory } from '../../shared/createMetahubHand
 import { ActionService } from '../services/ActionService'
 import { EntityTypeService } from '../services/EntityTypeService'
 
-const codenameInputSchema = z.union([z.string().min(1), z.record(z.unknown())])
+const codenameInputSchema = z.union([z.string().min(1), z.record(z.string(), z.unknown())])
 
 const createActionSchema = z
     .object({
         codename: codenameInputSchema,
-        presentation: z.record(z.unknown()).optional(),
+        presentation: z.record(z.string(), z.unknown()).optional(),
         actionType: z.enum(['module', 'builtin']),
         moduleId: z.string().min(1).nullable().optional(),
-        config: z.record(z.unknown()).optional(),
+        config: z.record(z.string(), z.unknown()).optional(),
         sortOrder: z.number().int().min(0).optional()
     })
     .strict()
@@ -19,10 +19,10 @@ const createActionSchema = z
 const updateActionSchema = z
     .object({
         codename: codenameInputSchema.optional(),
-        presentation: z.record(z.unknown()).optional(),
+        presentation: z.record(z.string(), z.unknown()).optional(),
         actionType: z.enum(['module', 'builtin']).optional(),
         moduleId: z.string().min(1).nullable().optional(),
-        config: z.record(z.unknown()).optional(),
+        config: z.record(z.string(), z.unknown()).optional(),
         sortOrder: z.number().int().min(0).optional(),
         expectedVersion: z.number().int().positive().optional()
     })

@@ -747,7 +747,13 @@ const mhbPlayCanvasSceneScriptBindings: SystemTableDef = {
     ],
     indexes: [
         { name: 'idx_mhb_playcanvas_scene_bindings_scene', columns: ['scene_id', 'sort_order'] },
-        { name: 'idx_mhb_playcanvas_scene_bindings_script', columns: ['script_asset_id'] }
+        { name: 'idx_mhb_playcanvas_scene_bindings_script', columns: ['script_asset_id'] },
+        {
+            name: 'idx_mhb_playcanvas_scene_binding_script_active',
+            columns: ['scene_id', 'script_asset_id'],
+            unique: true,
+            where: '_upl_deleted = false AND _mhb_deleted = false'
+        }
     ]
 }
 

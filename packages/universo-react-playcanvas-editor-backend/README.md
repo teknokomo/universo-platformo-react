@@ -4,6 +4,10 @@
 
 The package does not own metahub schemas or storage. It exports route factories and port interfaces; `@universo-react/metahubs-backend` mounts the routes and injects metahub-scoped adapters.
 
+## MMOOMM Extraction Boundary
+
+The backend exposes neutral compatibility DTO validation and routes only. Metahubs-backend owns persistence and atomic script-binding reconciliation. Scene metadata supports localized codename/displayName in the same upsert and replay fingerprint; payload-only callers remain valid.
+
 ## Package Architecture
 
 Following Phase 1 decomposition, the monolithic `index.ts` has been split into dedicated modules:

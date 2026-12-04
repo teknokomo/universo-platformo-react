@@ -113,7 +113,9 @@ describe('public Dashboard renderer', () => {
             'The anonymous Dashboard must use only the credential-free public read transport'
         ).toBe(true)
         expect(screen.queryByRole('button', { name: /create|edit|delete|favorite|settings|save|template/i })).not.toBeInTheDocument()
-    })
+        // Double-rerender navigation under full-suite worker load needs more
+        // than the 5 s default (the same assertion set passes standalone).
+    }, 20_000)
 
     it('rejects an incompatible placement rather than adapting physical IDs', () => {
         const fetcher = vi.fn()
@@ -457,5 +459,6 @@ describe('public Dashboard renderer', () => {
         expect(coursesUrl.searchParams.get('targetKind')).toBe('object')
         expect(coursesUrl.searchParams.get('entityTypeCodename')).toBe('Courses')
         expect(screen.queryByRole('button', { name: /^(?:Create|Add|Edit|Delete|Save)/iu })).not.toBeInTheDocument()
-    })
+        // Full-suite worker load pushes this composition past the 5 s default.
+    }, 20_000)
 })

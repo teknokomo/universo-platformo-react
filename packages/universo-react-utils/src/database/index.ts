@@ -25,6 +25,9 @@ export {
     type CreateDbSessionOptions,
     type DbExecutor,
     type DbSession,
+    type DbTransactionOutcome,
+    type DbTransactionOutcomeHook,
+    type DbTransactionOutcomeStatus,
     type RequestDbContext,
     type RequestWithDbContext,
     type SqlQueryable

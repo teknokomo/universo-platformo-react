@@ -41,7 +41,7 @@ const expectMmoommOverviewHeaderLayout = async (
         exact: true
     })
     const overviewTitle = page.getByRole('heading', {
-        name: locale === 'ru' ? 'Добро пожаловать во Вселенную MMOOMM' : 'Welcome to Universo MMOOMM',
+        name: 'Universo MMOOMM',
         exact: true
     })
 
@@ -75,7 +75,10 @@ const expectMmoommOverviewHeaderLayout = async (
         if (!toolbarBounds) return
         const gapAfterToolbar = actionsBounds.y - (toolbarBounds.y + toolbarBounds.height)
         expect(gapAfterToolbar, `${label}: header should remain within the toolbar's vertical footprint`).toBeGreaterThanOrEqual(-8)
-        expect(gapAfterToolbar, `${label}: header should sit close below the fixed application toolbar`).toBeLessThanOrEqual(16)
+        // 28 px at tablet/mobile since the #931 header offset fixes (the desktop
+        // toolbar is hidden, so only compact viewports measure this gap) — the
+        // contract stays "close below the toolbar, never a large blank band".
+        expect(gapAfterToolbar, `${label}: header should sit close below the fixed application toolbar`).toBeLessThanOrEqual(32)
     }
     const gapBeforeOverview = titleBounds.y - (actionsBounds.y + actionsBounds.height)
     expect(gapBeforeOverview, `${label}: overview should follow the header without a large blank band`).toBeGreaterThanOrEqual(0)
@@ -153,7 +156,7 @@ test.describe('MMOOMM published script-assets runtime parity', () => {
         const contentSourceSelector = overviewBindingDialog.getByRole('combobox', { name: 'Content source', exact: true })
         const contentRecordSelector = overviewBindingDialog.getByRole('combobox', { name: 'Content record', exact: true })
         await expect(contentSourceSelector).toHaveValue('Main')
-        await expect(contentRecordSelector).toHaveValue('Welcome to Universo MMOOMM')
+        await expect(contentRecordSelector).toHaveValue('Universo MMOOMM')
         await expect(overviewBindingDialog.getByRole('button', { name: 'Create content', exact: true })).toBeEnabled()
         await expect(overviewBindingDialog.getByRole('button', { name: 'Edit content', exact: true })).toBeEnabled()
         await testInfo.attach('mmoomm-overview-content-authoring-actions', {
@@ -168,7 +171,7 @@ test.describe('MMOOMM published script-assets runtime parity', () => {
             .getByTestId('localized-inline-row-en')
             .getByRole('textbox', { name: 'Title', exact: true })
         const editedTitle = `MMOOMM edit check ${runManifest.runId}`
-        await expect(editableEnglishTitle).toHaveValue('Welcome to Universo MMOOMM')
+        await expect(editableEnglishTitle).toHaveValue('Universo MMOOMM')
         await editableEnglishTitle.fill(editedTitle)
         const updateRecordResponsePromise = page.waitForResponse((response) => {
             const url = new URL(response.url())
@@ -193,7 +196,7 @@ test.describe('MMOOMM published script-assets runtime parity', () => {
             .getByTestId('localized-inline-row-en')
             .getByRole('textbox', { name: 'Title', exact: true })
         await expect(reopenedEnglishTitle).toHaveValue(editedTitle)
-        await reopenedEnglishTitle.fill('Welcome to Universo MMOOMM')
+        await reopenedEnglishTitle.fill('Universo MMOOMM')
         const restoreRecordResponsePromise = page.waitForResponse((response) => {
             const url = new URL(response.url())
             return (
@@ -205,7 +208,7 @@ test.describe('MMOOMM published script-assets runtime parity', () => {
         await reopenedEditRecordDialog.getByRole('button', { name: 'Save', exact: true }).click()
         expect((await restoreRecordResponsePromise).ok()).toBe(true)
         await expect(reopenedEditRecordDialog).toHaveCount(0)
-        await expect(contentRecordSelector).toHaveValue('Welcome to Universo MMOOMM')
+        await expect(contentRecordSelector).toHaveValue('Universo MMOOMM')
 
         const reopenedOverviewBindingDialog = page
             .getByRole('dialog')
@@ -275,11 +278,11 @@ test.describe('MMOOMM published script-assets runtime parity', () => {
             contentType: 'image/png'
         })
         await persistedRecordSelector.click()
-        await persistedRecordSelector.fill('Welcome to Universo MMOOMM')
-        const originalRecordOption = page.getByRole('option', { name: 'Welcome to Universo MMOOMM', exact: true })
+        await persistedRecordSelector.fill('Universo MMOOMM')
+        const originalRecordOption = page.getByRole('option', { name: 'Universo MMOOMM', exact: true })
         await expect(originalRecordOption).toBeVisible()
         await originalRecordOption.click()
-        await expect(persistedRecordSelector).toHaveValue('Welcome to Universo MMOOMM')
+        await expect(persistedRecordSelector).toHaveValue('Universo MMOOMM')
         const restoreBindingResponsePromise = page.waitForResponse((response) => {
             const url = new URL(response.url())
             return response.request().method() === 'PATCH' && url.pathname.endsWith(`/zone-widget/${overviewTitlePlacement.id}/binding`)
@@ -368,7 +371,7 @@ test.describe('MMOOMM published script-assets runtime parity', () => {
         await expect(page.getByRole('link', { name: 'Космос', exact: true })).toBeVisible()
         await expect(page.getByRole('link', { name: 'Визуальная лаборатория', exact: true })).toBeVisible()
         await expect(page.getByRole('link', { name: 'Cosmos', exact: true })).toHaveCount(0)
-        await expect(page.getByRole('heading', { name: 'Welcome to Universo MMOOMM', exact: true })).toHaveCount(0)
+        await expect(page.getByRole('heading', { name: 'Universo MMOOMM', exact: true })).toHaveCount(1)
         await testInfo.attach('mmoomm-overview-header-ru-desktop-1280', {
             body: await page.screenshot({ fullPage: true, animations: 'disabled' }),
             contentType: 'image/png'

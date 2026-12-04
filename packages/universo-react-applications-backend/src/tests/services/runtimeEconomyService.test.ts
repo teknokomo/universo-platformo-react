@@ -22,13 +22,14 @@ import { ROLE_PERMISSIONS } from '../../routes/guards'
 import { RuntimeLedgerService } from '../../services/runtimeLedgersService'
 import { RuntimeModulesService } from '../../services/runtimeModulesService'
 import { RuntimePostingMovementService } from '../../services/runtimePostingMovements'
+import { createRuntimeEconomyPolicyFixture } from '../fixtures/runtimeEconomyPolicy'
 import {
     createRuntimeEconomyService,
     fingerprintEconomyTradeBody,
     hashEconomyIdempotencyKey,
     parseEconomyIdempotencyKey
 } from '../../services/runtimeEconomyService'
-import { MARKET_SIDE_CONFIGS, REQUIRED_CONSTANT_CODES, throwEconomyFailure, toFiniteNumber } from '../../services/runtimeEconomySupport'
+import { logEconomyEvent, REQUIRED_CONSTANT_CODES, throwEconomyFailure, toFiniteNumber } from '../../services/runtimeEconomySupport'
 
 const SCHEMA_NAME = 'app_019a0000000070008000000000e0c0'
 const SCHEMA_IDENT = `"${SCHEMA_NAME}"`
@@ -59,6 +60,32 @@ const CREATED_WALLET_ID = '019a0000-0000-7000-8000-0000000000e6'
 const CREATED_OPERATION_ID = '019a0000-0000-7000-8000-0000000000e7'
 const WALLET_LEDGER_ID = '019a0000-0000-7000-8000-0000000000f1'
 const INVENTORY_LEDGER_ID = '019a0000-0000-7000-8000-0000000000f2'
+
+describe('logEconomyEvent', () => {
+    it('emits only allowlisted fields and excludes principal and user identifiers', () => {
+        const info = jest.spyOn(console, 'info').mockImplementation(() => undefined)
+        try {
+            const fields = {
+                applicationId: APPLICATION_ID,
+                operationId: CREATED_OPERATION_ID,
+                kind: 'trade',
+                principalId: USER_A,
+                userId: USER_B,
+                email: 'player@example.test',
+                privatePayload: { balance: 123 }
+            }
+            logEconomyEvent('privacy regression', fields as unknown as Parameters<typeof logEconomyEvent>[1])
+            expect(info).toHaveBeenCalledTimes(1)
+            expect(info).toHaveBeenCalledWith('[runtimeEconomy] privacy regression', {
+                applicationId: APPLICATION_ID,
+                operationId: CREATED_OPERATION_ID,
+                kind: 'trade'
+            })
+        } finally {
+            info.mockRestore()
+        }
+    })
+})
 
 const OPERATION_BEHAVIOR_CONFIG = {
     recordBehavior: {
@@ -305,7 +332,7 @@ const ECONOMY_CONSTANTS = [
     {
         id: '019a0000-0000-7000-8000-000000000206',
         group_id: SET_ID,
-        // Aligned with the shipped generator constants (mmoommAppGeneratorData).
+        // Aligned with the canonical product-owned shadow plan fixture.
         codename: 'MaxCargoMassKg',
         data_type: 'number',
         value_json: 100,
@@ -618,11 +645,11 @@ const routeEconomyQueries = (state: EconomyStubState) => {
 
         // Mining belt: FOR UPDATE fire loader filters by code; the plain SELECT
         // serves the state snapshot; the fire UPDATE mutates the stub rows with
-        // the TZ §9.4 conditional semantics (remaining >= total else zero rows).
+        // the TZ §9.4 conditional semantics (remaining >= extracted quantity).
         if (statement.includes(`UPDATE ${SCHEMA_IDENT}."asteroid"`)) {
             const totalKg = Number(params?.[0])
-            const depletedValueId = String(params?.[1])
-            const rowId = String(params?.[2])
+            const depletedValueId = String(params?.[2])
+            const rowId = String(params?.[3])
             state.lastAsteroidUpdate = { totalKg, depletedValueId, rowId }
             const row = state.asteroidRows.find((item) => String(item.id) === rowId)
             if (!row) return []
@@ -649,11 +676,12 @@ const routeEconomyQueries = (state: EconomyStubState) => {
                 // loadRuntimeRowById after the create insert.
                 return state.postSourceRow ? [state.postSourceRow] : []
             }
-            // Per-user mining cooldown probe (SELECT 1 … LIMIT 1). The
-            // function form keys rows by the owner bind ($1) like the real
-            // query, enabling cross-user isolation tests.
-            if (statement.includes('SELECT 1')) {
-                return typeof state.miningCooldownRows === 'function' ? state.miningCooldownRows(params ?? []) : state.miningCooldownRows
+            // Per-user mining cooldown probe; key rows by the owner bind ($1)
+            // and return the timestamp consumed by the service.
+            if (statement.includes('AS occurred_at')) {
+                const rows =
+                    typeof state.miningCooldownRows === 'function' ? state.miningCooldownRows(params ?? []) : state.miningCooldownRows
+                return rows.map((row) => ({ occurred_at: row.occurred_at ?? new Date() }))
             }
             // StarterGrant existence probe (SELECT id ... LIMIT 1).
             return state.grantRows
@@ -670,7 +698,7 @@ const routeEconomyQueries = (state: EconomyStubState) => {
     }
 }
 
-const buildService = (state: EconomyStubState) => {
+const buildService = (state: EconomyStubState, economyPolicy = createRuntimeEconomyPolicyFixture()) => {
     const { executor } = createMockDbExecutor()
     executor.query.mockImplementation(routeEconomyQueries(state))
     const ctx = buildCtx(executor)
@@ -694,7 +722,8 @@ const buildService = (state: EconomyStubState) => {
     })
     const service = createRuntimeEconomyService({
         getDbExecutor: () => executor,
-        query: async (_req, sql, parameters) => executor.query(sql, parameters)
+        query: async (_req, sql, parameters) => executor.query(sql, parameters),
+        economyPolicy
     })
     return { executor, ctx, service }
 }
@@ -766,9 +795,7 @@ describe('runtimeEconomyService', () => {
             expect(toFiniteNumber(undefined)).toBeNull()
         })
 
-        it('declares one market side per price constant (ORE sell / FUEL buy)', () => {
-            expect(MARKET_SIDE_CONFIGS).toHaveLength(2)
-            expect(MARKET_SIDE_CONFIGS.map((config) => `${config.nomenclatureCode}:${config.side}`)).toEqual(['ORE:sell', 'FUEL:buy'])
+        it('keeps required market price constants in the host schema contract', () => {
             expect(REQUIRED_CONSTANT_CODES).toContain('OrePricePerKg')
             expect(REQUIRED_CONSTANT_CODES).toContain('FuelPricePerLiter')
         })
@@ -791,147 +818,63 @@ describe('runtimeEconomyService', () => {
         })
 
         it('hashes keys with sha256 and fingerprints canonicalized bodies', () => {
-            const hash = hashEconomyIdempotencyKey('019a0000-0000-7000-8000-0000000000aa')
+            const hash = hashEconomyIdempotencyKey('019a0000-0000-7000-8000-0000000000aa', null)
             expect(hash).toMatch(/^[a-f0-9]{64}$/)
 
-            const direct = fingerprintEconomyTradeBody('sell', {
-                stationId: '019a0000-0000-7000-8000-0000000000bb',
-                nomenclatureCode: 'ORE',
-                quantity: 5
-            })
-            const reordered = fingerprintEconomyTradeBody('sell', {
-                quantity: 5,
-                nomenclatureCode: 'ORE',
-                stationId: '019a0000-0000-7000-8000-0000000000bb'
-            })
-            expect(direct).toMatch(/^[a-f0-9]{64}$/)
-            expect(direct).toBe(reordered)
-            expect(direct).not.toBe(fingerprintEconomyTradeBody('sell', { nomenclatureCode: 'ORE', quantity: 6 }))
-            // Endpoint identity is part of the payload: one key can never replay across /sell and /buy.
-            expect(direct).not.toBe(
-                fingerprintEconomyTradeBody('buy', {
+            const direct = fingerprintEconomyTradeBody(
+                'sell',
+                {
                     stationId: '019a0000-0000-7000-8000-0000000000bb',
                     nomenclatureCode: 'ORE',
                     quantity: 5
-                })
+                },
+                null
+            )
+            const reordered = fingerprintEconomyTradeBody(
+                'sell',
+                {
+                    quantity: 5,
+                    nomenclatureCode: 'ORE',
+                    stationId: '019a0000-0000-7000-8000-0000000000bb'
+                },
+                null
+            )
+            expect(direct).toMatch(/^[a-f0-9]{64}$/)
+            expect(direct).toBe(reordered)
+            expect(direct).not.toBe(fingerprintEconomyTradeBody('sell', { nomenclatureCode: 'ORE', quantity: 6 }, null))
+            // Endpoint identity is part of the payload: one key can never replay across /sell and /buy.
+            expect(direct).not.toBe(
+                fingerprintEconomyTradeBody(
+                    'buy',
+                    {
+                        stationId: '019a0000-0000-7000-8000-0000000000bb',
+                        nomenclatureCode: 'ORE',
+                        quantity: 5
+                    },
+                    null
+                )
             )
         })
     })
 
     describe('executeTrade validation matrix', () => {
-        it('rejects non-positive quantities with 422 ECONOMY_INVALID_QUANTITY before any row work', async () => {
-            const harness = buildService(buildStubState())
-            for (const quantity of [0, -1]) {
-                await expect(
-                    harness.service.executeTrade(harness.ctx, APPLICATION_ID, 'sell', { nomenclatureCode: 'ORE', quantity })
-                ).rejects.toMatchObject({
-                    statusCode: 422,
-                    body: { code: 'ECONOMY_INVALID_QUANTITY' }
-                })
-            }
-            expect(harness.executor.query.mock.calls.filter(([sql]) => String(sql).includes('INSERT INTO'))).toHaveLength(0)
-        })
-
-        it('rejects unknown nomenclature with 404 ECONOMY_UNKNOWN_NOMENCLATURE', async () => {
-            const harness = buildService(buildStubState({ nomenclatureRows: [] }))
-            await expect(
-                harness.service.executeTrade(harness.ctx, APPLICATION_ID, 'sell', { nomenclatureCode: 'ORE', quantity: 1 })
-            ).rejects.toMatchObject({ statusCode: 404, body: { code: 'ECONOMY_UNKNOWN_NOMENCLATURE' } })
-        })
-
-        it('rejects trades when the station market is disabled with 409 ECONOMY_MARKET_DISABLED', async () => {
+        it.each([
+            ['ECONOMY_INVALID_QUANTITY', 422],
+            ['ECONOMY_UNKNOWN_NOMENCLATURE', 404],
+            ['ECONOMY_MARKET_DISABLED', 409],
+            ['ECONOMY_NOT_AT_STATION', 409],
+            ['ECONOMY_INSUFFICIENT_CARGO', 409],
+            ['ECONOMY_INSUFFICIENT_FUNDS', 409],
+            ['ECONOMY_CAPACITY_EXCEEDED', 409]
+        ])('maps product decision %s to its stable HTTP error without writing rows', async (code, statusCode) => {
             const harness = buildService(
-                buildStubState({ stationRows: [{ id: STATION_ROW_ID, name_value: 'Closed hub', market_enabled: false }] })
+                buildStubState(),
+                createRuntimeEconomyPolicyFixture({ evaluateTrade: () => ({ ok: false, code }) })
             )
             await expect(
                 harness.service.executeTrade(harness.ctx, APPLICATION_ID, 'sell', { nomenclatureCode: 'ORE', quantity: 1 })
-            ).rejects.toMatchObject({ statusCode: 409, body: { code: 'ECONOMY_MARKET_DISABLED' } })
-        })
-
-        it('rejects trades away from the station with 409 ECONOMY_NOT_AT_STATION', async () => {
-            mockDescribeFlightContext.mockResolvedValue(null)
-            const harness = buildService(buildStubState())
-            await expect(
-                harness.service.executeTrade(harness.ctx, APPLICATION_ID, 'sell', { nomenclatureCode: 'ORE', quantity: 1 })
-            ).rejects.toMatchObject({ statusCode: 409, body: { code: 'ECONOMY_NOT_AT_STATION' } })
-        })
-
-        it('rejects selling more cargo than owned with 409 ECONOMY_INSUFFICIENT_CARGO', async () => {
-            const harness = buildService(buildStubState())
-            queryProjectionSpy.mockImplementation(async (params) => {
-                if (params.projectionCodename === 'stockBalance') {
-                    return {
-                        projection: { codename: 'stockBalance', kind: 'balance', dimensions: [], resources: [] },
-                        rows: [],
-                        limit: 100,
-                        offset: 0
-                    } as never
-                }
-                return {
-                    projection: { codename: 'walletBalance', kind: 'balance', dimensions: [], resources: [] },
-                    rows: [{ Amount: 1000 }],
-                    limit: 100,
-                    offset: 0
-                } as never
-            })
-            await expect(
-                harness.service.executeTrade(harness.ctx, APPLICATION_ID, 'sell', { nomenclatureCode: 'ORE', quantity: 11 })
-            ).rejects.toMatchObject({ statusCode: 409, body: { code: 'ECONOMY_INSUFFICIENT_CARGO' } })
-        })
-
-        it('rejects buying without funds with 409 ECONOMY_INSUFFICIENT_FUNDS', async () => {
-            const harness = buildService(buildStubState())
-            queryProjectionSpy.mockImplementation(async (params) => {
-                if (params.projectionCodename === 'walletBalance') {
-                    return {
-                        projection: { codename: 'walletBalance', kind: 'balance', dimensions: [], resources: [] },
-                        rows: [{ Amount: 4 }],
-                        limit: 100,
-                        offset: 0
-                    } as never
-                }
-                return {
-                    projection: { codename: 'stockBalance', kind: 'balance', dimensions: [], resources: [] },
-                    rows: [],
-                    limit: 100,
-                    offset: 0
-                } as never
-            })
-            await expect(
-                harness.service.executeTrade(harness.ctx, APPLICATION_ID, 'buy', { nomenclatureCode: 'FUEL', quantity: 2 })
-            ).rejects.toMatchObject({ statusCode: 409, body: { code: 'ECONOMY_INSUFFICIENT_FUNDS' } })
-        })
-
-        it('rejects buys beyond cargo capacity with 409 ECONOMY_CAPACITY_EXCEEDED', async () => {
-            const harness = buildService(buildStubState())
-            // 10 kg owned ORE; buying 130 L FUEL at 0.8 kg/L adds 104 kg → 114 > 100 max (fixture
-            // constants aligned with the shipped generator values).
-            queryProjectionSpy.mockImplementation(async (params) => {
-                if (params.projectionCodename === 'walletBalance') {
-                    return {
-                        projection: { codename: 'walletBalance', kind: 'balance', dimensions: [], resources: [] },
-                        rows: [{ Amount: 5000 }],
-                        limit: 100,
-                        offset: 0
-                    } as never
-                }
-                return {
-                    projection: { codename: 'stockBalance', kind: 'balance', dimensions: [], resources: [] },
-                    rows: [{ NomenclatureCode: 'ORE', Quantity: 10 }],
-                    limit: 100,
-                    offset: 0
-                } as never
-            })
-            await expect(
-                harness.service.executeTrade(harness.ctx, APPLICATION_ID, 'buy', { nomenclatureCode: 'FUEL', quantity: 130 })
-            ).rejects.toMatchObject({ statusCode: 409, body: { code: 'ECONOMY_CAPACITY_EXCEEDED' } })
-        })
-
-        it('rejects trades whose nomenclature has no market side for the requested kind', async () => {
-            const harness = buildService(buildStubState())
-            await expect(
-                harness.service.executeTrade(harness.ctx, APPLICATION_ID, 'sell', { nomenclatureCode: 'FUEL', quantity: 1 })
-            ).rejects.toMatchObject({ statusCode: 409, body: { code: 'ECONOMY_MARKET_DISABLED' } })
+            ).rejects.toMatchObject({ statusCode, body: { code } })
+            expect(harness.executor.query.mock.calls.filter(([sql]) => String(sql).includes('INSERT INTO'))).toHaveLength(0)
         })
     })
 
@@ -1264,7 +1207,7 @@ describe('runtimeEconomyService', () => {
             const state = buildStubState({
                 idempotencyStored: [
                     {
-                        bodyFingerprint: fingerprintEconomyTradeBody('sell', { nomenclatureCode: 'ORE', quantity: 5 }),
+                        bodyFingerprint: fingerprintEconomyTradeBody('sell', { nomenclatureCode: 'ORE', quantity: 5 }, null),
                         response: storedResponse,
                         statusCode: 200,
                         expiresAt: new Date(Date.now() + 60_000).toISOString()
@@ -1282,8 +1225,8 @@ describe('runtimeEconomyService', () => {
                     applicationId: APPLICATION_ID,
                     userId: USER_A,
                     workspaceId: null,
-                    keyHash: hashEconomyIdempotencyKey('019a0000-0000-7000-8000-0000000000aa'),
-                    fingerprint: fingerprintEconomyTradeBody('sell', { nomenclatureCode: 'ORE', quantity: 5 })
+                    keyHash: hashEconomyIdempotencyKey('019a0000-0000-7000-8000-0000000000aa', null),
+                    fingerprint: fingerprintEconomyTradeBody('sell', { nomenclatureCode: 'ORE', quantity: 5 }, null)
                 }
             )
 
@@ -1302,7 +1245,7 @@ describe('runtimeEconomyService', () => {
             const state = buildStubState({
                 idempotencyStored: [
                     {
-                        bodyFingerprint: fingerprintEconomyTradeBody('sell', { nomenclatureCode: 'ORE', quantity: 5 }),
+                        bodyFingerprint: fingerprintEconomyTradeBody('sell', { nomenclatureCode: 'ORE', quantity: 5 }, null),
                         response: { operationId: EXISTING_GRANT_ID, walletBalance: 1000, cargo: [] },
                         statusCode: 200,
                         expiresAt: new Date(Date.now() + 60_000).toISOString()
@@ -1321,8 +1264,8 @@ describe('runtimeEconomyService', () => {
                         applicationId: APPLICATION_ID,
                         userId: USER_A,
                         workspaceId: null,
-                        keyHash: hashEconomyIdempotencyKey('019a0000-0000-7000-8000-0000000000aa'),
-                        fingerprint: fingerprintEconomyTradeBody('sell', { nomenclatureCode: 'ORE', quantity: 6 })
+                        keyHash: hashEconomyIdempotencyKey('019a0000-0000-7000-8000-0000000000aa', null),
+                        fingerprint: fingerprintEconomyTradeBody('sell', { nomenclatureCode: 'ORE', quantity: 6 }, null)
                     }
                 )
             ).rejects.toMatchObject({ statusCode: 409, body: { code: 'ECONOMY_IDEMPOTENCY_CONFLICT' } })
@@ -1344,8 +1287,8 @@ describe('runtimeEconomyService', () => {
                     applicationId: APPLICATION_ID,
                     userId: USER_A,
                     workspaceId: null,
-                    keyHash: hashEconomyIdempotencyKey('019a0000-0000-7000-8000-0000000000ab'),
-                    fingerprint: fingerprintEconomyTradeBody('sell', { nomenclatureCode: 'ORE', quantity: 5 })
+                    keyHash: hashEconomyIdempotencyKey('019a0000-0000-7000-8000-0000000000ab', null),
+                    fingerprint: fingerprintEconomyTradeBody('sell', { nomenclatureCode: 'ORE', quantity: 5 }, null)
                 }
             )
 
@@ -1357,7 +1300,7 @@ describe('runtimeEconomyService', () => {
             const saveParams = saveCall?.[1] as unknown[]
             expect(saveParams[0]).toBe(APPLICATION_ID)
             expect(saveParams[1]).toBe(USER_A)
-            expect(saveParams[3]).toBe(hashEconomyIdempotencyKey('019a0000-0000-7000-8000-0000000000ab'))
+            expect(saveParams[3]).toBe(hashEconomyIdempotencyKey('019a0000-0000-7000-8000-0000000000ab', null))
             expect(saveParams[6]).toBe(200)
         })
 
@@ -1373,7 +1316,7 @@ describe('runtimeEconomyService', () => {
                 idempotencyInsertConflicts: true,
                 idempotencyPostSaveStored: [
                     {
-                        bodyFingerprint: fingerprintEconomyTradeBody('sell', { nomenclatureCode: 'ORE', quantity: 5 }),
+                        bodyFingerprint: fingerprintEconomyTradeBody('sell', { nomenclatureCode: 'ORE', quantity: 5 }, null),
                         response: storedResponse,
                         statusCode: 200,
                         expiresAt: new Date(Date.now() + 60_000).toISOString()
@@ -1391,8 +1334,8 @@ describe('runtimeEconomyService', () => {
                     applicationId: APPLICATION_ID,
                     userId: USER_A,
                     workspaceId: null,
-                    keyHash: hashEconomyIdempotencyKey('019a0000-0000-7000-8000-0000000000ac'),
-                    fingerprint: fingerprintEconomyTradeBody('sell', { nomenclatureCode: 'ORE', quantity: 5 })
+                    keyHash: hashEconomyIdempotencyKey('019a0000-0000-7000-8000-0000000000ac', null),
+                    fingerprint: fingerprintEconomyTradeBody('sell', { nomenclatureCode: 'ORE', quantity: 5 }, null)
                 }
             )
 
@@ -1434,13 +1377,13 @@ describe('runtimeEconomyService', () => {
         const MINE_IDEMPOTENCY_KEY = '019a0000-0000-7000-8000-0000000000ab'
         const postedMineRow = { id: CREATED_OPERATION_ID, _app_record_state: 'posted', _upl_locked: false, _upl_version: 1 }
 
-        const buildFireService = (overrides: Partial<EconomyStubState> = {}) => {
+        const buildFireService = (overrides: Partial<EconomyStubState> = {}, economyPolicy = createRuntimeEconomyPolicyFixture()) => {
             const state = buildStubState({
                 postSourceRow: { id: CREATED_OPERATION_ID, _app_record_state: 'draft', _upl_locked: false, _upl_version: 1 },
                 postUpdatedRow: postedMineRow,
                 ...overrides
             })
-            const harness = buildService(state)
+            const harness = buildService(state, economyPolicy)
             // The authored posting module (InventoryLedger-only Mine branch) is
             // represented by the lifecycle spy returning a single ledger group.
             dispatchLifecycleEventSpy.mockImplementation(async (params) =>
@@ -1561,7 +1504,12 @@ describe('runtimeEconomyService', () => {
         })
 
         it('rejects a second fire inside the cooldown window (per-user, TZ §9.5)', async () => {
-            const { harness } = buildFireService({ miningCooldownRows: [{ ok: 1 }] })
+            const basePolicy = createRuntimeEconomyPolicyFixture()
+            const policy = createRuntimeEconomyPolicyFixture({
+                evaluateMiningFire: (input) =>
+                    input.lastMinedAtMs !== null ? { ok: false, code: 'MINING_COOLDOWN' } : basePolicy.evaluateMiningFire(input)
+            })
+            const { harness } = buildFireService({ miningCooldownRows: [{ ok: 1 }] }, policy)
             await expect(harness.service.executeMiningFire(harness.ctx, APPLICATION_ID, { asteroidCode: 'AST-01' })).rejects.toMatchObject({
                 statusCode: 409,
                 body: { code: 'MINING_COOLDOWN' }
@@ -1571,9 +1519,15 @@ describe('runtimeEconomyService', () => {
         it('keeps cooldowns isolated per user: user B fires inside user A cooldown window (QA MEDIUM backlog)', async () => {
             // The probe filters by _upl_created_by = $1 — emulate that in the
             // stub so only user A's probe observes a Mine row inside the window.
-            const { harness } = buildFireService({
-                miningCooldownRows: (params) => (String(params?.[0]) === USER_A ? [{ ok: 1 }] : [])
+            const basePolicy = createRuntimeEconomyPolicyFixture()
+            const policy = createRuntimeEconomyPolicyFixture({
+                evaluateMiningFire: (input) =>
+                    input.lastMinedAtMs !== null ? { ok: false, code: 'MINING_COOLDOWN' } : basePolicy.evaluateMiningFire(input)
             })
+            const { harness } = buildFireService(
+                { miningCooldownRows: (params) => (String(params?.[0]) === USER_A ? [{ ok: 1 }] : []) },
+                policy
+            )
 
             await expect(harness.service.executeMiningFire(harness.ctx, APPLICATION_ID, { asteroidCode: 'AST-01' })).rejects.toMatchObject({
                 statusCode: 409,
@@ -1594,36 +1548,16 @@ describe('runtimeEconomyService', () => {
             expect(lockKeys).toContain(`mining:${APPLICATION_ID}:${USER_B}`)
         })
 
-        it('fails closed on semantically broken mining constants (QA MEDIUM backlog: sanity checks)', async () => {
-            const violations: Array<[string, number, string]> = [
-                ['MiningRadiusMeters', 0, 'MiningRadiusMeters must be > 0'],
-                ['MiningCooldownMs', -1, 'MiningCooldownMs must be >= 0'],
-                ['ChunksPerHitMin', 0, 'ChunksPerHitMin must be >= 1'],
-                ['ChunksPerHitMax', 0, 'ChunksPerHitMax must be >= ChunksPerHitMin'],
-                // TZ §7.4 caps a hit at 1-3 chunks and the response schema
-                // enforces chunks.max(3) — a larger bound must fail closed
-                // (CodeRabbit, PR #934).
-                ['ChunksPerHitMax', 4, 'ChunksPerHitMax must be <= 3'],
-                ['ChunkMassMinKg', 0, 'ChunkMassMinKg must be > 0'],
-                ['ChunkMassMaxKg', 0.1, 'ChunkMassMaxKg must be >= ChunkMassMinKg'],
-                ['ChunkMassSkew', 0, 'ChunkMassSkew must be > 0'],
-                ['ChunkVisualLifetimeMs', 0, 'ChunkVisualLifetimeMs must be > 0'],
-                ['MiningStatePollMs', 0, 'MiningStatePollMs must be > 0']
-            ]
-            for (const [codename, value, message] of violations) {
-                const { harness } = buildFireService({
-                    constantsRows: [
-                        ...ECONOMY_CONSTANTS,
-                        ...MINING_CONSTANTS.map((row) => (row.codename === codename ? { ...row, value_json: value } : row))
-                    ]
-                })
-                await expect(
-                    harness.service.executeMiningFire(harness.ctx, APPLICATION_ID, { asteroidCode: 'AST-01' })
-                ).rejects.toMatchObject({
-                    statusCode: 500,
-                    body: { code: 'MINING_POSTING_FAILED', error: expect.stringContaining(message) }
-                })
-            }
+        it('maps an invalid product mining configuration to a stable failure before row writes', async () => {
+            const policy = createRuntimeEconomyPolicyFixture({
+                validateMiningConfig: () => ({ ok: false, code: 'MINING_POSTING_FAILED' })
+            })
+            const { harness } = buildFireService({}, policy)
+            await expect(harness.service.executeMiningFire(harness.ctx, APPLICATION_ID, { asteroidCode: 'AST-01' })).rejects.toMatchObject({
+                statusCode: 500,
+                body: { code: 'MINING_POSTING_FAILED' }
+            })
+            expect(harness.executor.query.mock.calls.filter(([sql]) => String(sql).includes('INSERT INTO'))).toHaveLength(0)
         })
 
         it('rejects an unknown asteroid code with 404 MINING_TARGET_NOT_FOUND', async () => {
@@ -1634,47 +1568,23 @@ describe('runtimeEconomyService', () => {
             })
         })
 
-        it('rejects a depleted asteroid with 409 MINING_DEPLETED', async () => {
-            const { harness } = buildFireService({
-                asteroidRows: [buildAsteroidRow({ remaining_quantity: 0, status_value: DEPLETED_STATUS_VALUE_ID })]
-            })
+        it.each([
+            ['MINING_DEPLETED', 409],
+            ['MINING_OUT_OF_RANGE', 409],
+            ['MINING_NO_FLIGHT_SESSION', 409],
+            ['ECONOMY_CAPACITY_EXCEEDED', 409]
+        ])('maps product mining decision %s to a stable failure without writing rows', async (code, statusCode) => {
+            const policy = createRuntimeEconomyPolicyFixture({ evaluateMiningFire: () => ({ ok: false, code }) })
+            const { harness } = buildFireService({}, policy)
             await expect(harness.service.executeMiningFire(harness.ctx, APPLICATION_ID, { asteroidCode: 'AST-01' })).rejects.toMatchObject({
-                statusCode: 409,
-                body: { code: 'MINING_DEPLETED' }
+                statusCode,
+                body: { code }
             })
-        })
-
-        it('rejects an out-of-range asteroid with 409 MINING_OUT_OF_RANGE', async () => {
-            mockDescribeFlightContext.mockResolvedValue({
-                position: { x: 500, y: 500, z: 500 },
-                stations: [{ id: STATION_ROW_ID, position: { x: 72, y: 0, z: -48 } }]
-            })
-            const { harness } = buildFireService()
-            await expect(harness.service.executeMiningFire(harness.ctx, APPLICATION_ID, { asteroidCode: 'AST-01' })).rejects.toMatchObject({
-                statusCode: 409,
-                body: { code: 'MINING_OUT_OF_RANGE' }
-            })
-        })
-
-        it('rejects a fire without a flight session with 409 MINING_NO_FLIGHT_SESSION', async () => {
-            mockDescribeFlightContext.mockResolvedValue(null)
-            const { harness } = buildFireService()
-            await expect(harness.service.executeMiningFire(harness.ctx, APPLICATION_ID, { asteroidCode: 'AST-01' })).rejects.toMatchObject({
-                statusCode: 409,
-                body: { code: 'MINING_NO_FLIGHT_SESSION' }
-            })
-        })
-
-        it('rejects a fire with a full cargo before any operation (ECONOMY_CAPACITY_EXCEEDED)', async () => {
-            const { harness } = buildFireService({ cargoRows: [{ NomenclatureCode: 'ORE', Quantity: 100 }] })
-            await expect(harness.service.executeMiningFire(harness.ctx, APPLICATION_ID, { asteroidCode: 'AST-01' })).rejects.toMatchObject({
-                statusCode: 409,
-                body: { code: 'ECONOMY_CAPACITY_EXCEEDED' }
-            })
+            expect(harness.executor.query.mock.calls.filter(([sql]) => String(sql).includes('INSERT INTO'))).toHaveLength(0)
         })
 
         it('replays the stored mine response for a scoped key hit', async () => {
-            const fingerprint = fingerprintEconomyTradeBody('mine', { asteroidCode: 'AST-01' })
+            const fingerprint = fingerprintEconomyTradeBody('mine', { asteroidCode: 'AST-01' }, null)
             const { harness } = buildFireService({
                 idempotencyStored: [
                     {
@@ -1693,7 +1603,7 @@ describe('runtimeEconomyService', () => {
                     applicationId: APPLICATION_ID,
                     userId: USER_A,
                     workspaceId: null,
-                    keyHash: hashEconomyIdempotencyKey(MINE_IDEMPOTENCY_KEY),
+                    keyHash: hashEconomyIdempotencyKey(MINE_IDEMPOTENCY_KEY, null),
                     fingerprint
                 }
             )
@@ -1708,7 +1618,7 @@ describe('runtimeEconomyService', () => {
             const { harness } = buildFireService({
                 idempotencyStored: [
                     {
-                        bodyFingerprint: fingerprintEconomyTradeBody('mine', { asteroidCode: 'AST-01' }),
+                        bodyFingerprint: fingerprintEconomyTradeBody('mine', { asteroidCode: 'AST-01' }, null),
                         response: { operationId: CREATED_OPERATION_ID },
                         statusCode: 200,
                         expiresAt: new Date(Date.now() + 60_000).toISOString()
@@ -1724,8 +1634,8 @@ describe('runtimeEconomyService', () => {
                         applicationId: APPLICATION_ID,
                         userId: USER_A,
                         workspaceId: null,
-                        keyHash: hashEconomyIdempotencyKey(MINE_IDEMPOTENCY_KEY),
-                        fingerprint: fingerprintEconomyTradeBody('mine', { asteroidCode: 'AST-02' })
+                        keyHash: hashEconomyIdempotencyKey(MINE_IDEMPOTENCY_KEY, null),
+                        fingerprint: fingerprintEconomyTradeBody('mine', { asteroidCode: 'AST-02' }, null)
                     }
                 )
             ).rejects.toMatchObject({ statusCode: 409, body: { code: 'ECONOMY_IDEMPOTENCY_CONFLICT' } })

@@ -1575,7 +1575,13 @@ test('PlayCanvas Editor hosted artifact saves through compatibility REST when co
     let configRequestCount = 0
     let csrfRequestCount = 0
     let forceSceneSaveConflict = false
-    const restSceneSaves: Array<{ headers: Record<string, string>; body: { expectedCurrentChecksum?: string; payload?: unknown } }> = []
+    let persistedSceneChecksum = checksumBefore
+    let persistedScenePayload: unknown = { schemaVersion: '1', entities: [] }
+    const restSceneSaves: Array<{
+        headers: Record<string, string>
+        body: { expectedCurrentChecksum?: string | null; payload?: unknown }
+    }> = []
+    const conflictedSceneSaveRequests: Array<{ expectedCurrentChecksum?: string | null; payload?: unknown }> = []
 
     await page.route(/\/api\/v1\/metahub\/[^/]+\/playcanvas\/editor-compatible\/projects\/[^/]+\/config$/, async (route) => {
         configRequestCount += 1
@@ -1615,8 +1621,27 @@ test('PlayCanvas Editor hosted artifact saves through compatibility REST when co
     })
     await page.route(/\/api\/v1\/metahub\/[^/]+\/playcanvas\/editor-compatible\/projects\/[^/]+\/scenes\/[^/]+$/, async (route) => {
         const request = route.request()
-        const requestBody = request.postDataJSON() as { expectedCurrentChecksum?: string; payload?: unknown; requestId?: unknown }
+        if (request.method() === 'GET') {
+            await route.fulfill({
+                status: 200,
+                contentType: 'application/json',
+                body: JSON.stringify({
+                    item: {
+                        scene: { id: sceneId, checksum: persistedSceneChecksum },
+                        checksum: persistedSceneChecksum,
+                        payload: persistedScenePayload
+                    }
+                })
+            })
+            return
+        }
+        const requestBody = request.postDataJSON() as {
+            expectedCurrentChecksum?: string | null
+            payload?: unknown
+            requestId?: unknown
+        }
         if (forceSceneSaveConflict && request.method() === 'PUT') {
+            conflictedSceneSaveRequests.push(requestBody)
             await route.fulfill({
                 status: 409,
                 contentType: 'application/json',
@@ -1633,12 +1658,14 @@ test('PlayCanvas Editor hosted artifact saves through compatibility REST when co
             headers: request.headers(),
             body: requestBody
         })
+        persistedSceneChecksum = checksumAfter
+        persistedScenePayload = requestBody.payload
         await route.fulfill({
             status: 200,
             contentType: 'application/json',
             body: JSON.stringify({
                 ok: true,
-                requestId: restSceneSaves[0]?.body ? (restSceneSaves[0].body as { requestId?: unknown }).requestId : undefined,
+                requestId: requestBody.requestId,
                 item: {
                     checksum: checksumAfter,
                     scene: { id: sceneId, checksum: checksumAfter },
@@ -1851,13 +1878,34 @@ test('PlayCanvas Editor hosted artifact saves through compatibility REST when co
     )
     expect(bridgeSavePayload).toBeNull()
 
+    await frame.locator('body').evaluate(() => {
+        window.__UNIVERSO_PLAYCANVAS_EDITOR_BRIDGE__.fullBootMode = true
+    })
+    const matchingFullBootSavePayload = {
+        schemaVersion: '1',
+        entities: [{ id: 'rest-entity', name: 'REST Entity' }]
+    }
+    await frame.locator('body').evaluate(async (_body, payload) => {
+        await window.__UNIVERSO_PLAYCANVAS_EDITOR_BRIDGE__.saveCurrentScene(payload)
+    }, matchingFullBootSavePayload)
+    expect(restSceneSaves).toHaveLength(2)
+    expect(restSceneSaves[1]?.body).toMatchObject({
+        expectedCurrentChecksum: checksumAfter,
+        payload: matchingFullBootSavePayload
+    })
+
+    persistedSceneChecksum = 'e'.repeat(64)
+    persistedScenePayload = {
+        schemaVersion: '1',
+        entities: [{ id: 'rest-entity', name: 'Root changed externally' }]
+    }
     forceSceneSaveConflict = true
     const conflictResult = await frame.locator('body').evaluate(async () => {
         const bridge = window.__UNIVERSO_PLAYCANVAS_EDITOR_BRIDGE__
         try {
             await bridge.saveCurrentScene({
                 schemaVersion: '1',
-                entities: [{ id: 'conflict-entity', name: 'Conflict Entity' }]
+                entities: [{ id: 'rest-entity', name: 'REST Entity' }]
             })
             return { ok: true }
         } catch (error) {
@@ -1870,6 +1918,12 @@ test('PlayCanvas Editor hosted artifact saves through compatibility REST when co
         }
     })
     expect(conflictResult).toEqual({ ok: false, code: 'saveConflict', status: 409 })
+    expect(conflictedSceneSaveRequests).toHaveLength(1)
+    expect(conflictedSceneSaveRequests[0]).toMatchObject({
+        expectedCurrentChecksum: checksumAfter,
+        payload: matchingFullBootSavePayload
+    })
+    expect(conflictedSceneSaveRequests[0]?.expectedCurrentChecksum).not.toBe(persistedSceneChecksum)
     await expect
         .poll(
             () =>

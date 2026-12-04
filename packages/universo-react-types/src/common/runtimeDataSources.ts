@@ -118,7 +118,7 @@ export const ledgerProjectionDatasourceSchema = datasourceBaseSchema
         ledgerId: z.string().uuid().nullable().optional(),
         ledgerCodename: z.string().min(1).max(128).nullable().optional(),
         projectionCodename: z.string().min(1).max(128),
-        filters: z.record(z.unknown()).optional()
+        filters: z.record(z.string(), z.unknown()).optional()
     })
     .strict()
 
@@ -126,7 +126,7 @@ export const metricDatasourceSchema = datasourceBaseSchema
     .extend({
         kind: z.literal('metric'),
         metricKey: z.string().min(1).max(128),
-        params: z.record(z.unknown()).optional()
+        params: z.record(z.string(), z.unknown()).optional()
     })
     .strict()
 

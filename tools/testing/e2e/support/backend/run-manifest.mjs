@@ -68,18 +68,13 @@ export async function removeRunManifest() {
 }
 
 export async function recordCreatedMetahub(resource) {
-    return updateRunManifest((manifest) => {
-        const existingResources = Array.isArray(manifest.createdMetahubs) ? manifest.createdMetahubs : []
-        const hasExisting = existingResources.some((item) => item.id === resource.id || item.codename === resource.codename)
-
-        return {
-            ...manifest,
-            createdMetahubs: hasExisting ? existingResources : [...existingResources, resource]
-        }
-    })
+    return updateRunManifest((manifest) => ({
+        ...manifest,
+        createdMetahubs: appendUniqueResource(manifest, 'createdMetahubs', resource, ['id'])
+    }))
 }
 
-const appendUniqueResource = (manifest, key, resource, identityKeys = ['id']) => {
+export const appendUniqueResource = (manifest, key, resource, identityKeys = ['id']) => {
     const existingResources = Array.isArray(manifest[key]) ? manifest[key] : []
     const hasExisting = existingResources.some((item) =>
         identityKeys.some((identityKey) => {

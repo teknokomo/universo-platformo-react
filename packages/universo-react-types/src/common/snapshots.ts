@@ -40,15 +40,15 @@ export const MetahubSnapshotTransportEnvelopeSchema = z.object({
     sourceInstance: z.string().optional(),
     metahub: z.object({
         id: z.string().uuid(),
-        name: z.record(z.unknown()),
-        description: z.record(z.unknown()).optional(),
-        codename: z.record(z.unknown()),
+        name: z.record(z.string(), z.unknown()),
+        description: z.record(z.string(), z.unknown()).optional(),
+        codename: z.record(z.string(), z.unknown()),
         slug: z.string().optional()
     }),
     publication: z
         .object({
             id: z.string().uuid(),
-            name: z.record(z.unknown()),
+            name: z.record(z.string(), z.unknown()),
             versionId: z.string().uuid(),
             versionNumber: z.number().int().positive()
         })
@@ -60,12 +60,12 @@ export const MetahubSnapshotTransportEnvelopeSchema = z.object({
             version: z.literal(1),
             metahubId: z.string().uuid(),
             versionEnvelope: metahubSnapshotVersionEnvelopeSchema,
-            entities: z.record(z.unknown()),
-            entityTypeDefinitions: z.record(z.unknown()).optional(),
-            fixedValues: z.record(z.unknown()).optional(),
-            optionValues: z.record(z.unknown()).optional(),
-            elements: z.record(z.unknown()).optional(),
-            systemFields: z.record(z.unknown()).optional(),
+            entities: z.record(z.string(), z.unknown()),
+            entityTypeDefinitions: z.record(z.string(), z.unknown()).optional(),
+            fixedValues: z.record(z.string(), z.unknown()).optional(),
+            optionValues: z.record(z.string(), z.unknown()).optional(),
+            elements: z.record(z.string(), z.unknown()).optional(),
+            systemFields: z.record(z.string(), z.unknown()).optional(),
             modules: z.array(snapshotModuleSchema).optional(),
             layouts: z.array(z.unknown()).optional(),
             scopedLayouts: z.array(z.unknown()).optional(),

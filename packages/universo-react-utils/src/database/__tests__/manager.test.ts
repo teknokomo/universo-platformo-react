@@ -96,4 +96,19 @@ describe('request db context helpers', () => {
         expect(transactionMock).toHaveBeenCalled()
         expect(executor.isReleased()).toBe(false)
     })
+
+    it('preserves the transaction outcome hook registration contract through the executor wrapper', () => {
+        const registerTransactionOutcomeHook = vi.fn()
+        const executor = createDbExecutor({
+            query: vi.fn().mockResolvedValue([]),
+            transaction: vi.fn(async (callback) => callback(executor)),
+            isReleased: () => false,
+            registerTransactionOutcomeHook
+        })
+        const hook = vi.fn()
+
+        executor.registerTransactionOutcomeHook?.(hook, 'asset:1')
+
+        expect(registerTransactionOutcomeHook).toHaveBeenCalledWith(hook, 'asset:1')
+    })
 })

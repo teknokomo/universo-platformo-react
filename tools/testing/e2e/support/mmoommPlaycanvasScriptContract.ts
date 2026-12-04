@@ -1,5 +1,6 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { PlayCanvasProjectSnapshot } from './mmoommAppFixtureContract.shared.ts'
-import { MMOOMM_AUTHORING_PROJECT_NAME } from './mmoommAppFixtureContract.shared.ts'
+import { MMOOMM_AUTHORING_PROJECT_NAME, MMOOMM_VISUAL_LINKUP_LAB_PROJECT_NAME } from './mmoommAppFixtureContract.shared.ts'
 import {
     assertUniqueStrings,
     decodeBase64,
@@ -9,6 +10,11 @@ import {
     sha256
 } from './mmoommAppFixtureContract.shared.ts'
 import { requirePlayCanvasProjectByName } from './mmoommPlaycanvasSceneContract.ts'
+import {
+    assertMmoommSceneHasNoNativeScriptBindings,
+    hasMmoommNativeSceneScriptComponent,
+    readMmoommNativeSceneScriptBindings
+} from './mmoomm-app-export/mmoommNativeSceneScriptBindings.ts'
 
 type ScriptAssetContract = {
     id: string
@@ -32,6 +38,7 @@ type SceneScriptBindingContract = {
     scriptAssetId: string
     scriptName: string
     sceneEntityStableId: string
+    attributeValues: Record<string, unknown>
     enabled: boolean
     sortOrder: number
 }
@@ -199,6 +206,7 @@ const assertSceneScriptBindings = (
         if (sceneId === authoringSceneId && !authoringSceneEntityIds.has(sceneEntityStableId)) {
             throw new Error(`MMOOMM app fixture scene script binding ${id} must target an authored scene entity`)
         }
+        const attributeValues = requireRecord(record.attributeValues, `PlayCanvas scene script binding ${id} attribute values`)
         if (record.bindingSchemaVersion !== '1') {
             throw new Error(`MMOOMM app fixture scene script binding ${id} must use binding schema version 1`)
         }
@@ -214,6 +222,7 @@ const assertSceneScriptBindings = (
             scriptAssetId,
             scriptName,
             sceneEntityStableId,
+            attributeValues,
             enabled: record.enabled,
             sortOrder: record.sortOrder as number
         }
@@ -252,6 +261,63 @@ const assertSceneScriptBindings = (
     return enabledByScriptAssetId
 }
 
+const assertNativeSceneScriptBindingsForProjects = (
+    playcanvasProjects: PlayCanvasProjectSnapshot,
+    authoringSceneId: string,
+    visualLabSceneId: string,
+    enabledBindingsByScriptAssetId: Map<string, SceneScriptBindingContract>
+): void => {
+    const visualLabBindings = (playcanvasProjects.sceneScriptBindings ?? []).filter(
+        (binding) => requireRecord(binding, 'PlayCanvas Visual Linkup Lab scene script binding').sceneId === visualLabSceneId
+    )
+    if (visualLabBindings.length !== 0) {
+        throw new Error('MMOOMM app fixture Visual Linkup Lab project must not contain scene script bindings')
+    }
+    const visualLabScene = playcanvasProjects.scenes?.find((scene) => scene.id === visualLabSceneId)
+    if (!visualLabScene?.payload) {
+        throw new Error('MMOOMM app fixture Visual Linkup Lab project must include its scene payload')
+    }
+    assertMmoommSceneHasNoNativeScriptBindings(visualLabScene.payload)
+
+    const authoringScene = playcanvasProjects.scenes?.find((scene) => scene.id === authoringSceneId)
+    if (!authoringScene?.payload) {
+        throw new Error('MMOOMM app fixture authoring project must include its scene payload')
+    }
+    // The committed fixture predates scene-canonical generation. Keep accepting
+    // its direct-only shadow until the generated fixture is regenerated, while
+    // enforcing strict native/direct parity as soon as components.script exists.
+    if (!hasMmoommNativeSceneScriptComponent(authoringScene.payload)) return
+
+    const nativeBindings = readMmoommNativeSceneScriptBindings(authoringScene.payload)
+    const expectedBindings = Array.from(enabledBindingsByScriptAssetId.values()).sort((left, right) => left.sortOrder - right.sortOrder)
+    const authoringDirectBindings = (playcanvasProjects.sceneScriptBindings ?? []).filter(
+        (binding) => requireRecord(binding, 'PlayCanvas authoring scene script binding').sceneId === authoringSceneId
+    )
+    if (nativeBindings.length !== expectedBindings.length || authoringDirectBindings.length !== nativeBindings.length) {
+        throw new Error(
+            `MMOOMM app fixture native scene script binding count mismatch: expected ${expectedBindings.length}, received ${nativeBindings.length} native and ${authoringDirectBindings.length} direct`
+        )
+    }
+    for (const expected of expectedBindings) {
+        const actual = nativeBindings.find((binding) => binding.scriptName === expected.scriptName)
+        const actualProjection = actual && {
+            sceneEntityStableId: actual.sceneEntityStableId,
+            attributeValues: actual.attributeValues,
+            sortOrder: actual.sortOrder,
+            enabled: actual.enabled
+        }
+        const expectedProjection = {
+            sceneEntityStableId: expected.sceneEntityStableId,
+            attributeValues: expected.attributeValues,
+            sortOrder: expected.sortOrder,
+            enabled: expected.enabled
+        }
+        if (!actualProjection || !isDeepStrictEqual(actualProjection, expectedProjection)) {
+            throw new Error(`MMOOMM app fixture native scene script binding does not match its shadow binding: ${expected.scriptName}`)
+        }
+    }
+}
+
 export const assertRuntimeScripts = (
     playcanvasProjects: PlayCanvasProjectSnapshot,
     scriptAssets: Map<string, ScriptAssetContract>,
@@ -276,6 +342,14 @@ export const assertRuntimeScripts = (
         )
     )
     const bindingsByScriptAssetId = assertSceneScriptBindings(playcanvasProjects, authoringManifest, scriptAssets, authoringSceneEntityIds)
+    const visualLabProject = requirePlayCanvasProjectByName(playcanvasProjects, MMOOMM_VISUAL_LINKUP_LAB_PROJECT_NAME)
+    const authoringSceneId = requireNonEmptyString(authoringManifest.sceneId, 'authoring runtime manifest scene id')
+    assertNativeSceneScriptBindingsForProjects(
+        playcanvasProjects,
+        authoringSceneId,
+        visualLabProject.defaultSceneId,
+        bindingsByScriptAssetId
+    )
     const seenScriptIds = new Set<string>()
     const seenScriptNames = new Set<string>()
     for (const script of scripts) {

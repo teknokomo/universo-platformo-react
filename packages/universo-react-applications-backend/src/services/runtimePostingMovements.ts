@@ -224,7 +224,10 @@ export class RuntimePostingMovementService {
         const parsed = storedPostingMovementsSchema.safeParse(value)
         if (!parsed.success) {
             const firstIssue = parsed.error.issues[0]
-            const message = this.formatStoredMovementValidationError(firstIssue?.path ?? [])
+            const issuePath = (firstIssue?.path ?? []).filter(
+                (segment): segment is string | number => typeof segment === 'string' || typeof segment === 'number'
+            )
+            const message = this.formatStoredMovementValidationError(issuePath)
             throw new UpdateFailure(409, {
                 error: message,
                 code: 'POSTING_REVERSAL_INVALID'

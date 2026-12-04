@@ -1,11 +1,10 @@
 import { z } from 'zod'
+import {
+    playCanvasBrowserAdapterDescriptorSchema,
+    type PlayCanvasBrowserAdapterDescriptor
+} from '@teknokomo/platformo-react-contracts/playcanvas/host'
 import type { RecordsUnionDatasource, ReportFilter, RuntimeDatasourceFilter, RuntimeDatasourceSort } from '@universo-react/types'
 import {
-    economyMineRequestSchema,
-    economyMineResponseSchema,
-    economyMiningStateSchema,
-    economySummarySchema,
-    economyTradeResponseSchema,
     objectRecordBehaviorSchema,
     objectCollectionRuntimeViewConfigSchema,
     effectiveLayoutResultSchema as canonicalEffectiveLayoutResultSchema,
@@ -13,17 +12,15 @@ import {
     runtimePageBlockSchema,
     reportDefinitionSchema,
     workflowActionSchema,
-    readLocalizedTextValue,
-    type EconomyMineResponse,
-    type EconomyMiningState,
-    type EconomySummary,
-    type EconomyTradeResponse
+    readLocalizedTextValue
 } from '@universo-react/types'
+import type { PlayCanvasWidgetApiRequest } from '@teknokomo/platformo-react-contracts/playcanvas/host'
 import { runtimePlacementGraphSchema, runtimePlacementSchema, runtimeWidgetDataSchema } from '../dashboard/runtime/widgetPlacementGraph'
 import type { RuntimePlacement } from '../dashboard/runtime/widgetPlacementGraph'
 import { isValidMessengerShortId } from '../messenger/launchHints'
 import type { AuthenticatedRuntimePlacementScopes } from './runtimePlacementScopes'
 import {
+    buildPublicRuntimeApiUrl,
     buildRuntimeApiUrl,
     createRuntimeFetcher,
     extractErrorMessage,
@@ -37,6 +34,7 @@ import type { AuthenticatedMarketingPageRuntimePayload } from '../marketing-page
 export { effectiveLayoutResultSchema } from '@universo-react/types'
 export {
     buildAppsApiUrl,
+    buildPublicRuntimeApiUrl,
     buildRuntimeApiUrl,
     buildRuntimeLayoutQueryKey,
     createRuntimeFetcher,
@@ -53,6 +51,47 @@ export type { DashboardLayoutConfig } from '@universo-react/types'
 
 const buildAppApiUrl = buildRuntimeApiUrl
 
+/** Authenticated, same-application request bridge for trusted product widget controllers. */
+export async function requestPlayCanvasWidgetApi(
+    apiBaseUrl: string,
+    applicationId: string,
+    request: PlayCanvasWidgetApiRequest,
+    signal?: AbortSignal
+): Promise<unknown> {
+    const path = request.path
+    if (!/^\/(?:[a-z0-9-]+\/?)*$/i.test(path) || path.startsWith('//') || path.includes('..')) {
+        throw new Error('Runtime widget API path is invalid.')
+    }
+    const url = new URL(buildAppApiUrl(apiBaseUrl, applicationId, path))
+    for (const [key, value] of Object.entries(request.query ?? {})) {
+        url.searchParams.set(key, String(value))
+    }
+
+    const init: RequestInit = {
+        method: request.method,
+        credentials: 'include',
+        ...(signal ? { signal } : {})
+    }
+    let response: Response
+    if (request.method === 'POST') {
+        const headers = new Headers({ 'Content-Type': 'application/json' })
+        if (request.idempotencyKey) headers.set('Idempotency-Key', request.idempotencyKey)
+        response = await fetchWithCsrf(apiBaseUrl, url.toString(), {
+            ...init,
+            headers,
+            ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {})
+        })
+    } else {
+        response = await fetch(url.toString(), init)
+    }
+    if (!response.ok) return throwAppsApiError(response, 'Runtime widget API request failed')
+    try {
+        return await response.json()
+    } catch {
+        throw new Error('Runtime widget API response is invalid.')
+    }
+}
+
 export const runtimePermissionsSchema = z
     .object({
         manageMembers: z.boolean().optional().default(false),
@@ -62,7 +101,7 @@ export const runtimePermissionsSchema = z
         deleteContent: z.boolean().optional().default(false),
         readReports: z.boolean().optional().default(false)
     })
-    .default({})
+    .prefault({})
 
 const runtimeObjectCollectionSchema = z.object({
     id: z.string(),
@@ -97,8 +136,8 @@ const runtimeColumnChildSchema = z.object({
     headerName: z.string(),
     isRequired: z.boolean().optional().default(false),
     isDisplayComponent: z.boolean().optional(),
-    validationRules: z.record(z.unknown()).optional().default({}),
-    uiConfig: z.record(z.unknown()).optional().default({}),
+    validationRules: z.record(z.string(), z.unknown()).optional().default({}),
+    uiConfig: z.record(z.string(), z.unknown()).optional().default({}),
     refTargetEntityId: z.string().nullable().optional(),
     refTargetEntityKind: z.string().nullable().optional(),
     refTargetConstantId: z.string().nullable().optional(),
@@ -141,7 +180,7 @@ export const appDataResponseSchema = z.object({
             dataType: z.enum(['BOOLEAN', 'STRING', 'NUMBER', 'DATE', 'REF', 'JSON', 'TABLE'])
         })
     ),
-    rows: z.array(z.record(z.unknown()).and(z.object({ id: z.string() }))),
+    rows: z.array(z.record(z.string(), z.unknown()).and(z.object({ id: z.string() }))),
     pagination: z.object({
         total: z.number(),
         limit: z.number(),
@@ -154,11 +193,11 @@ export const appDataResponseSchema = z.object({
             canCreate: z.boolean()
         })
         .optional(),
-    settings: z.record(z.unknown()).optional().default({}),
+    settings: z.record(z.string(), z.unknown()).optional().default({}),
     workspacesEnabled: z.boolean().optional().default(false),
     currentWorkspaceId: z.string().nullable().optional(),
     permissions: runtimePermissionsSchema,
-    workflowCapabilities: z.record(z.boolean()).optional()
+    workflowCapabilities: z.record(z.string(), z.boolean()).optional()
 })
 
 export type AppDataResponse = z.infer<typeof appDataResponseSchema>
@@ -272,7 +311,7 @@ const runtimeLedgerFactsResponseSchema = z.object({
             z.object({
                 id: z.string(),
                 createdAt: z.unknown().optional(),
-                data: z.record(z.unknown()).optional().default({})
+                data: z.record(z.string(), z.unknown()).optional().default({})
             })
         )
         .optional()
@@ -282,21 +321,27 @@ const runtimeLedgerFactsResponseSchema = z.object({
 })
 
 const runtimeLedgerProjectionResponseSchema = z.object({
-    projection: z.record(z.unknown()).optional().default({}),
-    rows: z.array(z.record(z.unknown())).optional().default([]),
+    projection: z.record(z.string(), z.unknown()).optional().default({}),
+    rows: z.array(z.record(z.string(), z.unknown())).optional().default([]),
     limit: z.number().optional().default(100),
     offset: z.number().optional().default(0)
 })
 
 const runtimeReportRunResponseSchema = z.object({
-    rows: z.array(z.record(z.unknown())).optional().default([]),
+    rows: z.array(z.record(z.string(), z.unknown())).optional().default([]),
     total: z.number().optional().default(0),
-    aggregations: z.record(z.unknown()).optional().default({}),
+    aggregations: z.record(z.string(), z.unknown()).optional().default({}),
     definition: reportDefinitionSchema
 })
 
 const runtimePlayCanvasManifestsResponseSchema = z.object({
-    manifests: z.array(playCanvasRuntimeManifestSchema).default([])
+    manifests: z
+        .array(
+            playCanvasRuntimeManifestSchema.extend({
+                browserAdapter: playCanvasBrowserAdapterDescriptorSchema.optional()
+            })
+        )
+        .default([])
 })
 
 export type RuntimeLedgerMetadataResponse = z.infer<typeof runtimeLedgerMetadataSchema>
@@ -602,9 +647,14 @@ export async function fetchRuntimeRecordsUnion(options: {
 export async function fetchRuntimePlayCanvasManifests(options: {
     apiBaseUrl: string
     applicationId: string
+    runtimeAccessMode?: 'member' | 'public'
 }): Promise<RuntimePlayCanvasManifestResponse> {
-    const { apiBaseUrl, applicationId } = options
-    const res = await fetch(buildAppApiUrl(apiBaseUrl, applicationId, '/playcanvas-manifests'), { credentials: 'include' })
+    const { apiBaseUrl, applicationId, runtimeAccessMode = 'member' } = options
+    const isPublicRuntime = runtimeAccessMode === 'public'
+    const url = isPublicRuntime
+        ? buildPublicRuntimeApiUrl(apiBaseUrl, applicationId, '/playcanvas-manifests')
+        : buildAppApiUrl(apiBaseUrl, applicationId, '/playcanvas-manifests')
+    const res = await fetch(url, { credentials: isPublicRuntime ? 'omit' : 'include', cache: 'no-store' })
     if (!res.ok) {
         throw new Error(await extractErrorMessage(res, 'Runtime PlayCanvas manifest API request failed'))
     }
@@ -614,6 +664,74 @@ export async function fetchRuntimePlayCanvasManifests(options: {
         throw new Error('Runtime PlayCanvas manifest API response validation failed')
     }
     return parsed.data
+}
+
+const MAX_RUNTIME_BROWSER_ADAPTER_BYTES = 16 * 1024 * 1024
+
+const readResponseBytesBounded = async (response: Response, maximumBytes: number): Promise<ArrayBuffer> => {
+    const declaredLength = response.headers.get('content-length')
+    if (declaredLength && Number(declaredLength) > maximumBytes) {
+        throw new Error('Runtime PlayCanvas adapter artifact exceeds the supported size.')
+    }
+    if (!response.body) throw new Error('Runtime PlayCanvas adapter artifact response is empty.')
+    const reader = response.body.getReader()
+    const chunks: Uint8Array[] = []
+    let totalBytes = 0
+    try {
+        let next = await reader.read()
+        while (!next.done) {
+            totalBytes += next.value.byteLength
+            if (totalBytes > maximumBytes) {
+                await reader.cancel()
+                throw new Error('Runtime PlayCanvas adapter artifact exceeds the supported size.')
+            }
+            chunks.push(next.value)
+            next = await reader.read()
+        }
+    } finally {
+        reader.releaseLock()
+    }
+    const output = new Uint8Array(totalBytes)
+    let offset = 0
+    for (const chunk of chunks) {
+        output.set(chunk, offset)
+        offset += chunk.byteLength
+    }
+    return output.buffer
+}
+
+export async function fetchRuntimePlayCanvasBrowserAdapter(options: {
+    apiBaseUrl: string
+    applicationId: string
+    descriptor: PlayCanvasBrowserAdapterDescriptor
+    runtimeAccessMode?: 'member' | 'public'
+    signal?: AbortSignal
+}): Promise<ArrayBuffer> {
+    const { apiBaseUrl, applicationId, descriptor, runtimeAccessMode = 'member', signal } = options
+    const parsedDescriptor = playCanvasBrowserAdapterDescriptorSchema.safeParse(descriptor)
+    if (!parsedDescriptor.success) throw new Error('Runtime PlayCanvas adapter descriptor is invalid.')
+
+    const isPublicRuntime = runtimeAccessMode === 'public'
+    const url = new URL(
+        isPublicRuntime
+            ? buildPublicRuntimeApiUrl(apiBaseUrl, applicationId, '/playcanvas-browser-adapter')
+            : buildAppApiUrl(apiBaseUrl, applicationId, '/playcanvas-browser-adapter')
+    )
+    for (const [key, value] of Object.entries(parsedDescriptor.data)) {
+        url.searchParams.set(key, String(value))
+    }
+    const response = await fetch(url.toString(), {
+        credentials: isPublicRuntime ? 'omit' : 'include',
+        cache: 'no-store',
+        ...(signal ? { signal } : {})
+    })
+    if (!response.ok) {
+        await throwAppsApiError(response, 'Runtime PlayCanvas adapter request failed')
+    }
+    if (!response.headers.get('content-type')?.toLowerCase().startsWith('text/javascript')) {
+        throw new Error('Runtime PlayCanvas adapter response has an unsupported content type.')
+    }
+    return readResponseBytesBounded(response, MAX_RUNTIME_BROWSER_ADAPTER_BYTES)
 }
 
 const runtimeLibraryRelationResponseSchema = z.object({
@@ -831,151 +949,4 @@ export async function exportRuntimeReportCsv(options: {
     }
 
     return res.blob()
-}
-
-/**
- * Trade response shape (TZ §8.2) — validated against the shared
- * `economyTradeResponseSchema` from @universo-react/types (same contract the
- * backend service gate parses with).
- */
-export type RuntimeEconomyTradeResponse = EconomyTradeResponse
-
-/**
- * GET /applications/:applicationId/runtime/economy/summary (MMOOMM plan D1).
- * Per-user economy state computed server-side; zod-validated against the
- * shared `economySummarySchema` before it reaches the widget.
- */
-export async function fetchRuntimeEconomySummary(
-    apiBaseUrl: string,
-    applicationId: string,
-    workspaceId: string | null | undefined,
-    signal?: AbortSignal
-): Promise<EconomySummary> {
-    const url = new URL(buildAppApiUrl(apiBaseUrl, applicationId, '/economy/summary'))
-    // Same workspace as the joined room (CodeRabbit, PR #934 — the mining
-    // fetchers shared the gap the summary and trade calls have too).
-    if (workspaceId?.trim()) url.searchParams.set('workspaceId', workspaceId.trim())
-    const res = await fetch(url.toString(), { credentials: 'include', signal })
-    if (!res.ok) {
-        return throwAppsApiError(res, 'Economy summary API request failed')
-    }
-
-    const parsed = economySummarySchema.safeParse(await res.json())
-    if (!parsed.success) {
-        throw new Error('Economy summary API response validation failed')
-    }
-    return parsed.data
-}
-
-/**
- * POST /applications/:applicationId/runtime/economy/sell|buy (MMOOMM plan D1).
- * `idempotencyKey` (UUID v7) travels verbatim in the `Idempotency-Key` header
- * via `fetchWithCsrf`, so TanStack Query retries of one logical click reuse it;
- * callers rotate the key on the next click.
- */
-export async function postEconomyTrade(
-    apiBaseUrl: string,
-    applicationId: string,
-    kind: 'sell' | 'buy',
-    body: { stationId?: string; nomenclatureCode: string; quantity: number },
-    idempotencyKey: string,
-    workspaceId?: string | null
-): Promise<RuntimeEconomyTradeResponse> {
-    const url = new URL(buildAppApiUrl(apiBaseUrl, applicationId, `/economy/${kind}`))
-    // Station-gated trades resolve the same workspace as the joined room.
-    if (workspaceId?.trim()) url.searchParams.set('workspaceId', workspaceId.trim())
-    const res = await fetchWithCsrf(apiBaseUrl, url.toString(), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
-        body: JSON.stringify(body)
-    })
-    if (!res.ok) {
-        return throwAppsApiError(res, 'Economy trade API request failed')
-    }
-
-    let payload: unknown
-    try {
-        payload = await res.json()
-    } catch {
-        throw new Error('Economy trade API response validation failed')
-    }
-    const parsed = economyTradeResponseSchema.safeParse(payload)
-    if (!parsed.success) {
-        throw new Error('Economy trade API response validation failed')
-    }
-    return parsed.data
-}
-
-/**
- * GET /applications/:applicationId/runtime/economy/mining/state (mining TZ
- * §8.1). Belt snapshot + constants for the 2 s poll; zod-validated against the
- * shared `economyMiningStateSchema`.
- */
-export async function fetchMiningState(
-    apiBaseUrl: string,
-    applicationId: string,
-    workspaceId: string | null | undefined,
-    signal?: AbortSignal
-): Promise<EconomyMiningState> {
-    const url = new URL(buildAppApiUrl(apiBaseUrl, applicationId, '/economy/mining/state'))
-    // The mining REST surface must resolve the SAME workspace the realtime room
-    // was joined with — without it the backend falls back to the default
-    // workspace and the flight-session lookup misses (CodeRabbit, PR #934).
-    if (workspaceId?.trim()) url.searchParams.set('workspaceId', workspaceId.trim())
-    const res = await fetch(url.toString(), { credentials: 'include', signal })
-    if (!res.ok) {
-        return throwAppsApiError(res, 'Mining state API request failed')
-    }
-
-    const parsed = economyMiningStateSchema.safeParse(await res.json())
-    if (!parsed.success) {
-        throw new Error('Mining state API response validation failed')
-    }
-    return parsed.data
-}
-
-/**
- * POST /applications/:applicationId/runtime/economy/mining/fire (mining TZ
- * §8.2). The body is validated against the shared strict
- * `economyMineRequestSchema` (`{ asteroidCode }` only — FR-030) before it
- * leaves the client; the optional `idempotencyKey` (UUID v7) travels in the
- * `Idempotency-Key` header via `fetchWithCsrf`.
- */
-export async function postMiningFire(
-    apiBaseUrl: string,
-    applicationId: string,
-    body: { asteroidCode: string },
-    workspaceId: string | null | undefined,
-    idempotencyKey?: string
-): Promise<EconomyMineResponse> {
-    const bodyParse = economyMineRequestSchema.safeParse(body)
-    if (!bodyParse.success) {
-        throw new Error('Mining fire request validation failed')
-    }
-    const url = new URL(buildAppApiUrl(apiBaseUrl, applicationId, '/economy/mining/fire'))
-    // Same workspace as the joined room (CodeRabbit, PR #934).
-    if (workspaceId?.trim()) url.searchParams.set('workspaceId', workspaceId.trim())
-    const res = await fetchWithCsrf(apiBaseUrl, url.toString(), {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {})
-        },
-        body: JSON.stringify(bodyParse.data)
-    })
-    if (!res.ok) {
-        return throwAppsApiError(res, 'Mining fire API request failed')
-    }
-
-    let payload: unknown
-    try {
-        payload = await res.json()
-    } catch {
-        throw new Error('Mining fire API response validation failed')
-    }
-    const parsed = economyMineResponseSchema.safeParse(payload)
-    if (!parsed.success) {
-        throw new Error('Mining fire API response validation failed')
-    }
-    return parsed.data
 }

@@ -272,8 +272,8 @@ export const applicationLayoutWidgetSchema = z
             .regex(/^[A-Za-z][A-Za-z0-9._:-]*$/u)
             .nullable(),
         sortOrder: z.number().int(),
-        config: z.record(z.unknown()).default({}),
-        sourceConfig: z.record(z.unknown()).nullable().default(null),
+        config: z.record(z.string(), z.unknown()).default({}),
+        sourceConfig: z.record(z.string(), z.unknown()).nullable().default(null),
         sourceWidgetId: uuidV7Schema.nullable().optional(),
         sourceBaseWidgetId: uuidV7Schema.nullable().optional(),
         placement: layoutLogicalPlacementSchema.optional(),
@@ -863,13 +863,13 @@ export const applicationLayoutWidgetMutationSchema = z.object({
     zone: applicationLayoutZoneSchema,
     widgetKey: applicationLayoutWidgetKeySchema,
     sortOrder: z.number().int().optional(),
-    config: z.record(z.unknown()).optional(),
+    config: z.record(z.string(), z.unknown()).optional(),
     expectedVersion: applicationLayoutExpectedVersionSchema
 })
 export type ApplicationLayoutWidgetMutation = z.infer<typeof applicationLayoutWidgetMutationSchema>
 
 export const applicationLayoutWidgetConfigMutationSchema = z.object({
-    config: z.record(z.unknown()).default({}),
+    config: z.record(z.string(), z.unknown()).default({}),
     expectedVersion: applicationLayoutExpectedVersionSchema
 })
 export type ApplicationLayoutWidgetConfigMutation = z.infer<typeof applicationLayoutWidgetConfigMutationSchema>
@@ -947,7 +947,7 @@ export type ApplicationLayoutWidgetToggleMutation = z.infer<typeof applicationLa
 
 export const applicationLayoutSyncPolicySchema = z.object({
     default: applicationLayoutSyncResolutionSchema.optional(),
-    bySourceLayoutId: z.record(applicationLayoutSyncResolutionSchema).optional()
+    bySourceLayoutId: z.record(z.string(), applicationLayoutSyncResolutionSchema).optional()
 })
 export type ApplicationLayoutSyncPolicy = z.infer<typeof applicationLayoutSyncPolicySchema>
 

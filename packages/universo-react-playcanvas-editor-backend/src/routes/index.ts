@@ -72,53 +72,62 @@ const resolveSessionUserId = (req: Request): string | null => {
     return readCompatibilityUserId((req as Request & { user?: unknown }).user)
 }
 
-/**
- * Write guard for Editor compatibility routes. A write must carry a valid
- * compatibility token (HMAC-signed, expiry-checked, origin-bound) and either
- * the refreshed session CSRF pair or the short-lived, separately signed
- * compatibility CSRF proof issued in the REST config. The editor token alone
- * is never accepted as a CSRF proof.
- */
-export const createEditorCompatibilityWriteGuard = (
-    deps: Pick<PlayCanvasEditorCompatibilityRouteDeps, 'tokenService' | 'csrfProtection'>
-): RequestHandler =>
-    function editorCompatibilityWriteGuard(req: Request, res: Response, next: NextFunction) {
-        const metahubId = typeof req.params.metahubId === 'string' ? req.params.metahubId : ''
-        const projectId = typeof req.params.projectId === 'string' ? req.params.projectId : ''
-        const token = resolveCompatibilityToken(req)
-        const requestOrigin = resolveRequestOrigin(req) ?? resolvePlatformApiOrigin(req)
-        let validatedTokenUserId: string | null = null
-        if (metahubId && projectId && token) {
-            const readClaims = deps.tokenService.read(token)
-            const claims =
-                readClaims?.mode === PLAYCANVAS_EDITOR_FULL_BOOT_MODE
-                    ? validateFullBootClaims(deps.tokenService, token, {
-                          metahubId,
-                          projectId,
-                          origin: requestOrigin
-                      })
-                    : null
-            if (readClaims && !claims && readClaims.mode === PLAYCANVAS_EDITOR_FULL_BOOT_MODE) {
-                // A present but invalid editor token fails closed. Do not fall
-                // back to a session-only write because the vendored Editor has
-                // already selected the compatibility surface.
-                console.warn('[PlayCanvasEditorCompatibility] asset write rejected: invalid editor token', {
-                    metahubId,
-                    projectId,
-                    path: req.path,
-                    requestOrigin,
-                    readFailed: readClaims === null,
-                    now: new Date().toISOString()
-                })
-                return sendUnauthorized(res)
-            }
+type EditorCompatibilityWriteTokenValidation = {
+    userId: string | null
+    csrfProofValid: boolean
+}
 
-            // A sandboxed artifact has a distinct host and therefore cannot
-            // send the platform's host-only session cookie. Accept only the
-            // separate compatibility proof bound to this exact full-boot
-            // token and artifact origin; a bare editor token is insufficient.
-            const fullBootCompatibilityCsrfValid =
-                claims !== null &&
+const validateEditorCompatibilityWriteToken = (
+    req: Request,
+    tokenService: PlayCanvasEditorCompatibilityRouteDeps['tokenService']
+): EditorCompatibilityWriteTokenValidation | null => {
+    const metahubId = typeof req.params.metahubId === 'string' ? req.params.metahubId : ''
+    const projectId = typeof req.params.projectId === 'string' ? req.params.projectId : ''
+    const token = resolveCompatibilityToken(req)
+    if (!token) return { userId: null, csrfProofValid: false }
+    if (!metahubId || !projectId) return null
+
+    const requestOrigin = resolveRequestOrigin(req) ?? resolvePlatformApiOrigin(req)
+    const readClaims = tokenService.read(token)
+    if (!readClaims) return null
+
+    if (readClaims.mode === PLAYCANVAS_EDITOR_FULL_BOOT_MODE) {
+        const claims = validateFullBootClaims(tokenService, token, { metahubId, projectId, origin: requestOrigin })
+        if (!claims) {
+            console.warn('[PlayCanvasEditorCompatibility] asset write rejected: invalid editor token', {
+                metahubId,
+                projectId,
+                path: req.path,
+                requestOrigin,
+                readFailed: false,
+                now: new Date().toISOString()
+            })
+            return null
+        }
+
+        return {
+            userId: claims.userId,
+            csrfProofValid: Boolean(
+                requestOrigin &&
+                    validateCompatibilityCsrfToken(req.get('x-csrf-token'), {
+                        metahubId,
+                        projectId,
+                        userId: claims.userId,
+                        accessToken: token,
+                        origin: requestOrigin
+                    })
+            )
+        }
+    }
+
+    if (readClaims.mode !== PLAYCANVAS_EDITOR_COMPATIBILITY_REST_MODE) return null
+    const claims = validateCompatibilityToken(req, tokenService, { metahubId, projectId, userId: readClaims.userId })
+    if (!claims) return null
+
+    return {
+        userId: claims.userId,
+        csrfProofValid: Boolean(
+            requestOrigin &&
                 validateCompatibilityCsrfToken(req.get('x-csrf-token'), {
                     metahubId,
                     projectId,
@@ -126,81 +135,41 @@ export const createEditorCompatibilityWriteGuard = (
                     accessToken: token,
                     origin: requestOrigin
                 })
-            if (fullBootCompatibilityCsrfValid) {
-                return next()
-            }
+        )
+    }
+}
 
-            if (claims) validatedTokenUserId = claims.userId
+const isWriteTokenSessionBoundToRequestUser = (req: Request, validation: EditorCompatibilityWriteTokenValidation): boolean =>
+    validation.userId === null || validation.csrfProofValid || resolveSessionUserId(req) === validation.userId
 
-            if (readClaims === null) return sendUnauthorized(res)
+/**
+ * Validates any Editor token before a deferred large body reaches its parser.
+ * Session-only requests are authenticated by the host's Supabase JWT middleware.
+ */
+export const createEditorCompatibilityTokenGuard =
+    (deps: Pick<PlayCanvasEditorCompatibilityRouteDeps, 'tokenService'>): RequestHandler =>
+    (req, res, next) => {
+        const validation = validateEditorCompatibilityWriteToken(req, deps.tokenService)
+        if (!validation || !isWriteTokenSessionBoundToRequestUser(req, validation)) return sendUnauthorized(res)
+        return next()
+    }
 
-            if (readClaims.mode === PLAYCANVAS_EDITOR_COMPATIBILITY_REST_MODE) {
-                // REST tokens are origin-bound as well. Validate the claim
-                // before handing control to the platform CSRF middleware;
-                // otherwise an origin-mismatched editor header could be
-                // mistaken for a session-backed request.
-                const compatibilityClaims = validateCompatibilityToken(req, deps.tokenService, {
-                    metahubId,
-                    projectId,
-                    userId: readClaims.userId
-                })
-                if (!compatibilityClaims) return sendUnauthorized(res)
-                validatedTokenUserId = compatibilityClaims.userId
-            } else if (readClaims.mode !== PLAYCANVAS_EDITOR_FULL_BOOT_MODE) {
-                return sendUnauthorized(res)
-            }
+/**
+ * A write must carry a valid compatibility token (when supplied) and either
+ * the refreshed session CSRF pair or the short-lived origin-bound proof. The
+ * editor token alone is never accepted as a CSRF proof.
+ */
+export const createEditorCompatibilityWriteGuard = (
+    deps: Pick<PlayCanvasEditorCompatibilityRouteDeps, 'tokenService' | 'csrfProtection'>
+): RequestHandler =>
+    function editorCompatibilityWriteGuard(req: Request, res: Response, next: NextFunction) {
+        const validation = validateEditorCompatibilityWriteToken(req, deps.tokenService)
+        if (!validation || !isWriteTokenSessionBoundToRequestUser(req, validation)) return sendUnauthorized(res)
+        if (validation.csrfProofValid) return next()
 
-            // A compatibility header selects the editor write surface. If its
-            // signed token is malformed, expired, origin-mismatched, or uses
-            // an unsupported mode, never fall back to a session-only write.
-            // This also rejects pre-origin REST tokens before the core CSRF
-            // middleware can treat the header as a compatibility exemption.
-        }
-
-        // REST compatibility writes may also use the signed proof. Resolve the
-        // token user from its claims, then require the token's own origin and
-        // project/user binding before bypassing the session middleware.
-        if (metahubId && projectId && token && requestOrigin) {
-            const readClaims = deps.tokenService.read(token)
-            const compatibilityClaims = readClaims
-                ? validateCompatibilityToken(req, deps.tokenService, {
-                      metahubId,
-                      projectId,
-                      userId: readClaims.userId
-                  })
-                : null
-            if (
-                compatibilityClaims &&
-                validateCompatibilityCsrfToken(req.get('x-csrf-token'), {
-                    metahubId,
-                    projectId,
-                    userId: compatibilityClaims.userId,
-                    accessToken: token,
-                    origin: requestOrigin
-                })
-            ) {
-                return next()
-            }
-        }
-
-        // If a signed editor token is present but its separate compatibility
-        // proof is missing/invalid, the only remaining path is the platform's
-        // session-backed CSRF check. Bind both credentials to the same user;
-        // otherwise a bearer token for user A could be combined with a valid
-        // CSRF cookie/session for user B (or vice versa).
-        if (validatedTokenUserId !== null && resolveSessionUserId(req) !== validatedTokenUserId) {
-            return sendUnauthorized(res)
-        }
-
-        // Preserve the platform session-backed CSRF contract for same-origin
-        // callers. The global CSRF middleware has already seen the editor
-        // header and intentionally deferred this narrowly scoped request when
-        // a CSRF header was present. Hide that header for the second check so
-        // an invalid compatibility proof cannot trigger the same bypass again;
-        // the platform middleware must verify the session-backed token here.
-        // Use a shallow request facade instead of mutating the live Express
-        // request: the middleware may call `next()` synchronously, and the
-        // downstream route must still validate the original editor token.
+        // Hide the compatibility header for the session-backed check so an
+        // invalid proof cannot trigger a CSRF exemption; preserve the original
+        // Express request for the route handler and token validation.
         const csrfRequest = Object.create(req) as Request
         csrfRequest.headers = { ...req.headers }
         for (const key of Object.keys(csrfRequest.headers)) {
@@ -466,7 +435,11 @@ export interface PlayCanvasEditorCompatibilityProjectPort {
         userId: string
         requestId: string
         payload: PlayCanvasEditorScenePayload
-        expectedCurrentChecksum?: string | null
+        codename?: PlayCanvasScene['codename']
+        displayName?: PlayCanvasScene['displayName']
+        expectedCurrentChecksum: string | null
+        /** Refreshes live scene snapshots after commit or an ambiguous commit outcome. */
+        synchronizeRealtimeScene?: () => Promise<void>
     }): Promise<{ scene: PlayCanvasScene; payload: PlayCanvasEditorScenePayload | null; checksum: string | null }>
     listAssets(input: { metahubId: string; projectId: string; userId: string; sceneId?: string | null }): Promise<unknown[]>
     readAsset?(input: {
@@ -591,6 +564,8 @@ export interface PlayCanvasEditorCompatibilityRouteDeps {
         sessionId: string
         origin: string
     }) => Promise<boolean> | boolean
+    /** Re-seeds active scene documents from durable storage after scene saves. */
+    synchronizeRealtimeSceneDocument?: (metahubId: string, projectId: string, sceneId: string) => Promise<void>
     // Optional platform-provided issuer for sliding session-bound editor
     // artifact tokens. It must fail closed: returning null simply omits the
     // artifactToken field so clients fall back to their reload flow.
@@ -604,11 +579,12 @@ export interface PlayCanvasEditorCompatibilityRouteDeps {
 
 export const createPlayCanvasEditorCompatibilityRoutes = (deps: PlayCanvasEditorCompatibilityRouteDeps): Router => {
     const router = Router({ mergeParams: true })
+    const editorCompatibilityTokenGuard = createEditorCompatibilityTokenGuard(deps)
     const editorCompatibilityWriteGuard = createEditorCompatibilityWriteGuard(deps)
 
-    registerPlayCanvasProjectRoutes(router, deps, editorCompatibilityWriteGuard)
+    registerPlayCanvasProjectRoutes(router, deps, editorCompatibilityTokenGuard, editorCompatibilityWriteGuard)
     registerPlayCanvasAssetRoutes(router, deps, editorCompatibilityWriteGuard)
-    registerPlayCanvasSourceFileRoutes(router, deps, editorCompatibilityWriteGuard)
+    registerPlayCanvasSourceFileRoutes(router, deps, editorCompatibilityTokenGuard, editorCompatibilityWriteGuard)
     registerPlayCanvasSettingsRoutes(router, deps, editorCompatibilityWriteGuard)
 
     // Terminal fail-closed answer for any unmatched editor compatibility path

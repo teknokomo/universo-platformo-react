@@ -57,6 +57,7 @@ test('runtime UX oracles inspect visible control values and compact structured c
         <section data-testid="valid-english-validation">
           <p role="alert">Please complete this field.</p>
         </section>
+        <section data-testid="missing-validation-message"></section>
         <section data-testid="localized-description-controls">
           <label>English Description<textarea></textarea></label>
           <label>Russian Description<input /></label>
@@ -120,7 +121,10 @@ test('runtime UX oracles inspect visible control values and compact structured c
         })
     ).rejects.toThrow('must not expose internal validation text for ru')
     await expect(
-        expectLocalizedValidation(page.getByTestId('valid-russian-validation'), 'ru', { label: 'Russian validation' })
+        expectLocalizedValidation(page.getByTestId('valid-russian-validation'), 'ru', {
+            label: 'Russian validation',
+            requireMessage: true
+        })
     ).resolves.toBeUndefined()
     await expect(
         expectLocalizedValidation(page.getByTestId('russian-english-validation'), 'en', {
@@ -128,8 +132,17 @@ test('runtime UX oracles inspect visible control values and compact structured c
         })
     ).rejects.toThrow('must not expose internal validation text for en')
     await expect(
-        expectLocalizedValidation(page.getByTestId('valid-english-validation'), 'en', { label: 'English validation' })
+        expectLocalizedValidation(page.getByTestId('valid-english-validation'), 'en', {
+            label: 'English validation',
+            requireMessage: true
+        })
     ).resolves.toBeUndefined()
+    await expect(
+        expectLocalizedValidation(page.getByTestId('missing-validation-message'), 'en', {
+            label: 'Missing visible validation message',
+            requireMessage: true
+        })
+    ).rejects.toThrow('must render at least one visible validation message')
 
     await expect(
         expectSemanticFieldControls(page.getByTestId('localized-description-controls'), { longTextLabels: ['Description'] })

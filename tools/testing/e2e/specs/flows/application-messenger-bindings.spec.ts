@@ -878,7 +878,10 @@ test('@flow @messenger-app manages catalog visibility and MAX/Telegram launch bi
         await russianBindingDialog.getByRole('textbox', { name: 'Имя пользователя бота' }).fill('@invalidbot')
         await russianBindingDialog.getByRole('button', { name: 'Сохранить подключение' }).click()
         await expect(russianBindingDialog.getByText('Имя пользователя MAX не должно содержать @.', { exact: true })).toBeVisible()
-        await expectLocalizedValidation(russianBindingDialog, 'ru', { label: 'Messenger Russian MAX binding validation' })
+        await expectLocalizedValidation(russianBindingDialog, 'ru', {
+            label: 'Messenger Russian MAX binding validation',
+            requireMessage: true
+        })
         await expectNoPageHorizontalOverflow(page, 'Messenger add-binding validation at Russian mobile width')
 
         const invitedMember = await addApplicationMember(api, applicationId as string, {

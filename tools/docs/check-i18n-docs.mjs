@@ -132,6 +132,7 @@ const screenshotExemptPages = new Set([
     'platform/thermos-review.md',
     'platform/playcanvas-editor-compatibility-v2-30-4.md',
     'platform/playcanvas-engine-ledger-2-18-1-to-2-21-4.md',
+    'platform/mmoomm-extraction-testing.md',
     'contributing/README.md',
     'contributing/coding-guidelines.md',
     'contributing/creating-packages.md',

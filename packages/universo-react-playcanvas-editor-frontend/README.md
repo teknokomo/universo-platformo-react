@@ -4,6 +4,10 @@ Foundation package for the official PlayCanvas Editor frontend artifact.
 
 This package is intentionally an artifact boundary, not a React/MUI component library. It keeps the upstream `playcanvas/editor` source isolated, builds a static artifact from a pinned upstream tag, and exposes package-local verification commands.
 
+## MMOOMM Extraction Boundary
+
+The vendored Editor remains upstream-oriented. MMOOMM product scenes, scripts and sourcefiles are authored in the product repository and delivered to Platformo; this package must not gain product-specific authoring logic. The first-stage profile is scene editing plus ESM Script parse/bind/publish and sourcefile save/revert/conflict.
+
 ## Upstream
 
 -   Repository: https://github.com/playcanvas/editor

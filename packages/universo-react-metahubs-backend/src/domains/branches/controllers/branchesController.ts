@@ -24,10 +24,12 @@ const { normalizeBranchCopyOptions } = validation
 // Zod Schemas
 // ---------------------------------------------------------------------------
 
-const localizedInputSchema = z.union([z.string(), z.record(z.string())]).transform((val) => (typeof val === 'string' ? { en: val } : val))
+const localizedInputSchema = z
+    .union([z.string(), z.record(z.string(), z.string())])
+    .transform((val) => (typeof val === 'string' ? { en: val } : val))
 
 const optionalLocalizedInputSchema = z
-    .union([z.string(), z.record(z.string())])
+    .union([z.string(), z.record(z.string(), z.string())])
     .transform((val) => (typeof val === 'string' ? { en: val } : val))
 
 const sourceBranchIdSchema = z.preprocess((val) => (val === '' || val === null ? undefined : val), z.string().uuid().optional())

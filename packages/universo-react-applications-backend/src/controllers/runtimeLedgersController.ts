@@ -11,14 +11,14 @@ const ledgerListQuerySchema = z.object({
 
 const ledgerProjectionBodySchema = z.object({
     projectionCodename: z.string().min(1).max(120),
-    filters: z.record(z.unknown()).optional(),
+    filters: z.record(z.string(), z.unknown()).optional(),
     limit: z.coerce.number().int().positive().max(1000).optional(),
     offset: z.coerce.number().int().min(0).optional()
 })
 
 const ledgerFactAppendBodySchema = z.object({
     facts: z
-        .array(z.object({ data: z.record(z.unknown()) }))
+        .array(z.object({ data: z.record(z.string(), z.unknown()) }))
         .min(1)
         .max(100)
 })
@@ -28,7 +28,7 @@ const ledgerFactReverseBodySchema = z.object({
 })
 
 const ledgerFactUpdateBodySchema = z.object({
-    data: z.record(z.unknown())
+    data: z.record(z.string(), z.unknown())
 })
 
 const validateLedgerIdParam = (res: Response, ledgerId: string): boolean => {

@@ -1,7 +1,7 @@
 import type { VersionedLocalizedContent } from './admin'
 import type { PlayCanvasEditorHostBridgeDescriptor } from './playcanvasEditorBridge'
 
-export const METAHUB_PACKAGE_SOURCE_KINDS = ['workspace'] as const
+export const METAHUB_PACKAGE_SOURCE_KINDS = ['workspace', 'git', 'local-artifact'] as const
 export type MetahubPackageSourceKind = (typeof METAHUB_PACKAGE_SOURCE_KINDS)[number]
 
 export const METAHUB_PACKAGE_RUNTIME_TARGETS = ['server', 'client'] as const
@@ -84,6 +84,13 @@ export interface PackageSourceDescriptor {
     upstreamPackageName: string
     upstreamVersion: string
     runtimeTargets: readonly MetahubPackageRuntimeTarget[]
+    repositoryUrl?: string
+    revision?: string
+    integrity?: string
+    artifactPath?: string
+    productId?: string
+    protocolVersion?: number
+    schemaFingerprint?: string
 }
 
 export interface MetahubPackageRegistryItem {

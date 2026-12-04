@@ -3,6 +3,11 @@ import { computeSnapshotHash, buildSnapshotEnvelope, validateSnapshotEnvelope } 
 import type { MetahubSnapshotTransportEnvelope } from '@universo-react/types'
 import { SNAPSHOT_BUNDLE_CONSTRAINTS } from '@universo-react/types'
 
+const METAHUB_ID = '019e8afa-0000-7000-8000-000000000001'
+const ENVELOPE_METAHUB_ID = '019e8afa-0000-7000-8000-000000000002'
+const PUBLICATION_ID = '019e8afa-0000-7000-8000-000000000003'
+const PUBLICATION_VERSION_ID = '019e8afa-0000-7000-8000-000000000004'
+
 const createCodenameVlc = (primary: string, secondary?: string) => ({
     _schema: '1',
     _primary: 'en',
@@ -15,7 +20,7 @@ const createCodenameVlc = (primary: string, secondary?: string) => ({
 function makeMinimalSnapshot(): MetahubSnapshotTransportEnvelope['snapshot'] {
     return {
         version: 1,
-        metahubId: '00000000-0000-0000-0000-000000000001',
+        metahubId: METAHUB_ID,
         versionEnvelope: { structureVersion: '0.1.0', templateVersion: null, snapshotFormatVersion: 1 },
         entities: {
             'ent-1': {
@@ -122,14 +127,14 @@ function makeMinimalEnvelope(): MetahubSnapshotTransportEnvelope {
     return buildSnapshotEnvelope({
         snapshot,
         metahub: {
-            id: '00000000-0000-0000-0000-000000000002',
+            id: ENVELOPE_METAHUB_ID,
             name: { en: 'Test Metahub' },
             codename: { en: 'test-metahub' }
         },
         publication: {
-            id: '00000000-0000-0000-0000-000000000003',
+            id: PUBLICATION_ID,
             name: { en: 'Test Publication' },
-            versionId: '00000000-0000-0000-0000-000000000004',
+            versionId: PUBLICATION_VERSION_ID,
             versionNumber: 1
         }
     })
@@ -189,7 +194,7 @@ describe('buildSnapshotEnvelope', () => {
         expect(envelope.bundleVersion).toBe(1)
         expect(envelope.exportedAt).toBeTruthy()
         expect(envelope.snapshotHash).toMatch(/^[a-f0-9]{64}$/)
-        expect(envelope.metahub.id).toBe('00000000-0000-0000-0000-000000000002')
+        expect(envelope.metahub.id).toBe(ENVELOPE_METAHUB_ID)
         expect(envelope.publication?.versionNumber).toBe(1)
     })
 
@@ -205,7 +210,7 @@ describe('validateSnapshotEnvelope', () => {
         const envelope = makeMinimalEnvelope()
         const result = validateSnapshotEnvelope(envelope)
         expect(result.kind).toBe('metahub_snapshot_bundle')
-        expect(result.metahub.id).toBe('00000000-0000-0000-0000-000000000002')
+        expect(result.metahub.id).toBe(ENVELOPE_METAHUB_ID)
     })
 
     it('rejects legacy snapshot format versions and envelopes without a version contract', () => {
@@ -279,7 +284,7 @@ describe('validateSnapshotEnvelope', () => {
         const envelope = buildSnapshotEnvelope({
             snapshot: snapshot as MetahubSnapshotTransportEnvelope['snapshot'],
             metahub: {
-                id: '00000000-0000-0000-0000-000000000002',
+                id: ENVELOPE_METAHUB_ID,
                 name: { en: 'Test Metahub' },
                 codename: { en: 'test-metahub' }
             }
@@ -297,7 +302,7 @@ describe('validateSnapshotEnvelope', () => {
         const envelope = buildSnapshotEnvelope({
             snapshot: snapshot as MetahubSnapshotTransportEnvelope['snapshot'],
             metahub: {
-                id: '00000000-0000-0000-0000-000000000002',
+                id: ENVELOPE_METAHUB_ID,
                 name: { en: 'Test Metahub' },
                 codename: { en: 'test-metahub' }
             }
@@ -330,7 +335,7 @@ describe('validateSnapshotEnvelope', () => {
         const envelope = buildSnapshotEnvelope({
             snapshot,
             metahub: {
-                id: '00000000-0000-0000-0000-000000000002',
+                id: ENVELOPE_METAHUB_ID,
                 name: { en: 'Test' },
                 codename: { en: 'test' }
             }
@@ -355,7 +360,7 @@ describe('validateSnapshotEnvelope', () => {
         const envelope = buildSnapshotEnvelope({
             snapshot,
             metahub: {
-                id: '00000000-0000-0000-0000-000000000002',
+                id: ENVELOPE_METAHUB_ID,
                 name: { en: 'Test' },
                 codename: { en: 'test' }
             }
@@ -374,7 +379,7 @@ describe('validateSnapshotEnvelope', () => {
         const envelope = buildSnapshotEnvelope({
             snapshot,
             metahub: {
-                id: '00000000-0000-0000-0000-000000000002',
+                id: ENVELOPE_METAHUB_ID,
                 name: { en: 'Test' },
                 codename: { en: 'test' }
             }
@@ -404,7 +409,7 @@ describe('validateSnapshotEnvelope', () => {
         const envelope = buildSnapshotEnvelope({
             snapshot,
             metahub: {
-                id: '00000000-0000-0000-0000-000000000002',
+                id: ENVELOPE_METAHUB_ID,
                 name: { en: 'Test' },
                 codename: { en: 'test' }
             }

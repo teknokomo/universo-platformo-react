@@ -91,21 +91,21 @@ export const runtimeRelationScopeSchema = z
 
 export const runtimeBulkUpdateBodySchema = z.object({
     objectCollectionId: z.string().uuid().optional(),
-    data: z.record(z.unknown()),
+    data: z.record(z.string(), z.unknown()),
     expectedVersion: z.number().int().positive().optional(),
     relationScope: runtimeRelationScopeSchema.optional()
 })
 
 export const runtimeCreateBodySchema = z.object({
     objectCollectionId: z.string().uuid().optional(),
-    data: z.record(z.unknown()),
+    data: z.record(z.string(), z.unknown()),
     relationScope: runtimeRelationScopeSchema.optional()
 })
 
 export const runtimeCopyBodySchema = z.object({
     objectCollectionId: z.string().uuid().optional(),
     copyChildTables: z.boolean().optional(),
-    data: z.record(z.unknown()).optional(),
+    data: z.record(z.string(), z.unknown()).optional(),
     expectedVersion: z.number().int().positive().optional(),
     relationScope: runtimeRelationScopeSchema.optional()
 })

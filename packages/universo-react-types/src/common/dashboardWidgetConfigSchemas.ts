@@ -513,6 +513,26 @@ const relationBuilderConfigSchema = z
 
 const emptyConfigSchema = z.object({}).strict()
 
+const playCanvasRuntimeManifestConfigSchema = z
+    .object({
+        source: z.literal('publishedManifest'),
+        projectId: z.string().uuid(),
+        sceneId: z.string().uuid().nullable().optional(),
+        checksum: z.string().regex(/^[a-f0-9]{64}$/iu),
+        failClosed: z.boolean().default(true)
+    })
+    .strict()
+
+/** Public PlayCanvas placements may reference only a fail-closed published manifest. */
+export const publicPlayCanvasCanvasWidgetConfigSchema = z
+    .object({
+        title: localizedTextSchema.optional(),
+        runtimeManifest: playCanvasRuntimeManifestConfigSchema.extend({ failClosed: z.literal(true).default(true) }),
+        minHeight: z.number().int().min(320).max(1200).optional(),
+        heightMode: z.enum(['fixed', 'fitViewport']).optional()
+    })
+    .strict()
+
 export const DASHBOARD_WIDGET_CONFIG_SCHEMAS = {
     workspaceSwitcher: z.object({ variant: z.enum(['compact', 'wide']).optional() }).strict(),
     divider: z
@@ -568,16 +588,7 @@ export const DASHBOARD_WIDGET_CONFIG_SCHEMAS = {
         })
         .extend({
             title: localizedTextSchema.optional(),
-            runtimeManifest: z
-                .object({
-                    source: z.literal('publishedManifest'),
-                    projectId: z.string().uuid(),
-                    sceneId: z.string().uuid().nullable().optional(),
-                    checksum: z.string().regex(/^[a-f0-9]{64}$/iu),
-                    failClosed: z.boolean().default(true)
-                })
-                .strict()
-                .optional(),
+            runtimeManifest: playCanvasRuntimeManifestConfigSchema.optional(),
             minHeight: z.number().int().min(320).max(1200).optional(),
             heightMode: z.enum(['fixed', 'fitViewport']).optional(),
             camera: z

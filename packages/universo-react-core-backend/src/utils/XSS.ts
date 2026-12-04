@@ -2,31 +2,24 @@ import { Request, Response, NextFunction } from 'express'
 import type { CorsOptions } from 'cors'
 import sanitizeHtml from 'sanitize-html'
 
-const sanitizeQueryValue = (value: unknown): unknown => {
-    if (typeof value === 'string') return sanitizeHtml(value)
-    if (Array.isArray(value)) return value.map(sanitizeQueryValue)
-    if (value && typeof value === 'object') {
-        return Object.fromEntries(Object.entries(value).map(([key, nestedValue]) => [key, sanitizeQueryValue(nestedValue)]))
-    }
-    return value
-}
-
 export function sanitizeMiddleware(req: Request, res: Response, next: NextFunction): void {
     // Decoding is necessary because the browser encodes the URL. Malformed
     // percent-encoding must fail as a controlled 400 instead of an unhandled
     // URIError turning into a 500.
+    const requestUrl = req.url
     let decodedURI: string
     try {
-        decodedURI = decodeURI(req.url)
+        decodedURI = decodeURI(requestUrl)
     } catch {
         res.status(400).json({ error: 'Malformed request URL' })
         return
     }
-    req.url = sanitizeHtml(decodedURI)
-    const query = req.query as Record<string, unknown>
-    for (const parameterName of Object.keys(query)) {
-        query[parameterName] = sanitizeQueryValue(query[parameterName])
-    }
+    const queryIndex = requestUrl.indexOf('?')
+    const decodedPath = queryIndex === -1 ? decodedURI : decodedURI.slice(0, queryIndex)
+    const rawQuery = queryIndex === -1 ? '' : requestUrl.slice(queryIndex)
+    // Keep structured query values intact; each route validates them against
+    // its own schema. HTML sanitization belongs at an HTML output sink.
+    req.url = `${sanitizeHtml(decodedPath)}${rawQuery}`
     next()
 }
 

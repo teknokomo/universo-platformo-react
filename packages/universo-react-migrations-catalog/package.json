@@ -30,7 +30,7 @@
         "eslint": "catalog:",
         "jest": "^29.7.0",
         "rimraf": "^5.0.5",
-        "ts-jest": "^29.1.2",
+        "ts-jest": "^29.4.15",
         "typescript": "catalog:"
     }
 }

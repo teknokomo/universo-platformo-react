@@ -58,7 +58,7 @@ export const schemaSnapshotArtifactSchema = z
         version: z.number(),
         generatedAt: z.string().min(1),
         hasSystemTables: z.boolean(),
-        entities: z.record(z.unknown())
+        entities: z.record(z.string(), z.unknown())
     })
     .passthrough()
 
@@ -92,7 +92,7 @@ export const applicationReleaseBundleSchema = z.object({
     }),
     snapshot: z
         .object({
-            entities: z.record(z.unknown())
+            entities: z.record(z.string(), z.unknown())
         })
         .passthrough(),
     bootstrap: z.object({

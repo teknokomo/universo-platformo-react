@@ -59,6 +59,7 @@ import { RuntimeLedgerService } from '../../services/runtimeLedgersService'
 import { UpdateFailure } from '../../shared/runtimeHelpers'
 import { issueRuntimeRecordHandle } from '../../services/runtimeRecordHandle'
 import { fingerprintEconomyTradeBody } from '../../services/runtimeEconomyService'
+import { hashEconomyIdempotencyKey, hashLegacyEconomyIdempotencyKey } from '../../services/runtimeEconomyIdempotency'
 import { buildRuntimeRecordAccessClause, type RuntimeObjectCollectionAttr } from '../../controllers/runtimeRowsController'
 import { computePlayCanvasRuntimeManifestChecksum } from '../../controllers/runtimePlayCanvasController'
 import {
@@ -2854,8 +2855,14 @@ describe('Applications Routes', () => {
                 assets: [],
                 scripts: [],
                 metadata: {
+                    generatedFrom: 'playcanvasProjectStorageModel',
+                    sourceProjectChecksum: 'b'.repeat(64),
+                    accessToken: 'AUTH_ACCESS_TOKEN_SENTINEL',
+                    privateKey: 'AUTH_PRIVATE_KEY_SENTINEL',
                     mmoomm: {
                         scene: {
+                            accessToken: 'AUTH_SCENE_ACCESS_TOKEN_SENTINEL',
+                            privateKey: 'AUTH_SCENE_PRIVATE_KEY_SENTINEL',
                             objects: [
                                 {
                                     id: 'ship',
@@ -2907,6 +2914,7 @@ describe('Applications Routes', () => {
 
             const response = await request(app).get(`/applications/${runtimeApplicationId}/runtime/playcanvas-manifests`).expect(200)
 
+            expect(response.headers['cache-control']).toBe('private, no-store')
             expect(response.body.manifests).toEqual([
                 expect.objectContaining({
                     schemaVersion: '1',
@@ -2916,21 +2924,12 @@ describe('Applications Routes', () => {
                     assets: [],
                     scripts: [],
                     metadata: expect.objectContaining({
-                        mmoomm: expect.objectContaining({
-                            scene: expect.objectContaining({
-                                objects: [
-                                    {
-                                        id: 'ship',
-                                        position: { x: 0, y: 0, z: 0 },
-                                        scale: { x: 12, y: 4, z: 4 },
-                                        selectable: true
-                                    }
-                                ]
-                            })
-                        })
+                        generatedFrom: 'playcanvasProjectStorageModel',
+                        sourceProjectChecksum: 'b'.repeat(64)
                     })
                 })
             ])
+            expect(JSON.stringify(response.body)).not.toMatch(/AUTH_(?:SCENE_)?(?:ACCESS_TOKEN|PRIVATE_KEY)_SENTINEL/u)
             expect(dataSource.query).toHaveBeenCalledWith(
                 expect.stringContaining(`FROM "${runtimeSchemaName}"."_app_playcanvas_manifests"`),
                 []
@@ -16725,7 +16724,7 @@ describe('Applications Routes', () => {
                 id: '018f8a78-7b8f-7c1d-a111-22223333471b',
                 group_id: economySetId,
                 codename: 'MaxCargoMassKg',
-                // Aligned with the shipped generator constants (mmoommAppGeneratorData).
+                // Aligned with the canonical product-owned shadow plan fixture.
                 data_type: 'number',
                 value_json: 100,
                 sort_order: 6
@@ -17148,7 +17147,7 @@ describe('Applications Routes', () => {
             const replayState = buildEconomyRouteState({
                 idempotencyStored: [
                     {
-                        bodyFingerprint: fingerprintEconomyTradeBody('sell', { nomenclatureCode: 'ORE', quantity: 5 }),
+                        bodyFingerprint: fingerprintEconomyTradeBody('sell', { nomenclatureCode: 'ORE', quantity: 5 }, null),
                         response: { operationId: economyOperationRowId, walletBalance: 1000, cargo: [] },
                         statusCode: 200,
                         expiresAt: new Date(Date.now() + 60_000).toISOString()
@@ -17194,16 +17193,18 @@ describe('Applications Routes', () => {
                 .send(tradeBody)
                 .expect(200)
             expect(firstResponse.body).toMatchObject({ operationId: economyOperationRowId })
-            expect(
-                (first.dataSource.manager.query as jest.Mock).mock.calls.filter(
-                    ([sql]) => String(sql).includes('INSERT INTO') && String(sql).includes('obj_economy_idempotency')
-                )
-            ).toHaveLength(1)
+            const storedResponses = (first.dataSource.manager.query as jest.Mock).mock.calls.filter(
+                ([sql]) => String(sql).includes('INSERT INTO') && String(sql).includes('obj_economy_idempotency')
+            )
+            expect(storedResponses).toHaveLength(2)
+            expect(storedResponses.map(([, parameters]) => parameters[3])).toEqual(
+                expect.arrayContaining([hashEconomyIdempotencyKey(idempotencyKey, null), hashLegacyEconomyIdempotencyKey(idempotencyKey)])
+            )
 
             const replayState = buildEconomyRouteState({
                 idempotencyStored: [
                     {
-                        bodyFingerprint: fingerprintEconomyTradeBody('sell', tradeBody),
+                        bodyFingerprint: fingerprintEconomyTradeBody('sell', tradeBody, null),
                         response: storedResponse,
                         statusCode: 200,
                         expiresAt: new Date(Date.now() + 60_000).toISOString()

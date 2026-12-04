@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 import { layoutWidgetPresentationFieldSchema } from './widgetBindings'
-import { interpretationNetworkWorkspaceWidgetConfigSchema } from './interpretationNetworkLayout'
+import { interpretationNetworkWorkspaceWidgetConfigObjectSchema } from './interpretationNetworkLayout'
 import {
     dashboardLayoutWidgetRegistrySchema,
     placementLineageStateSchema,
@@ -564,7 +564,7 @@ const dashboardWidgetRegistry = [
         true,
         specializedPolicy(['specialized'], {
             applicationPlacementOverrides: commonPresentationOverrides,
-            configFields: Object.keys(interpretationNetworkWorkspaceWidgetConfigSchema.innerType().shape).map((path) => ({
+            configFields: Object.keys(interpretationNetworkWorkspaceWidgetConfigObjectSchema.shape).map((path) => ({
                 path,
                 owner: [
                     'structureMode',

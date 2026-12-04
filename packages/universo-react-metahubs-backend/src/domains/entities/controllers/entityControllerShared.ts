@@ -131,7 +131,7 @@ export const optionalBooleanFromQuery = z.preprocess((value) => {
     return value === 'true' || value === true
 }, z.boolean().optional())
 
-export const localizedFieldSchema = z.record(z.string().max(5000))
+export const localizedFieldSchema = z.record(z.string(), z.string().max(5000))
 export const codenameInputSchema = z.union([z.string().trim().min(1), requiredCodenamePayloadSchema])
 export const optionalCodenameInputSchema = z.union([z.string().trim().min(1), optionalCodenamePayloadSchema]).optional()
 
@@ -155,7 +155,7 @@ export const createEntitySchema = z
         namePrimaryLocale: z.string().trim().min(2).max(10).optional(),
         description: localizedFieldSchema.optional(),
         descriptionPrimaryLocale: z.string().trim().min(2).max(10).optional(),
-        config: z.record(z.unknown()).optional()
+        config: z.record(z.string(), z.unknown()).optional()
     })
     .strict()
 
@@ -166,7 +166,7 @@ export const updateEntitySchema = z
         namePrimaryLocale: z.string().trim().min(2).max(10).optional(),
         description: localizedFieldSchema.optional(),
         descriptionPrimaryLocale: z.string().trim().min(2).max(10).optional(),
-        config: z.record(z.unknown()).optional(),
+        config: z.record(z.string(), z.unknown()).optional(),
         expectedVersion: z.number().int().positive().optional()
     })
     .strict()
@@ -178,7 +178,7 @@ export const copyEntitySchema = z
         namePrimaryLocale: z.string().trim().min(2).max(10).optional(),
         description: localizedFieldSchema.optional(),
         descriptionPrimaryLocale: z.string().trim().min(2).max(10).optional(),
-        config: z.record(z.unknown()).optional(),
+        config: z.record(z.string(), z.unknown()).optional(),
         parentTreeEntityId: z.string().trim().uuid().nullable().optional(),
         copyAllRelations: z.boolean().optional(),
         copyObjectCollectionRelations: z.boolean().optional(),
@@ -957,10 +957,10 @@ export const valueGroupListQuerySchema = ListQuerySchema.extend({
 })
 
 export const localizedInputSchema = z
-    .union([z.string(), z.record(z.string())])
+    .union([z.string(), z.record(z.string(), z.string())])
     .transform((value) => (typeof value === 'string' ? { en: value } : value))
 export const optionalLocalizedInputSchema = z
-    .union([z.string(), z.record(z.string())])
+    .union([z.string(), z.record(z.string(), z.string())])
     .transform((value) => (typeof value === 'string' ? { en: value } : value))
 
 export const createValueGroupSchema = z

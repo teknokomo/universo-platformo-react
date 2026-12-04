@@ -5,6 +5,7 @@ import type { PlayCanvasEditorCompatibilityTokenClaims } from '@universo-react/t
 import { PLAYCANVAS_EDITOR_MAX_DOCUMENT_ID, parseCanonicalPlayCanvasEditorDocumentId } from '../tokens/index.js'
 import { createPlayCanvasEditorNumericIds } from '../config/index.js'
 import { MAX_REALTIME_MESSAGE_BYTES, closeUnauthorized, closePolicyViolation, isSocketOpen } from './index.js'
+import { onSocketClose } from './socketClose.js'
 import type {
     PlayCanvasEditorRealtimeAssetDocument,
     PlayCanvasEditorRealtimeRuntimeDeps,
@@ -153,6 +154,7 @@ export const isAllowedShareDbDocument = (backend: ShareDB, collection: unknown, 
     getShareDbAllowedDocumentKeys(backend).has(`${collection}:${documentId}`)
 
 type RealtimeAssetDocumentSeeder = (documentIds: readonly number[]) => Promise<void>
+type RealtimeSceneDocumentSeeder = (sceneId: string) => Promise<void>
 
 type RealtimeAssetDocumentRegistry = {
     grants: Map<string, Set<number>>
@@ -161,6 +163,7 @@ type RealtimeAssetDocumentRegistry = {
     revoked: Map<string, Set<number>>
     revokedAt: Map<string, Map<number, number>>
     seeders: Map<string, Set<RealtimeAssetDocumentSeeder>>
+    sceneSeeders: Map<string, Set<RealtimeSceneDocumentSeeder>>
 }
 
 /**
@@ -192,6 +195,7 @@ const getRealtimeAssetDocumentRegistry = (): RealtimeAssetDocumentRegistry => {
         existing.generations ??= new Map<string, Map<number, number>>()
         existing.revoked ??= new Map<string, Set<number>>()
         existing.revokedAt ??= new Map<string, Map<number, number>>()
+        existing.sceneSeeders ??= new Map<string, Set<RealtimeSceneDocumentSeeder>>()
         return existing
     }
     const registry: RealtimeAssetDocumentRegistry = {
@@ -199,7 +203,8 @@ const getRealtimeAssetDocumentRegistry = (): RealtimeAssetDocumentRegistry => {
         generations: new Map<string, Map<number, number>>(),
         revoked: new Map<string, Set<number>>(),
         revokedAt: new Map<string, Map<number, number>>(),
-        seeders: new Map<string, Set<RealtimeAssetDocumentSeeder>>()
+        seeders: new Map<string, Set<RealtimeAssetDocumentSeeder>>(),
+        sceneSeeders: new Map<string, Set<RealtimeSceneDocumentSeeder>>()
     }
     Object.defineProperty(globalScope, realtimeAssetDocumentRegistryGlobalKey, {
         value: registry,
@@ -216,6 +221,7 @@ const dynamicAssetDocumentGenerations = realtimeAssetDocumentRegistry.generation
 const revokedAssetDocumentIds = realtimeAssetDocumentRegistry.revoked
 const revokedAssetDocumentTimestamps = realtimeAssetDocumentRegistry.revokedAt
 const dynamicAssetDocumentSeeders = realtimeAssetDocumentRegistry.seeders
+const realtimeSceneDocumentSeeders = realtimeAssetDocumentRegistry.sceneSeeders
 
 export const REALTIME_ASSET_DOCUMENT_TOMBSTONE_TTL_MS = 15 * 60 * 1000
 export const MAX_REALTIME_ASSET_DOCUMENT_TOMBSTONES_PER_SCOPE = 10_000
@@ -275,6 +281,40 @@ export const registerRealtimeAssetDocumentSeeder = (
         registered.delete(seeder)
         if (registered.size === 0) dynamicAssetDocumentSeeders.delete(scopeKey)
     }
+}
+
+/**
+ * Registers the live ShareDB snapshots for one project so a canonical
+ * compatibility REST scene save can refresh already-open editor sessions.
+ */
+export const registerRealtimeSceneDocumentSeeder = (
+    metahubId: string,
+    projectId: string,
+    seeder: RealtimeSceneDocumentSeeder
+): (() => void) => {
+    const scopeKey = realtimeProjectScopeKey(metahubId, projectId)
+    let seeders = realtimeSceneDocumentSeeders.get(scopeKey)
+    if (!seeders) {
+        seeders = new Set<RealtimeSceneDocumentSeeder>()
+        realtimeSceneDocumentSeeders.set(scopeKey, seeders)
+    }
+    seeders.add(seeder)
+    return () => {
+        const registered = realtimeSceneDocumentSeeders.get(scopeKey)
+        if (!registered) return
+        registered.delete(seeder)
+        if (registered.size === 0) realtimeSceneDocumentSeeders.delete(scopeKey)
+    }
+}
+
+/**
+ * Refreshes each active in-process scene document after the durable scene save
+ * has committed. Runtime seeders serialize the replacement with ShareDB OT
+ * writes and close sessions whose snapshot cannot be refreshed safely.
+ */
+export const synchronizeRealtimeSceneDocument = async (metahubId: string, projectId: string, sceneId: string): Promise<void> => {
+    const seeders = Array.from(realtimeSceneDocumentSeeders.get(realtimeProjectScopeKey(metahubId, projectId)) ?? [])
+    await Promise.all(seeders.map((seeder) => seeder(sceneId)))
 }
 
 export const getGrantedRealtimeAssetDocumentIds = (metahubId: string, projectId: string): number[] => (
@@ -610,7 +650,7 @@ const normalizeRealtimeAssetDocuments = (value: unknown, fallbackBranchId: numbe
 }
 
 export const readRealtimeAssetDocuments = async (
-    deps: PlayCanvasEditorRealtimeRuntimeDeps,
+    deps: Pick<PlayCanvasEditorRealtimeRuntimeDeps, 'documentPort'>,
     claims: PlayCanvasEditorCompatibilityTokenClaims
 ): Promise<Map<number, PlayCanvasEditorRealtimeAssetDocument>> => {
     const fallbackBranchId = createPlayCanvasEditorNumericIds({
@@ -667,7 +707,7 @@ export const pipelineFrameSchema = z
                     .object({
                         scripts: z.record(z.string().max(128), boundedPipelineJsonValueSchema).superRefine((scripts, context) => {
                             if (Object.keys(scripts).length > 128) {
-                                context.addIssue({ code: z.ZodIssueCode.too_big, maximum: 128, type: 'object', inclusive: true })
+                                context.addIssue({ code: z.ZodIssueCode.too_big, maximum: 128, origin: 'object', inclusive: true })
                             }
                         }),
                         scriptsInvalid: boundedPipelineJsonValueSchema.optional(),
@@ -753,7 +793,7 @@ export const registerRealtimeSocket = (claims: PlayCanvasEditorCompatibilityToke
     }
     const registration = { socket, claims }
     sockets.add(registration)
-    socket.once('close', () => unregisterRealtimeSocket(socket))
+    onSocketClose(socket, () => unregisterRealtimeSocket(socket))
 }
 
 export const closeRealtimeSocketsForClaims = (claims: PlayCanvasEditorCompatibilityTokenClaims): void => {
@@ -918,7 +958,7 @@ export const registerMessengerSocket = (
     }
     const registration = { socket, claims, revalidate }
     sockets.add(registration)
-    socket.once('close', () => unregisterMessengerSocket(socket))
+    onSocketClose(socket, () => unregisterMessengerSocket(socket))
     return registration
 }
 

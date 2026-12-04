@@ -70,6 +70,21 @@ const publicApplicationRuntimePaths = [
 const publicApplicationRuntimePathPatterns = publicApplicationRuntimePaths.map(
     (routePath) => new RegExp(`^/api/v1/public/a/${publicApplicationIdPathSegment}/${routePath}$`)
 )
+const publicMetahubSlugPathSegment = '[a-z0-9-]{1,100}'
+const publicMetahubRoutePaths = [
+    '',
+    '/tree-entities',
+    '/tree-entity/[^/]+',
+    '/tree-entity/[^/]+/objects',
+    '/tree-entity/[^/]+/object/[^/]+',
+    '/tree-entity/[^/]+/object/[^/]+/components',
+    '/tree-entity/[^/]+/object/[^/]+/records',
+    '/tree-entity/[^/]+/object/[^/]+/record/[^/]+'
+] as const
+const publicGetApiWhitelistPathPatterns = [
+    /^\/api\/v1\/locales\/(?:content|ui)\/?$/,
+    ...publicMetahubRoutePaths.map((routePath) => new RegExp(`^/api/v1/public/metahub/${publicMetahubSlugPathSegment}${routePath}/?$`))
+] as const
 
 /**
  * Backend API path patterns that don't require JWT authentication.
@@ -82,6 +97,7 @@ export const API_WHITELIST_PATH_PATTERNS = [
     /^\/api\/v1\/public\/applications\/[^/]+\/runtime\/widgets\/[^/]+\/interpretation-network$/,
     new RegExp(`^/api/v1/public/applications/${publicApplicationRefPathSegment}/attribution/[A-Za-z0-9_-]{22}$`),
     new RegExp(`^/api/v1/public/l/${globalShortLinkSlugRoutePattern}$`),
+    ...publicGetApiWhitelistPathPatterns,
     ...publicApplicationRuntimePathPatterns
 ] as const
 
@@ -137,14 +153,29 @@ export function isPublicRoute(pathname: string): boolean {
 }
 
 /**
- * Check if an API path is whitelisted (doesn't require authentication).
- * Used by backend middleware.
+ * Check if an API request is whitelisted (doesn't require authentication).
+ * Public locale and metahub content patterns require an explicit GET method.
  *
  * @param path - Request path (e.g., '/api/v1/ping')
+ * @param method - HTTP method for method-restricted public routes
  * @returns true if the path is whitelisted
  */
-export function isWhitelistedApiPath(path: string): boolean {
+export function isWhitelistedApiPath(path: string, method?: string): boolean {
+    const pathname = path.split('?')[0]
+    if (publicGetApiWhitelistPathPatterns.some((pattern) => pattern.test(pathname))) {
+        return method?.toUpperCase() === 'GET'
+    }
     return API_WHITELIST_URLS.some((url) => path.startsWith(url)) || API_WHITELIST_PATH_PATTERNS.some((pattern) => pattern.test(path))
+}
+
+const playCanvasEditorCompatibilityPathPattern =
+    /^\/api\/v1\/metahub\/[^/]+\/playcanvas\/editor-compatible\/projects\/[^/]+\/(?:[^/]+)(?:\/[^/]+)*\/?$/
+
+/** Exact route-family match; authentication remains the compatibility route guard's responsibility. */
+export function isPlayCanvasEditorCompatibilityApiPath(path: string): boolean {
+    const pathname = path.split('?')[0]
+    if (!playCanvasEditorCompatibilityPathPattern.test(pathname)) return false
+    return !pathname.split('/').some((segment) => segment === '.' || segment === '..' || segment.includes('\\'))
 }
 
 // Type exports for consumers

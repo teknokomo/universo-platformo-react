@@ -2,6 +2,7 @@ import type { PlayCanvasAsset, PlayCanvasEditorCompatibilitySettingsDocument } f
 import {
     PLAYCANVAS_ASSET_TYPES,
     PLAYCANVAS_ASSET_LIFECYCLE_METADATA_KEYS,
+    PLAYCANVAS_SCRIPT_SOURCEFILE_METADATA_KEY,
     playCanvasProjectMetadataSchema,
     playCanvasProjectParsedAttributesSchema,
     playCanvasProjectPayloadSchema,
@@ -55,6 +56,18 @@ export const assertPlayCanvasAssetMetadata = (value: unknown): Record<string, un
         throw new MetahubValidationError('PlayCanvas asset lifecycle metadata is reserved', {
             messageCode: 'playcanvas.editorCompatibility.assetLifecycleMetadataReserved',
             keys: reservedKeys
+        })
+    }
+    const sourceFileId = parsed.data[PLAYCANVAS_SCRIPT_SOURCEFILE_METADATA_KEY]
+    if (
+        sourceFileId !== undefined &&
+        (typeof sourceFileId !== 'string' ||
+            sourceFileId.trim() !== sourceFileId ||
+            !/^[A-Za-z0-9_-]+$/.test(sourceFileId) ||
+            sourceFileId.length > 160)
+    ) {
+        throw new MetahubValidationError('PlayCanvas script sourcefile link is invalid', {
+            messageCode: 'playcanvas.scriptAssets.sourceFileLinkInvalid'
         })
     }
     return parsed.data as Record<string, unknown>
@@ -225,10 +238,11 @@ export const readPlayCanvasEditorAssetDocumentId = (asset: PlayCanvasAsset | Pla
  * the asset id set, so independent calls over the same universe agree on assignments.
  */
 export const createPlayCanvasEditorNumericAssetIdResolver = (
-    assets: ReadonlyArray<PlayCanvasAsset | PlayCanvasEditorSceneLocalAsset>
+    assets: ReadonlyArray<PlayCanvasAsset | PlayCanvasEditorSceneLocalAsset>,
+    historicalDocumentIds: ReadonlySet<number> = new Set()
 ): ((asset: PlayCanvasAsset | PlayCanvasEditorSceneLocalAsset) => number) => {
     const fixedIdByAssetId = new Map<string, number>()
-    const reservedIds = new Set<number>()
+    const reservedIds = new Set<number>(historicalDocumentIds)
     const hashedKeys = new Set<string>()
     const keyByAssetId = new Map<string, string>()
     for (const asset of assets) {
@@ -258,6 +272,33 @@ export const createPlayCanvasEditorNumericAssetIdResolver = (
         if (fixedId !== undefined) return fixedId
         const hashKey = keyByAssetId.get(asset.id) ?? readPlayCanvasEditorAssetDocumentKey(asset) ?? `asset:${asset.id}`
         return assignments.get(hashKey) ?? readPlayCanvasEditorAssetDocumentId(asset)
+    }
+}
+
+export const assertNoHistoricalPlayCanvasEditorAssetDocumentIdCollision = (
+    assets: ReadonlyArray<PlayCanvasAsset | PlayCanvasEditorSceneLocalAsset>,
+    history: ReadonlyArray<{ assetId: string; documentId: number }>,
+    projectId: string
+): void => {
+    const ownersByDocumentId = new Map<number, Set<string>>()
+    for (const { assetId, documentId } of history) {
+        const owners = ownersByDocumentId.get(documentId) ?? new Set<string>()
+        owners.add(assetId)
+        ownersByDocumentId.set(documentId, owners)
+    }
+
+    for (const asset of assets) {
+        const documentId = readStoredPlayCanvasEditorAssetDocumentId(asset) ?? parseCanonicalPlayCanvasEditorDocumentId(asset.id)
+        if (documentId === null) continue
+        const owners = ownersByDocumentId.get(documentId)
+        if (owners && [...owners].some((assetId) => assetId !== asset.id)) {
+            throw new MetahubConflictError('PlayCanvas Editor asset document identity conflicts with its history', {
+                messageCode: 'playcanvas.editorCompatibility.assetDocumentIdHistoryCollision',
+                projectId,
+                assetId: asset.id,
+                documentId
+            })
+        }
     }
 }
 

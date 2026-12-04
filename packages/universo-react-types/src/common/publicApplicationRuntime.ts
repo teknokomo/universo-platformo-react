@@ -7,10 +7,14 @@ import {
     menuWidgetConfigSchema
 } from './applicationLayouts'
 import { dashboardSideMenuConfigSchema } from './dashboardLayout'
-import { interpretationNetworkCellStylePolicySchema, interpretationNetworkWorkspaceWidgetConfigSchema } from './interpretationNetworkLayout'
+import {
+    interpretationNetworkCellStylePolicySchema,
+    interpretationNetworkWorkspaceWidgetConfigObjectSchema
+} from './interpretationNetworkLayout'
 import { publicMarketingPageDataSchema } from './marketingPage'
 import { runtimePageBlockSchema } from './pageBlocks'
 import { publicMessengerApplicationRuntimeSchema } from './publicMessengerRuntime'
+import { publicPlayCanvasCanvasWidgetConfigSchema } from './dashboardWidgetConfigSchemas'
 
 export {
     isPublicMessengerCredentialUrlParameter,
@@ -23,6 +27,9 @@ export type { PublicMessengerAppRuntime, PublicMessengerPlacement } from './publ
 
 /** Bound the anonymous runtime bootstrap response before buffering it in a browser. */
 export const MAX_PUBLIC_APPLICATION_RUNTIME_RESPONSE_BYTES = 4 * 1024 * 1024
+/** Capability negotiation keeps older strict public-runtime clients compatible. */
+export const PUBLIC_APPLICATION_RUNTIME_CAPABILITIES_HEADER = 'x-universo-runtime-capabilities'
+export const PUBLIC_APPLICATION_RUNTIME_CAPABILITY_PLAYCANVAS_CANVAS = 'playcanvas-canvas-v1'
 
 const uuidLike = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
 
@@ -293,8 +300,7 @@ export type PublicDashboardLayoutConfig = z.infer<typeof publicDashboardLayoutCo
 
 const publicDashboardShellConfigSchema = z.object({}).strict()
 
-export const publicInterpretationNetworkRendererConfigSchema = interpretationNetworkWorkspaceWidgetConfigSchema
-    .innerType()
+export const publicInterpretationNetworkRendererConfigSchema = interpretationNetworkWorkspaceWidgetConfigObjectSchema
     .pick({
         structureMode: true,
         matrixMode: true,
@@ -385,6 +391,13 @@ const publicDashboardPlacementSchemas = [
             widgetKey: z.literal('interpretationNetworkWorkspace'),
             config: publicInterpretationNetworkRendererConfigSchema,
             runtimeData: z.object({ status: z.literal('deferred') }).strict()
+        })
+        .strict(),
+    z
+        .object({
+            ...publicDashboardPlacementBaseShape,
+            widgetKey: z.literal('playcanvasCanvas'),
+            config: publicPlayCanvasCanvasWidgetConfigSchema
         })
         .strict()
 ] as const

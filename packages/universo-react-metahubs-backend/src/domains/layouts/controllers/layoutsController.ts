@@ -51,8 +51,8 @@ const parseUuidV7Param = (value: unknown): string | null => {
 
 const copyLayoutSchema = z
     .object({
-        name: z.union([z.string(), z.record(z.string())]).optional(),
-        description: z.union([z.string(), z.record(z.string())]).optional(),
+        name: z.union([z.string(), z.record(z.string(), z.string())]).optional(),
+        description: z.union([z.string(), z.record(z.string(), z.string())]).optional(),
         namePrimaryLocale: z.string().optional(),
         descriptionPrimaryLocale: z.string().optional(),
         copyWidgets: z.boolean().optional(),

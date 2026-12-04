@@ -110,7 +110,8 @@ export default defineConfig(async ({ mode }) => {
                 '@universo-react/types',
                 '@universo-react/profile-frontend',
                 '@universo-react/applications-frontend',
-                '@universo-react/metahubs-frontend'
+                '@universo-react/metahubs-frontend',
+                '@colyseus/schema'
             ],
             // Do not prebundle auth singleton to avoid duplicate copies across optimized deps
             exclude: ['@universo-react/auth-frontend', 'react-i18next', 'i18next'],
@@ -135,7 +136,8 @@ export default defineConfig(async ({ mode }) => {
                 '@universo-react/auth-frontend',
                 '@universo-react/template-mui',
                 '@universo-react/store',
-                '@universo-react/i18n'
+                '@universo-react/i18n',
+                '@colyseus/schema'
             ],
             alias: [
                 { find: '@', replacement: resolve(__dirname, 'src') },

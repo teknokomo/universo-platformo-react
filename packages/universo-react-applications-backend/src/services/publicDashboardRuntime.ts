@@ -8,6 +8,7 @@ import {
     publicDashboardReadOnlyDataSchema,
     publicDashboardRuntimeSchema,
     publicInterpretationNetworkRendererConfigSchema,
+    publicPlayCanvasCanvasWidgetConfigSchema,
     pageBlockContentSchema,
     type PublicDashboardPlacement,
     type PublicDashboardRuntime,
@@ -211,6 +212,20 @@ const projectPublicInterpretationNetworkConfig = (value: unknown): Record<string
     return publicConfig.success ? publicConfig.data : null
 }
 
+const projectPublicPlayCanvasConfig = (value: unknown): Record<string, unknown> | null => {
+    const parsed = dashboardWidgetConfigSchemaByKey.playcanvasCanvas.safeParse(value)
+    const runtimeManifest = parsed.success ? parsed.data.runtimeManifest : undefined
+    if (!parsed.success || !runtimeManifest || runtimeManifest.failClosed !== true) return null
+
+    const publicConfig = publicPlayCanvasCanvasWidgetConfigSchema.safeParse({
+        ...(parsed.data.title !== undefined ? { title: parsed.data.title } : {}),
+        ...(parsed.data.minHeight !== undefined ? { minHeight: parsed.data.minHeight } : {}),
+        ...(parsed.data.heightMode !== undefined ? { heightMode: parsed.data.heightMode } : {}),
+        runtimeManifest: { ...runtimeManifest, failClosed: true }
+    })
+    return publicConfig.success ? publicConfig.data : null
+}
+
 const projectPublicDetailsTableConfig = (value: unknown): { config: Record<string, unknown>; variant: string } | null => {
     const parsed = dashboardWidgetConfigSchemaByKey.detailsTable.safeParse(value)
     if (!parsed.success || parsed.data.variant === 'report') return null
@@ -349,6 +364,13 @@ export const classifyPublicDashboardPlacements = (layout: EffectiveLayoutSuccess
             continue
         }
 
+        if (widget.widgetKey === 'playcanvasCanvas') {
+            const config = projectPublicPlayCanvasConfig(widget.config)
+            if (!config) return unavailable()
+            placements.push({ ...base, widgetKey: 'playcanvasCanvas', config })
+            continue
+        }
+
         return unavailable()
     }
 
@@ -362,6 +384,28 @@ export const classifyPublicDashboardPlacements = (layout: EffectiveLayoutSuccess
     }
 
     return { layoutConfig, placements, menuWidgets, readOnlyTableWidgets, interpretationNetworkWidget }
+}
+
+const omitUnsupportedPlayCanvasPlacements = (layout: EffectiveLayoutSuccess): EffectiveLayoutSuccess => {
+    const omittedInstanceKeys = new Set(
+        layout.widgets.filter((widget) => widget.isActive && widget.widgetKey === 'playcanvasCanvas').map((widget) => widget.instanceKey)
+    )
+    let changed = true
+    while (changed) {
+        changed = false
+        for (const widget of layout.widgets) {
+            if (widget.isActive && widget.parentInstanceKey && omittedInstanceKeys.has(widget.parentInstanceKey)) {
+                if (!omittedInstanceKeys.has(widget.instanceKey)) {
+                    omittedInstanceKeys.add(widget.instanceKey)
+                    changed = true
+                }
+            }
+        }
+    }
+    return {
+        ...layout,
+        widgets: layout.widgets.filter((widget) => !omittedInstanceKeys.has(widget.instanceKey))
+    }
 }
 
 const projectMenuData = (data: EffectiveWidgetRuntimeData | undefined) => {
@@ -405,6 +449,7 @@ export const projectPublicDashboardRuntime = async (input: {
     locale: 'en' | 'ru'
     effectiveLayout: EffectiveLayoutSuccess
     pageBlockContent?: unknown
+    includePlayCanvasCanvas?: boolean
     resolveRuntimeData?: (
         executor: DbExecutor,
         scope: EffectiveWidgetRuntimeReadScope,
@@ -412,7 +457,9 @@ export const projectPublicDashboardRuntime = async (input: {
         locale: string
     ) => Promise<ReadonlyMap<string, EffectiveWidgetRuntimeData>>
 }): Promise<PublicDashboardRuntime> => {
-    const classified = classifyPublicDashboardPlacements(input.effectiveLayout)
+    const effectiveLayout =
+        input.includePlayCanvasCanvas === false ? omitUnsupportedPlayCanvasPlacements(input.effectiveLayout) : input.effectiveLayout
+    const classified = classifyPublicDashboardPlacements(effectiveLayout)
     const resolver = input.resolveRuntimeData ?? resolveEffectiveWidgetRuntimeData
     let runtimeDataById: ReadonlyMap<string, EffectiveWidgetRuntimeData> = new Map()
 

@@ -3,17 +3,22 @@ import type { RateLimitRequestHandler } from 'express-rate-limit'
 import type { DbExecutor } from '../../../utils'
 import { asyncHandler } from '../../shared'
 import { createMetahubsController } from '../controllers/metahubsController'
+import type { PlayCanvasRuntimeManifestMetadataNormalizer } from '../../playcanvas-projects/services/playCanvasRuntimeManifestMetadata'
+import { createSnapshotImportJsonBodyParser } from '../../shared/routeScopedJsonBodyParsers'
 
 export function createMetahubsRoutes(
     ensureAuth: RequestHandler,
     getDbExecutor: () => DbExecutor,
     readLimiter: RateLimitRequestHandler,
-    writeLimiter: RateLimitRequestHandler
+    writeLimiter: RateLimitRequestHandler,
+    csrfProtection: RequestHandler,
+    normalizeRuntimeManifestMetadata?: PlayCanvasRuntimeManifestMetadataNormalizer
 ): Router {
     const router = Router({ mergeParams: true })
     router.use(ensureAuth)
 
-    const ctrl = createMetahubsController(getDbExecutor)
+    const ctrl = createMetahubsController(getDbExecutor, normalizeRuntimeManifestMetadata)
+    const snapshotImportBodyParser = createSnapshotImportJsonBodyParser()
 
     // Codename defaults (no metahub membership needed)
     router.get('/metahubs/codename-defaults', readLimiter, asyncHandler(ctrl.codenameDefaults))
@@ -31,7 +36,7 @@ export function createMetahubsRoutes(
     router.post('/metahubs', writeLimiter, asyncHandler(ctrl.create))
 
     // Import metahub from snapshot
-    router.post('/metahubs/import', writeLimiter, asyncHandler(ctrl.importFromSnapshot))
+    router.post('/metahubs/import', writeLimiter, snapshotImportBodyParser, csrfProtection, asyncHandler(ctrl.importFromSnapshot))
 
     // Copy metahub
     router.post('/metahub/:metahubId/copy', writeLimiter, asyncHandler(ctrl.copy))

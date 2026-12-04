@@ -5,7 +5,10 @@ import { createPlayCanvasEditorNumericIds } from '../config/index'
 import {
     createScopedShareDbBackend,
     getShareDbSeedWriteKeys,
+    registerRealtimeSceneDocumentSeeder,
+    revokeRealtimeAssetDocuments,
     seedShareDbDocument,
+    synchronizeRealtimeSceneDocument,
     type PlayCanvasEditorRealtimeDocumentPort,
     type ScopedShareDbBackendOptions
 } from './index'
@@ -44,19 +47,312 @@ const createPort = (persistDocument: PlayCanvasEditorRealtimeDocumentPort['persi
     return { loadDocument, persistDocument }
 }
 
-const submitBackendOperation = (backend: ShareDB): Promise<Error | null> =>
+const submitBackendOperation = (backend: ShareDB, version?: number, op?: unknown[]): Promise<Error | null> =>
     new Promise((resolve) => {
         backend.submit(
             { custom: {} },
             'scenes',
             sceneDocumentId,
-            { op: [{ p: ['name'], od: 'durable scene', oi: 'rejected scene' }] },
+            {
+                ...(version === undefined ? {} : { v: version }),
+                op: op ?? [{ p: ['name'], od: 'durable scene', oi: 'rejected scene' }]
+            },
             null,
             (error) => resolve(error ?? null)
         )
     })
 
+type ReadSnapshotsTestRequest = {
+    collection: string
+    snapshots: Array<{ id: string }>
+    rejectSnapshotReadSilent: (snapshot: { id: string }, reason: string) => void
+}
+
+const triggerReadSnapshots = (backend: ShareDB, request: ReadSnapshotsTestRequest): Promise<void> =>
+    new Promise((resolve, reject) => {
+        const trigger = (
+            backend as unknown as {
+                trigger: (action: string, agent: unknown, context: ReadSnapshotsTestRequest, callback: (error?: Error) => void) => void
+            }
+        ).trigger.bind(backend)
+        trigger('readSnapshots', { custom: {} }, request, (error) => (error ? reject(error) : resolve()))
+    })
+
 describe('scoped ShareDB backend authorization', () => {
+    it('holds the host scene lifecycle read lock through durable ShareDB snapshot seeding', async () => {
+        let lockHeld = false
+        const loadDocument = vi.fn(
+            async ({ collection, documentId }: Parameters<PlayCanvasEditorRealtimeDocumentPort['loadDocument']>[0]) => {
+                expect(lockHeld).toBe(true)
+                return {
+                    collection,
+                    id: documentId,
+                    data: { name: 'durable scene' },
+                    version: 1,
+                    checksum: 'durable-checksum',
+                    revision: 'durable-revision'
+                }
+            }
+        )
+        const withSceneDocumentReadLock = vi.fn(
+            async <T>(
+                _input: { metahubId: string; projectId: string; sceneId: string; userId: string },
+                work: () => Promise<T>
+            ): Promise<T> => {
+                lockHeld = true
+                try {
+                    return await work()
+                } finally {
+                    lockHeld = false
+                }
+            }
+        )
+        const port: PlayCanvasEditorRealtimeDocumentPort = {
+            ...createPort(),
+            loadDocument,
+            withSceneDocumentReadLock
+        }
+        const backend = createScopedShareDbBackend(claims, port, { revalidate: async () => true })
+
+        await seedShareDbDocument(backend, {
+            port,
+            claims,
+            collection: 'scenes',
+            documentId: sceneDocumentId
+        })
+
+        expect(withSceneDocumentReadLock).toHaveBeenCalledWith(
+            {
+                metahubId: claims.metahubId,
+                projectId: claims.projectId,
+                sceneId: claims.sceneId,
+                userId: claims.userId
+            },
+            expect.any(Function)
+        )
+        expect(loadDocument).toHaveBeenCalledTimes(1)
+        expect(lockHeld).toBe(false)
+        backend.close()
+    })
+
+    it('checks durable asset availability by requested ids without loading the full project index', async () => {
+        const allowedDocumentIds = [800111, 800112]
+        const assetClaims = tokenService.create({
+            metahubId: claims.metahubId,
+            projectId: claims.projectId,
+            sceneId: claims.sceneId,
+            userId: claims.userId,
+            packageSlug: claims.packageSlug,
+            mode: claims.mode,
+            origin: claims.origin,
+            sessionId: claims.sessionId,
+            nonce: claims.nonce,
+            assetDocumentIds: allowedDocumentIds,
+            now: Date.now()
+        }).claims
+        const listExistingAssetDocumentIds = vi.fn(async ({ documentIds }: { documentIds: readonly number[] }) =>
+            documentIds.filter((documentId) => documentId !== allowedDocumentIds[1])
+        )
+        const listAssetDocuments = vi.fn(async () => [])
+        const backend = createScopedShareDbBackend(
+            assetClaims,
+            { ...createPort(), listExistingAssetDocumentIds, listAssetDocuments },
+            { revalidate: async () => true }
+        )
+        const rejectedSnapshots: Array<{ id: string; reason: string }> = []
+
+        await triggerReadSnapshots(backend, {
+            collection: 'assets',
+            snapshots: allowedDocumentIds.map((id) => ({ id: String(id) })),
+            rejectSnapshotReadSilent: (snapshot, reason) => rejectedSnapshots.push({ id: snapshot.id, reason })
+        })
+
+        expect(listExistingAssetDocumentIds).toHaveBeenCalledWith({
+            metahubId: assetClaims.metahubId,
+            projectId: assetClaims.projectId,
+            sceneId: assetClaims.sceneId,
+            userId: assetClaims.userId,
+            documentIds: allowedDocumentIds
+        })
+        expect(listAssetDocuments).not.toHaveBeenCalled()
+        expect(rejectedSnapshots).toEqual([{ id: String(allowedDocumentIds[1]), reason: 'playcanvasEditor.fullBoot.assetNotFound' }])
+        backend.close()
+    })
+
+    it('rejects all requested snapshots when the targeted asset lookup returns an out-of-scope id', async () => {
+        const allowedDocumentIds = [800121, 800122]
+        const assetClaims = tokenService.create({
+            metahubId: claims.metahubId,
+            projectId: claims.projectId,
+            sceneId: claims.sceneId,
+            userId: claims.userId,
+            packageSlug: claims.packageSlug,
+            mode: claims.mode,
+            origin: claims.origin,
+            sessionId: claims.sessionId,
+            nonce: claims.nonce,
+            assetDocumentIds: allowedDocumentIds,
+            now: Date.now()
+        }).claims
+        const listExistingAssetDocumentIds = vi.fn(async () => [999999])
+        const backend = createScopedShareDbBackend(
+            assetClaims,
+            { ...createPort(), listExistingAssetDocumentIds },
+            { revalidate: async () => true }
+        )
+        const rejectedSnapshots: Array<{ id: string; reason: string }> = []
+
+        await triggerReadSnapshots(backend, {
+            collection: 'assets',
+            snapshots: allowedDocumentIds.map((id) => ({ id: String(id) })),
+            rejectSnapshotReadSilent: (snapshot, reason) => rejectedSnapshots.push({ id: snapshot.id, reason })
+        })
+
+        expect(rejectedSnapshots).toEqual(
+            allowedDocumentIds.map((id) => ({ id: String(id), reason: 'playcanvasEditor.fullBoot.assetAvailabilityCheckFailed' }))
+        )
+        backend.close()
+    })
+
+    it('refreshes an already loaded scene from its latest durable snapshot without persisting the seed operation', async () => {
+        let durableName = 'durable scene'
+        let durablePosition = [0, 0, 0]
+        let durableChildren: string[] = []
+        let checksum = 'first-checksum'
+        let revision = 'first-revision'
+        const persistDocument = vi.fn(async () => undefined)
+        const port: PlayCanvasEditorRealtimeDocumentPort = {
+            loadDocument: vi.fn(async ({ collection, documentId }) => ({
+                collection,
+                id: documentId,
+                data: { entities: { root: { name: durableName, position: durablePosition, children: durableChildren } } },
+                version: 1,
+                checksum,
+                revision
+            })),
+            persistDocument
+        }
+        const backend = createScopedShareDbBackend(claims, port, { revalidate: async () => true })
+        await seedShareDbDocument(backend, {
+            port,
+            claims,
+            collection: 'scenes',
+            documentId: sceneDocumentId
+        })
+        const connection = backend.connect()
+        const doc = connection.get('scenes', sceneDocumentId)
+
+        await new Promise<void>((resolve, reject) => doc.subscribe((error) => (error ? reject(error) : resolve())))
+        expect(doc.data).toEqual({
+            entities: { root: { name: 'durable scene', position: [0, 0, 0], children: [] } }
+        })
+
+        durableName = 'latest durable scene'
+        durablePosition = [1, 2, 3]
+        durableChildren = ['child-a', 'child-b']
+        checksum = 'second-checksum'
+        revision = 'second-revision'
+        await seedShareDbDocument(backend, {
+            port,
+            claims,
+            collection: 'scenes',
+            documentId: sceneDocumentId
+        })
+
+        expect(doc.data).toEqual({
+            entities: { root: { name: 'latest durable scene', position: [1, 2, 3], children: ['child-a', 'child-b'] } }
+        })
+        expect(persistDocument).not.toHaveBeenCalled()
+        expect(getShareDbSeedWriteKeys(backend).has(`scenes:${sceneDocumentId}`)).toBe(false)
+
+        const staleClientError = await submitBackendOperation(backend, 1, [{ p: ['entities', 'root', 'children', 0], li: 'new-child' }])
+        expect(staleClientError).toBeNull()
+        expect(persistDocument.mock.calls.at(-1)?.[0].data).toEqual({
+            entities: { root: { name: 'latest durable scene', position: [1, 2, 3], children: ['new-child', 'child-a', 'child-b'] } }
+        })
+        expect(persistDocument).toHaveBeenCalledTimes(1)
+
+        connection.close()
+        backend.close()
+    })
+
+    it('retries scene reseeding after a failed submit without retaining the failed snapshot metadata', async () => {
+        let durableName = 'first durable scene'
+        let checksum = 'first-checksum'
+        let revision = 'first-revision'
+        const persistDocument = vi.fn(async () => undefined)
+        const port: PlayCanvasEditorRealtimeDocumentPort = {
+            loadDocument: vi.fn(async ({ collection, documentId }) => ({
+                collection,
+                id: documentId,
+                data: { name: durableName },
+                version: 1,
+                checksum,
+                revision
+            })),
+            persistDocument
+        }
+        const backend = createScopedShareDbBackend(claims, port, { revalidate: async () => true })
+        await seedShareDbDocument(backend, {
+            port,
+            claims,
+            collection: 'scenes',
+            documentId: sceneDocumentId
+        })
+        const connection = backend.connect()
+        const doc = connection.get('scenes', sceneDocumentId)
+        await new Promise<void>((resolve, reject) => doc.subscribe((error) => (error ? reject(error) : resolve())))
+
+        let rejectNextSeedSubmit = true
+        backend.use('submit', (context, next) => {
+            if (rejectNextSeedSubmit && context.collection === 'scenes' && context.id === sceneDocumentId) {
+                rejectNextSeedSubmit = false
+                next(new Error('injected ShareDB submit failure'))
+                return
+            }
+            next()
+        })
+
+        durableName = 'second durable scene'
+        checksum = 'second-checksum'
+        revision = 'second-revision'
+        await expect(
+            seedShareDbDocument(backend, {
+                port,
+                claims,
+                collection: 'scenes',
+                documentId: sceneDocumentId
+            })
+        ).rejects.toThrow('injected ShareDB submit failure')
+        expect(doc.data).toEqual({ name: 'first durable scene' })
+
+        await seedShareDbDocument(backend, {
+            port,
+            claims,
+            collection: 'scenes',
+            documentId: sceneDocumentId
+        })
+
+        expect(doc.data).toEqual({ name: 'second durable scene' })
+        expect(persistDocument).not.toHaveBeenCalled()
+        connection.close()
+        backend.close()
+    })
+
+    it('dispatches canonical scene refreshes only within the registered project scope', async () => {
+        const seeder = vi.fn(async () => undefined)
+        const unregister = registerRealtimeSceneDocumentSeeder(claims.metahubId, claims.projectId, seeder)
+
+        await synchronizeRealtimeSceneDocument(claims.metahubId, claims.projectId, claims.sceneId ?? claims.projectId)
+        await synchronizeRealtimeSceneDocument(claims.metahubId, 'another-project', claims.sceneId ?? claims.projectId)
+
+        expect(seeder).toHaveBeenCalledTimes(1)
+        expect(seeder).toHaveBeenCalledWith(claims.sceneId)
+        unregister()
+        await synchronizeRealtimeSceneDocument(claims.metahubId, claims.projectId, claims.sceneId ?? claims.projectId)
+        expect(seeder).toHaveBeenCalledTimes(1)
+    })
+
     it('rejects a session revoked before ShareDB commit without publishing or persisting the operation', async () => {
         let phase: 'seed' | 'submit' | 'commit' | 'revoked' = 'seed'
         const revalidate = vi.fn(async () => {
@@ -302,6 +598,257 @@ describe('scoped ShareDB backend authorization', () => {
             documentId: sceneDocumentId
         })
         await expect(submitBackendOperation(backend)).resolves.toBeNull()
+        backend.close()
+    })
+
+    it('checks asset snapshots with one bounded authorized asset index', async () => {
+        const allowedDocumentIds = Array.from({ length: 144 }, (_, index) => 700111 + index)
+        const unrelatedDocumentId = 800001
+        const assetClaims = tokenService.create({
+            metahubId: claims.metahubId,
+            projectId: claims.projectId,
+            sceneId: claims.sceneId,
+            userId: claims.userId,
+            packageSlug: claims.packageSlug,
+            mode: claims.mode,
+            origin: claims.origin,
+            sessionId: claims.sessionId,
+            nonce: claims.nonce,
+            assetDocumentIds: allowedDocumentIds,
+            now: Date.now()
+        }).claims
+        const loadDocument = vi.fn(
+            async ({ collection, documentId }: Parameters<PlayCanvasEditorRealtimeDocumentPort['loadDocument']>[0]) => ({
+                collection,
+                id: documentId,
+                data: { item_id: Number(documentId), name: 'Material', type: 'material', data: {} },
+                version: 0
+            })
+        )
+        const listAssetDocuments = vi.fn(async () =>
+            [...allowedDocumentIds.filter((id) => id !== allowedDocumentIds[1]), unrelatedDocumentId].map((id) => ({
+                id,
+                branchId: 99,
+                source: false,
+                status: 'complete',
+                type: 'material',
+                sourceAssetId: '0',
+                createdAt: null
+            }))
+        )
+        const backend = createScopedShareDbBackend(
+            assetClaims,
+            { loadDocument, persistDocument: vi.fn(async () => undefined), listAssetDocuments },
+            { revalidate: async () => true }
+        )
+        const rejectedSnapshots: Array<{ id: string; reason: string }> = []
+        const request: ReadSnapshotsTestRequest = {
+            collection: 'assets',
+            snapshots: [...allowedDocumentIds.map((id) => ({ id: String(id) })), { id: String(unrelatedDocumentId) }],
+            rejectSnapshotReadSilent: (snapshot: { id: string }, reason: string) => {
+                rejectedSnapshots.push({ id: snapshot.id, reason })
+            }
+        }
+
+        await triggerReadSnapshots(backend, request)
+
+        expect(listAssetDocuments).toHaveBeenCalledTimes(1)
+        expect(loadDocument).not.toHaveBeenCalled()
+        expect(rejectedSnapshots).toEqual(
+            expect.arrayContaining([
+                { id: String(allowedDocumentIds[1]), reason: 'playcanvasEditor.fullBoot.assetNotFound' },
+                { id: String(unrelatedDocumentId), reason: 'playcanvasEditor.fullBoot.documentNotAllowed' }
+            ])
+        )
+        expect(rejectedSnapshots).toHaveLength(2)
+        backend.close()
+    })
+
+    it('shares only an in-flight asset index read across separate snapshots and rechecks revocation', async () => {
+        const allowedDocumentIds = [900111, 900112]
+        const projectId = '019e9146-fd1b-7d1d-a858-d1e96485d902'
+        const assetClaims = tokenService.create({
+            metahubId: claims.metahubId,
+            projectId,
+            sceneId: claims.sceneId,
+            userId: claims.userId,
+            packageSlug: claims.packageSlug,
+            mode: claims.mode,
+            origin: claims.origin,
+            sessionId: claims.sessionId,
+            nonce: claims.nonce,
+            assetDocumentIds: allowedDocumentIds,
+            now: Date.now()
+        }).claims
+        const assetDocuments = allowedDocumentIds.map((id) => ({
+            id,
+            branchId: 99,
+            source: false,
+            status: 'complete',
+            type: 'material',
+            sourceAssetId: '0',
+            createdAt: null
+        }))
+        let resolveAssetDocuments!: (documents: typeof assetDocuments) => void
+        let listCalls = 0
+        const listAssetDocuments = vi.fn(() => {
+            listCalls += 1
+            if (listCalls === 1) {
+                return new Promise<typeof assetDocuments>((resolve) => {
+                    resolveAssetDocuments = resolve
+                })
+            }
+            return Promise.resolve(assetDocuments)
+        })
+        const revalidate = vi.fn(async () => true)
+        const backend = createScopedShareDbBackend(assetClaims, { ...createPort(), listAssetDocuments }, { revalidate })
+        const firstRejected: Array<{ id: string; reason: string }> = []
+        const secondRejected: Array<{ id: string; reason: string }> = []
+
+        const firstRead = triggerReadSnapshots(backend, {
+            collection: 'assets',
+            snapshots: [{ id: String(allowedDocumentIds[0]) }],
+            rejectSnapshotReadSilent: (snapshot, reason) => firstRejected.push({ id: snapshot.id, reason })
+        })
+        const secondRead = triggerReadSnapshots(backend, {
+            collection: 'assets',
+            snapshots: [{ id: String(allowedDocumentIds[1]) }],
+            rejectSnapshotReadSilent: (snapshot, reason) => secondRejected.push({ id: snapshot.id, reason })
+        })
+        await Promise.resolve()
+        await Promise.resolve()
+
+        expect(listAssetDocuments).toHaveBeenCalledTimes(1)
+        expect(revalidate).toHaveBeenCalledTimes(2)
+        expect(revokeRealtimeAssetDocuments(assetClaims.metahubId, projectId, [allowedDocumentIds[0]])).toEqual([allowedDocumentIds[0]])
+
+        resolveAssetDocuments(assetDocuments)
+        await Promise.all([firstRead, secondRead])
+
+        expect(firstRejected).toEqual([{ id: String(allowedDocumentIds[0]), reason: 'playcanvasEditor.fullBoot.documentNotAllowed' }])
+        expect(secondRejected).toEqual([])
+        expect(revalidate).toHaveBeenCalledTimes(4)
+
+        const sequentialRejected: Array<{ id: string; reason: string }> = []
+        await triggerReadSnapshots(backend, {
+            collection: 'assets',
+            snapshots: [{ id: String(allowedDocumentIds[1]) }],
+            rejectSnapshotReadSilent: (snapshot, reason) => sequentialRejected.push({ id: snapshot.id, reason })
+        })
+        expect(listAssetDocuments).toHaveBeenCalledTimes(2)
+        expect(sequentialRejected).toEqual([])
+        backend.close()
+    })
+
+    it('rejects every authorized snapshot when the durable asset index is unavailable', async () => {
+        const assetDocumentId = 700111
+        const assetClaims = tokenService.create({
+            metahubId: claims.metahubId,
+            projectId: claims.projectId,
+            sceneId: claims.sceneId,
+            userId: claims.userId,
+            packageSlug: claims.packageSlug,
+            mode: claims.mode,
+            origin: claims.origin,
+            sessionId: claims.sessionId,
+            nonce: claims.nonce,
+            assetDocumentIds: [assetDocumentId],
+            now: Date.now()
+        }).claims
+        const loadDocument = vi.fn()
+        let assetIndexAvailable = false
+        const listAssetDocuments = vi.fn(async () => {
+            if (!assetIndexAvailable) throw new Error('asset index unavailable')
+            return [
+                {
+                    id: assetDocumentId,
+                    branchId: 99,
+                    source: false,
+                    status: 'complete',
+                    type: 'material',
+                    sourceAssetId: '0',
+                    createdAt: null
+                }
+            ]
+        })
+        const backend = createScopedShareDbBackend(
+            assetClaims,
+            { loadDocument, persistDocument: vi.fn(async () => undefined), listAssetDocuments },
+            { revalidate: async () => true }
+        )
+        const rejectedSnapshots: Array<{ id: string; reason: string }> = []
+
+        await triggerReadSnapshots(backend, {
+            collection: 'assets',
+            snapshots: [{ id: String(assetDocumentId) }],
+            rejectSnapshotReadSilent: (snapshot, reason) => rejectedSnapshots.push({ id: snapshot.id, reason })
+        })
+
+        expect(listAssetDocuments).toHaveBeenCalledTimes(1)
+        expect(loadDocument).not.toHaveBeenCalled()
+        expect(rejectedSnapshots).toEqual([
+            { id: String(assetDocumentId), reason: 'playcanvasEditor.fullBoot.assetAvailabilityCheckFailed' }
+        ])
+
+        assetIndexAvailable = true
+        rejectedSnapshots.length = 0
+        await triggerReadSnapshots(backend, {
+            collection: 'assets',
+            snapshots: [{ id: String(assetDocumentId) }],
+            rejectSnapshotReadSilent: (snapshot, reason) => rejectedSnapshots.push({ id: snapshot.id, reason })
+        })
+        expect(listAssetDocuments).toHaveBeenCalledTimes(2)
+        expect(rejectedSnapshots).toEqual([])
+        backend.close()
+    })
+
+    it('limits durable reads for host ports without a bulk asset index', async () => {
+        const assetDocumentIds = [700111, 700112, 700113]
+        const assetClaims = tokenService.create({
+            metahubId: claims.metahubId,
+            projectId: claims.projectId,
+            sceneId: claims.sceneId,
+            userId: claims.userId,
+            packageSlug: claims.packageSlug,
+            mode: claims.mode,
+            origin: claims.origin,
+            sessionId: claims.sessionId,
+            nonce: claims.nonce,
+            assetDocumentIds,
+            now: Date.now()
+        }).claims
+        let activeReads = 0
+        let maxConcurrentReads = 0
+        const loadDocument = vi.fn(
+            async ({ collection, documentId }: Parameters<PlayCanvasEditorRealtimeDocumentPort['loadDocument']>[0]) => {
+                activeReads += 1
+                maxConcurrentReads = Math.max(maxConcurrentReads, activeReads)
+                await Promise.resolve()
+                activeReads -= 1
+                return {
+                    collection,
+                    id: documentId,
+                    data: { item_id: Number(documentId), name: 'Material', type: 'material', data: {} },
+                    version: 0
+                }
+            }
+        )
+        const backend = createScopedShareDbBackend(
+            assetClaims,
+            { loadDocument, persistDocument: vi.fn(async () => undefined) },
+            { revalidate: async () => true }
+        )
+        const rejectedSnapshots: Array<{ id: string; reason: string }> = []
+
+        await triggerReadSnapshots(backend, {
+            collection: 'assets',
+            snapshots: assetDocumentIds.map((id) => ({ id: String(id) })),
+            rejectSnapshotReadSilent: (snapshot, reason) => rejectedSnapshots.push({ id: snapshot.id, reason })
+        })
+
+        expect(loadDocument).toHaveBeenCalledTimes(assetDocumentIds.length)
+        expect(maxConcurrentReads).toBe(1)
+        expect(rejectedSnapshots).toEqual([])
         backend.close()
     })
 

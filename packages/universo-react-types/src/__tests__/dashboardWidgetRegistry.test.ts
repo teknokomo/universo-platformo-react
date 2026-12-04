@@ -159,12 +159,19 @@ const getStrictObjectKeys = (schema: unknown, visited = new Set<object>()): stri
     visited.add(schema)
 
     const candidate = schema as {
-        shape?: Record<string, unknown>
-        options?: unknown[]
-        _def?: { schema?: unknown; options?: unknown[] }
+        _zod?: {
+            def?: {
+                type?: string
+                shape?: Record<string, unknown>
+                innerType?: unknown
+                schema?: unknown
+                options?: unknown[]
+            }
+        }
     }
-    const keys = new Set(Object.keys(candidate.shape ?? {}))
-    const nestedSchemas = [candidate._def?.schema, ...(candidate.options ?? []), ...(candidate._def?.options ?? [])]
+    const definition = candidate._zod?.def
+    const keys = new Set(definition?.type === 'object' ? Object.keys(definition.shape ?? {}) : [])
+    const nestedSchemas = [definition?.innerType, definition?.schema, ...(definition?.options ?? [])]
     for (const nestedSchema of nestedSchemas) {
         for (const key of getStrictObjectKeys(nestedSchema, visited)) keys.add(key)
     }
@@ -175,38 +182,43 @@ const getSchemaLeafPaths = (schema: unknown, prefix = ''): string[] => {
     if (!schema || typeof schema !== 'object') return prefix ? [prefix] : []
 
     const candidate = schema as {
-        shape?: Record<string, unknown>
-        _def?: {
-            typeName?: string
-            innerType?: unknown
-            schema?: unknown
-            type?: unknown
-            valueType?: unknown
-            options?: unknown[]
-            optionsMap?: Map<unknown, unknown>
-            left?: unknown
-            right?: unknown
+        _zod?: {
+            def?: {
+                type?: string
+                shape?: Record<string, unknown>
+                element?: unknown
+                in?: unknown
+                out?: unknown
+                valueType?: unknown
+                options?: unknown[]
+                left?: unknown
+                right?: unknown
+                innerType?: unknown
+                schema?: unknown
+            }
         }
     }
-    const definition = candidate._def
+    const definition = candidate._zod?.def
 
-    if (definition?.typeName === 'ZodObject') {
-        return Object.entries(candidate.shape ?? {}).flatMap(([key, child]) => getSchemaLeafPaths(child, prefix ? `${prefix}.${key}` : key))
+    if (definition?.type === 'object') {
+        return Object.entries(definition.shape ?? {}).flatMap(([key, child]) =>
+            getSchemaLeafPaths(child, prefix ? `${prefix}.${key}` : key)
+        )
     }
-    if (definition?.typeName === 'ZodArray' && definition.type) {
-        return getSchemaLeafPaths(definition.type, `${prefix}[]`)
+    if (definition?.type === 'array' && definition.element) {
+        return getSchemaLeafPaths(definition.element, `${prefix}[]`)
     }
-    if (definition?.typeName === 'ZodRecord' && definition.valueType) {
+    if (definition?.type === 'record' && definition.valueType) {
         return getSchemaLeafPaths(definition.valueType, `${prefix}.*`)
     }
-    if (definition?.typeName === 'ZodUnion' && definition.options) {
+    if (definition?.type === 'union' && definition.options) {
         return definition.options.flatMap((option) => getSchemaLeafPaths(option, prefix))
     }
-    if (definition?.typeName === 'ZodDiscriminatedUnion' && definition.optionsMap) {
-        return [...definition.optionsMap.values()].flatMap((option) => getSchemaLeafPaths(option, prefix))
-    }
-    if (definition?.typeName === 'ZodIntersection') {
+    if (definition?.type === 'intersection') {
         return [...getSchemaLeafPaths(definition.left, prefix), ...getSchemaLeafPaths(definition.right, prefix)]
+    }
+    if (definition?.type === 'pipe') {
+        return [...getSchemaLeafPaths(definition.in, prefix), ...getSchemaLeafPaths(definition.out, prefix)]
     }
     if (definition?.innerType) return getSchemaLeafPaths(definition.innerType, prefix)
     if (definition?.schema) return getSchemaLeafPaths(definition.schema, prefix)

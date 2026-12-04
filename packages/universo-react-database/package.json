@@ -20,8 +20,8 @@
     "author": "Vladimir Levadnij and Teknokomo",
     "license": "Omsk Open License",
     "dependencies": {
-        "@universo-react/utils": "workspace:*",
         "@universo-react/migrations-core": "workspace:*",
+        "@universo-react/utils": "workspace:*",
         "knex": "catalog:",
         "pg": "^8.11.1"
     },
@@ -31,7 +31,7 @@
         "eslint": "catalog:",
         "jest": "^29.7.0",
         "rimraf": "^5.0.5",
-        "ts-jest": "^29.1.2",
+        "ts-jest": "^29.4.15",
         "typescript": "catalog:"
     }
 }

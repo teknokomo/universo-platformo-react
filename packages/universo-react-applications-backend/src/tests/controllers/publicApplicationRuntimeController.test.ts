@@ -95,6 +95,7 @@ describe('public Interpretation Network runtime controller request parsing', () 
         } as unknown as Request
         const res = {
             set: jest.fn().mockReturnThis(),
+            vary: jest.fn().mockReturnThis(),
             status: jest.fn().mockReturnThis(),
             json: jest.fn().mockReturnThis()
         }
@@ -168,6 +169,7 @@ describe('public Messenger runtime controller', () => {
         } as unknown as Request
         const res = {
             set: jest.fn().mockReturnThis(),
+            vary: jest.fn().mockReturnThis(),
             status: jest.fn().mockReturnThis(),
             type: jest.fn().mockReturnThis(),
             send: jest.fn().mockReturnThis(),

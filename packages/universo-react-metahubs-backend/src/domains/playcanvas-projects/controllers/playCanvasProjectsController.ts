@@ -16,6 +16,10 @@ import {
 } from '@universo-react/types'
 import type { createMetahubHandlerFactory } from '../../shared/createMetahubHandler'
 import { PlayCanvasProjectsService } from '../services/PlayCanvasProjectsService'
+import type {
+    PlayCanvasEditorSceneMetadataProjector,
+    PlayCanvasRuntimeManifestMetadataNormalizer
+} from '../services/playCanvasRuntimeManifestMetadata'
 import { PlayCanvasEditorBridgeSessionService } from '../services/PlayCanvasEditorBridgeSessionService'
 import { isMetahubDomainError, MetahubDomainError } from '../../shared/domainErrors'
 import { ensureMetahubAccess } from '../../shared/guards'
@@ -36,7 +40,7 @@ const updateProjectSchema = z
     .object({
         displayName: LocalizedStringSchema.optional(),
         description: LocalizedStringAllowEmptySchema.nullable().optional(),
-        settings: z.record(z.unknown()).optional(),
+        settings: z.record(z.string(), z.unknown()).optional(),
         defaultSceneId: z.string().uuid().nullable().optional(),
         expectedVersion: z.number().int().positive().optional()
     })
@@ -207,10 +211,21 @@ const sendBridgeError = (
     input: { requestId?: string; code: PlayCanvasEditorBridgeErrorCode; status: number; safeDetails?: Record<string, string> }
 ) => res.status(input.status).json({ ok: false, ...input })
 
-export function createPlayCanvasProjectsController(createHandler: ReturnType<typeof createMetahubHandlerFactory>) {
+export function createPlayCanvasProjectsController(
+    createHandler: ReturnType<typeof createMetahubHandlerFactory>,
+    normalizeRuntimeManifestMetadata?: PlayCanvasRuntimeManifestMetadataNormalizer,
+    synchronizeRealtimeSceneDocument?: (metahubId: string, projectId: string, sceneId: string) => Promise<void>,
+    projectEditorSceneMetadata?: PlayCanvasEditorSceneMetadataProjector
+) {
+    const createService = (
+        exec: ConstructorParameters<typeof PlayCanvasProjectsService>[0],
+        schemaService: ConstructorParameters<typeof PlayCanvasProjectsService>[1]
+    ): PlayCanvasProjectsService =>
+        new PlayCanvasProjectsService(exec, schemaService, undefined, normalizeRuntimeManifestMetadata, projectEditorSceneMetadata)
+
     const list = createHandler(
         async ({ res, metahubId, userId, exec, schemaService }) => {
-            const service = new PlayCanvasProjectsService(exec, schemaService)
+            const service = createService(exec, schemaService)
             const items = await service.listProjects(metahubId, userId)
             return res.json({ items })
         },
@@ -219,7 +234,7 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
 
     const getById = createHandler(
         async ({ req, res, metahubId, userId, exec, schemaService }) => {
-            const service = new PlayCanvasProjectsService(exec, schemaService)
+            const service = createService(exec, schemaService)
             const project = await service.getProject(metahubId, req.params.projectId, userId)
             return res.json({ item: project })
         },
@@ -232,7 +247,7 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
             if (!parsed.success) {
                 return res.status(400).json({ error: 'Invalid input', details: parsed.error.flatten() })
             }
-            const service = new PlayCanvasProjectsService(exec, schemaService)
+            const service = createService(exec, schemaService)
             const created = await service.createProject(metahubId, parsed.data, userId)
             return res.status(201).json({ item: created })
         },
@@ -245,7 +260,7 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
             if (!parsed.success) {
                 return res.status(400).json({ error: 'Invalid input', details: parsed.error.flatten() })
             }
-            const service = new PlayCanvasProjectsService(exec, schemaService)
+            const service = createService(exec, schemaService)
             const updated = await service.updateProjectSettings(metahubId, req.params.projectId, parsed.data, userId)
             return res.json({ item: updated })
         },
@@ -254,7 +269,7 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
 
     const listScenes = createHandler(
         async ({ req, res, metahubId, userId, exec, schemaService }) => {
-            const service = new PlayCanvasProjectsService(exec, schemaService)
+            const service = createService(exec, schemaService)
             const items = await service.listScenes(metahubId, req.params.projectId, userId)
             res.setHeader('Cache-Control', 'no-store')
             return res.json({ items })
@@ -264,7 +279,7 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
 
     const getScene = createHandler(
         async ({ req, res, metahubId, userId, exec, schemaService }) => {
-            const service = new PlayCanvasProjectsService(exec, schemaService)
+            const service = createService(exec, schemaService)
             const item = await service.getScene(metahubId, req.params.projectId, req.params.sceneId, userId)
             res.setHeader('Cache-Control', 'no-store')
             return res.json({ item })
@@ -278,7 +293,7 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
             if (!parsed.success) {
                 return res.status(400).json({ error: 'Invalid input', details: parsed.error.flatten() })
             }
-            const service = new PlayCanvasProjectsService(exec, schemaService)
+            const service = createService(exec, schemaService)
             const item = await service.writeScene(metahubId, req.params.projectId, { ...parsed.data, id: req.params.sceneId }, userId)
             res.setHeader('Cache-Control', 'no-store')
             return res.json({ item })
@@ -288,7 +303,7 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
 
     const listAssets = createHandler(
         async ({ req, res, metahubId, userId, exec, schemaService }) => {
-            const service = new PlayCanvasProjectsService(exec, schemaService)
+            const service = createService(exec, schemaService)
             const items = await service.listAssets(metahubId, req.params.projectId, userId)
             res.setHeader('Cache-Control', 'no-store')
             return res.json({ items })
@@ -298,7 +313,7 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
 
     const listScriptAssets = createHandler(
         async ({ req, res, metahubId, userId, exec, schemaService }) => {
-            const service = new PlayCanvasProjectsService(exec, schemaService)
+            const service = createService(exec, schemaService)
             const items = await service.listScriptAssets(metahubId, req.params.projectId, userId)
             res.setHeader('Cache-Control', 'no-store')
             return res.json({ items })
@@ -308,7 +323,7 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
 
     const getAsset = createHandler(
         async ({ req, res, metahubId, userId, exec, schemaService }) => {
-            const service = new PlayCanvasProjectsService(exec, schemaService)
+            const service = createService(exec, schemaService)
             const items = await service.listAssets(metahubId, req.params.projectId, userId)
             const item = items.find((asset) => asset.id === req.params.assetId)
             if (!item) return res.status(404).json({ error: 'Not found' })
@@ -324,7 +339,7 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
             if (!parsed.success) {
                 return res.status(400).json({ error: 'Invalid input', details: parsed.error.flatten() })
             }
-            const service = new PlayCanvasProjectsService(exec, schemaService)
+            const service = createService(exec, schemaService)
             const item = await service.writeAssetMetadata(
                 metahubId,
                 req.params.projectId,
@@ -343,7 +358,7 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
             if (!parsed.success) {
                 return res.status(400).json({ error: 'Invalid input', details: parsed.error.flatten() })
             }
-            const service = new PlayCanvasProjectsService(exec, schemaService)
+            const service = createService(exec, schemaService)
             const item = await service.resolveScriptAsset(
                 metahubId,
                 req.params.projectId,
@@ -362,7 +377,7 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
             if (!parsed.success) {
                 return res.status(400).json({ error: 'Invalid input', details: parsed.error.flatten() })
             }
-            const service = new PlayCanvasProjectsService(exec, schemaService)
+            const service = createService(exec, schemaService)
             const item = await service.writeSceneScriptBinding(
                 metahubId,
                 req.params.projectId,
@@ -381,7 +396,7 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
             if (!parsed.success) {
                 return res.status(400).json({ error: 'Invalid input', details: parsed.error.flatten() })
             }
-            const service = new PlayCanvasProjectsService(exec, schemaService)
+            const service = createService(exec, schemaService)
             const item = await service.upsertGeneratedArtifact(
                 metahubId,
                 req.params.projectId,
@@ -396,7 +411,7 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
 
     const publishProjectState = createHandler(
         async ({ req, res, metahubId, userId, exec, schemaService }) => {
-            const service = new PlayCanvasProjectsService(exec, schemaService)
+            const service = createService(exec, schemaService)
             const items = await service.publishProjectState(metahubId, req.params.projectId, userId)
             res.setHeader('Cache-Control', 'no-store')
             return res.json({ items })
@@ -406,7 +421,7 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
 
     const listPublishedRuntimeManifests = createHandler(
         async ({ res, metahubId, exec, schemaService }) => {
-            const service = new PlayCanvasProjectsService(exec, schemaService)
+            const service = createService(exec, schemaService)
             const items = await service.listPublishedRuntimeManifests(metahubId)
             res.setHeader('Cache-Control', 'no-store')
             return res.json({ items })
@@ -416,7 +431,7 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
 
     const exportProjectState = createHandler(
         async ({ req, res, metahubId, userId, exec, schemaService }) => {
-            const service = new PlayCanvasProjectsService(exec, schemaService)
+            const service = createService(exec, schemaService)
             const item = await service.exportProjectState(metahubId, req.params.projectId, userId)
             res.setHeader('Cache-Control', 'no-store')
             return res.json({ item })
@@ -473,7 +488,7 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
         ) {
             return sendBridgeError(res, { requestId: command.requestId, code: 'unsupportedCapability', status: 403 })
         }
-        const service = new PlayCanvasProjectsService(exec, schemaService)
+        const service = createService(exec, schemaService)
         let replayClaim: {
             schemaName: string
             input: {
@@ -581,7 +596,13 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
                         command.sceneId,
                         {
                             payload: command.payload,
-                            expectedCurrentChecksum: command.expectedCurrentChecksum
+                            expectedCurrentChecksum: command.expectedCurrentChecksum,
+                            ...(synchronizeRealtimeSceneDocument
+                                ? {
+                                      synchronizeRealtimeScene: () =>
+                                          synchronizeRealtimeSceneDocument(metahubId, command.projectId, command.sceneId)
+                                  }
+                                : {})
                         },
                         userId
                     )
@@ -628,7 +649,7 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
 
     const editorCompatibleProtocol = createHandler(
         async ({ req, res, metahubId, userId, exec, schemaService }) => {
-            const service = new PlayCanvasProjectsService(exec, schemaService)
+            const service = createService(exec, schemaService)
             const protocol = await service.describeEditorCompatibilityProtocol(metahubId, req.params.projectId, userId)
             res.setHeader('Cache-Control', 'no-store')
             return res.json({ item: protocol })
@@ -642,7 +663,7 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
             if (!parsed.success) {
                 return res.status(400).json({ error: 'Invalid query', details: parsed.error.flatten() })
             }
-            const service = new PlayCanvasProjectsService(exec, schemaService)
+            const service = createService(exec, schemaService)
             const deleted = await service.deleteProject(metahubId, req.params.projectId, parsed.data, userId)
             return res.json({ item: deleted })
         },
@@ -655,7 +676,7 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
             if (!parsed.success) {
                 return res.status(400).json({ error: 'Invalid query', details: parsed.error.flatten() })
             }
-            const service = new PlayCanvasProjectsService(exec, schemaService)
+            const service = createService(exec, schemaService)
             const file = req.params.assetId
                 ? await service.readAssetFile(metahubId, req.params.projectId, req.params.assetId, parsed.data.sourcePath, userId)
                 : await service.readProjectFile(metahubId, req.params.projectId, parsed.data.sourcePath, userId)
@@ -671,7 +692,7 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
             if (!parsed.success) {
                 return res.status(400).json({ error: 'Invalid input', details: parsed.error.flatten() })
             }
-            const service = new PlayCanvasProjectsService(exec, schemaService)
+            const service = createService(exec, schemaService)
             const file = req.params.assetId
                 ? await service.writeAssetFile(metahubId, req.params.projectId, req.params.assetId, parsed.data, userId)
                 : await service.writeProjectFile(metahubId, req.params.projectId, parsed.data, userId)
@@ -687,7 +708,7 @@ export function createPlayCanvasProjectsController(createHandler: ReturnType<typ
             if (!parsed.success) {
                 return res.status(400).json({ error: 'Invalid query', details: parsed.error.flatten() })
             }
-            const service = new PlayCanvasProjectsService(exec, schemaService)
+            const service = createService(exec, schemaService)
             if (req.params.assetId) {
                 await service.deleteAssetFile(
                     metahubId,

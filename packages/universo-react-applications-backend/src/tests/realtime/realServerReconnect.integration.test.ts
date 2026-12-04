@@ -13,9 +13,8 @@
  *     SQL shapes issued by guards/applicationsStore for synthetic applications.
  *   - Access tokens are real HS256 JWTs verified by verifySupabaseJwt through
  *     SUPABASE_JWT_SECRET.
- *   - Runtime access validation is injected via the module test seam
- *     (setRuntimeAccessValidatorForTests) so tests can grant or revoke fake
- *     users without touching Supabase.
+ *   - Runtime access validation uses the production validator against an
+ *     in-memory executor, with per-application membership records for fake users.
  *
  * Scenario mechanisms:
  *   - Abrupt drops close the client's underlying websocket without a status code so
@@ -23,7 +22,7 @@
  *     loop with the same options the production PlayCanvas widget uses. Dropped
  *     clients stop receiving patches, so surviving clients witness shared state.
  *   - Reconnection-window expiry is forced WITHOUT changing the production
- *     RECONNECT_WINDOW_SECONDS constant: the dropped user's access grant is
+ *     RECONNECT_WINDOW_SECONDS constant: the dropped user's membership is
  *     revoked before its first retry lands, so onReconnect fail-closes the
  *     reserved seat and the SDK terminates with exactly one onLeave.
  *   - Room disposal is observed by polling matchMaker.getLocalRoomById until
@@ -36,17 +35,47 @@ import type { AddressInfo } from 'net'
 import express from 'express'
 import { Client, type Room } from '@universo-react/colyseus-client'
 import { matchMaker } from '@universo-react/colyseus-server'
-import {
-    __applicationsRealtimeRuntimeTestUtils,
-    attachApplicationsRealtimeRuntime,
-    type ApplicationsRealtimeRuntimeHandle
-} from '../../realtime/applicationsRealtimeRuntime'
+import { attachApplicationsRealtimeRuntime, type ApplicationsRealtimeRuntimeHandle } from '../../realtime/applicationsRealtimeRuntime'
+import { isRealtimeMatchmakingRequestPath, MAX_MATCHMAKE_BODY_BYTES } from '../../realtime/realtimeMatchmaking'
+import { DEFAULT_ROOM_OPTIONS } from '../../realtime/fixedTickSceneRoomTypes'
+import { validateRuntimeAccess } from '../../realtime/realtimeRoomAccess'
+import { ProductRuntimeAdapterRegistry } from '../../realtime/productRuntimeAdapterRegistry'
+import * as applicationWorkspaces from '../../services/applicationWorkspaces'
+import { RuntimeModulesService } from '../../services/runtimeModulesService'
+import { computePlayCanvasRuntimeManifestChecksum } from '../../shared/playCanvasRuntimeManifest'
+import type { PlayCanvasRuntimeRoomCapabilities, PlayCanvasRuntimeRoomPolicy } from '@teknokomo/platformo-react-contracts/playcanvas/host'
 
 const ROOM_AUTH_SECRET = 'integration-test-room-auth-secret'
 const SUPABASE_JWT_SECRET = 'integration-test-supabase-jwt-secret'
 const ROOM_NAME = 'fixed_tick_scene'
 const SIGNAL_TIMEOUT_MS = 8000
 const WAIT_TIMEOUT_MS = 10000
+const PRODUCT_ID = 'realtime-reconnect-test-product'
+const PRODUCT_VERSION = '1.0.0'
+const PRODUCT_PROTOCOL_VERSION = 1
+const PRODUCT_SCHEMA_FINGERPRINT = 'reconnect-test-schema-v1'
+const PROJECT_ID = randomUUID()
+const SCENE_ID = randomUUID()
+const RUNTIME_SCENE = {
+    objects: [
+        { id: 'ship-spawn', position: { x: 0, y: 0, z: 0 }, scale: { x: 12, y: 4, z: 4 } },
+        { id: 'beacon', position: { x: 72, y: 0, z: -48 }, scale: { x: 48, y: 16, z: 16 } }
+    ]
+}
+const PRODUCT_CONFIGURATION = { scene: RUNTIME_SCENE }
+const RUNTIME_MANIFEST_BASE = {
+    schemaVersion: '1' as const,
+    projectId: PROJECT_ID,
+    sceneId: SCENE_ID,
+    checksum: '',
+    assets: [],
+    scripts: [],
+    metadata: { productId: PRODUCT_ID, productConfiguration: PRODUCT_CONFIGURATION }
+}
+const RUNTIME_MANIFEST_CHECKSUM = computePlayCanvasRuntimeManifestChecksum(RUNTIME_MANIFEST_BASE)
+const RUNTIME_MANIFEST = { ...RUNTIME_MANIFEST_BASE, checksum: RUNTIME_MANIFEST_CHECKSUM }
+const WIDGET_MODULE_CODENAME = 'reconnect-test-widget'
+const SERVER_MODULE_CODENAME = 'reconnect-test-room-policy'
 
 interface ReflectedVector3 {
     x: number
@@ -83,32 +112,174 @@ interface SceneJoinOptions {
 interface FakeApplicationRegistration {
     applicationId: string
     widgetId: string
-}
-
-interface InjectedAccessSubject {
-    ownerUserId: string | null
+    workspacesEnabled: boolean
 }
 
 const WIDGET_SCENE_CONFIG = {
+    moduleCodename: WIDGET_MODULE_CODENAME,
+    serverModuleCodename: SERVER_MODULE_CODENAME,
+    attachedToKind: 'metahub',
+    runtimeManifest: {
+        source: 'publishedManifest',
+        projectId: PROJECT_ID,
+        sceneId: SCENE_ID,
+        checksum: RUNTIME_MANIFEST_CHECKSUM
+    },
     scene: {
-        objects: [
-            { id: 'ship-spawn', position: { x: 0, y: 0, z: 0 }, scale: { x: 12, y: 4, z: 4 } },
-            { id: 'beacon', position: { x: 72, y: 0, z: -48 }, scale: { x: 48, y: 16, z: 16 }, guard: true }
-        ]
+        objects: RUNTIME_SCENE.objects
     }
+}
+
+const createRealtimeTestProductAdapter = (): ProductRuntimeAdapterRegistry => {
+    const registry = new ProductRuntimeAdapterRegistry()
+    registry.register({
+        policyVersion: 1,
+        manifest: {
+            productId: PRODUCT_ID,
+            productVersion: PRODUCT_VERSION,
+            protocolVersion: PRODUCT_PROTOCOL_VERSION,
+            schemaFingerprint: PRODUCT_SCHEMA_FINGERPRINT
+        },
+        normalizePlayCanvasRuntimeManifestMetadata: (metadata) => {
+            if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return undefined
+            const candidate = metadata as Record<string, unknown>
+            return candidate.productId === PRODUCT_ID && candidate.productConfiguration
+                ? (candidate.productConfiguration as Record<string, unknown>)
+                : undefined
+        },
+        resolveRuntimeSceneConfig: (metadata) => {
+            const candidate = metadata as { productConfiguration?: { scene?: typeof RUNTIME_SCENE } } | null
+            return candidate?.productConfiguration?.scene
+        },
+        createRoomPolicy: (_context, capabilities) => createRealtimeTestRoomPolicy(capabilities)
+    })
+    return registry
+}
+
+function createRealtimeTestRoomPolicy(capabilities: PlayCanvasRuntimeRoomCapabilities): PlayCanvasRuntimeRoomPolicy {
+    class PositionSchema extends capabilities.schema.SchemaBase {
+        x = 0
+        y = 0
+        z = 0
+    }
+    capabilities.schema.defineTypes(PositionSchema, { x: 'number', y: 'number', z: 'number' })
+
+    class ShipSchema extends capabilities.schema.SchemaBase {
+        shipId = ''
+        connected = true
+        position = new PositionSchema()
+    }
+    capabilities.schema.defineTypes(ShipSchema, { shipId: 'string', connected: 'boolean', position: PositionSchema })
+
+    class SceneSchema extends capabilities.schema.SchemaBase {
+        ships = new capabilities.schema.MapSchemaBase() as Map<string, ShipSchema>
+        serverTick = 0
+    }
+    capabilities.schema.defineTypes(SceneSchema, { ships: { map: ShipSchema }, serverTick: 'number' })
+
+    const state = new SceneSchema()
+    const shipsBySession = new Map<string, ShipSchema>()
+    const targetsByShip = new Map<string, { x: number; z: number }>()
+
+    return {
+        policyVersion: 1,
+        onCreate: () => capabilities.setState(state),
+        onJoin: (client) => {
+            const ship = new ShipSchema()
+            ship.shipId = capabilities.createUuidV7()
+            shipsBySession.set(client.sessionId, ship)
+            state.ships.set(ship.shipId, ship)
+            return true
+        },
+        onDrop: (client) => {
+            const ship = shipsBySession.get(client.sessionId)
+            if (ship) ship.connected = false
+        },
+        onReconnect: (client) => {
+            const ship = shipsBySession.get(client.sessionId)
+            if (!ship) return false
+            ship.connected = true
+            return true
+        },
+        onLeave: (client) => {
+            const ship = shipsBySession.get(client.sessionId)
+            if (!ship) return
+            shipsBySession.delete(client.sessionId)
+            targetsByShip.delete(ship.shipId)
+            state.ships.delete(ship.shipId)
+        },
+        onMessage: (client, messageType, payload) => {
+            const ship = shipsBySession.get(client.sessionId)
+            if (!ship) return
+            if (messageType === 'identify_local_ship') {
+                client.send('local_ship_assigned', { shipId: ship.shipId })
+                return
+            }
+            if (messageType !== 'intent' || !payload || typeof payload !== 'object') return
+            const intent = payload as { type?: unknown; target?: { x?: unknown; z?: unknown } }
+            const x = Number(intent.target?.x)
+            const z = Number(intent.target?.z)
+            if (intent.type === 'move_to_point' && Number.isFinite(x) && Number.isFinite(z)) {
+                targetsByShip.set(ship.shipId, { x, z })
+            }
+        },
+        onTick: (deltaMs) => {
+            state.serverTick += 1
+            const maxStep = Math.max(0, deltaMs) * 0.24
+            for (const [shipId, target] of targetsByShip) {
+                const ship = state.ships.get(shipId)
+                if (!ship) continue
+                const dx = target.x - ship.position.x
+                const dz = target.z - ship.position.z
+                const distance = Math.hypot(dx, dz)
+                if (distance <= maxStep || distance === 0) {
+                    ship.position.x = target.x
+                    ship.position.z = target.z
+                    targetsByShip.delete(shipId)
+                } else {
+                    ship.position.x += (dx / distance) * maxStep
+                    ship.position.z += (dz / distance) * maxStep
+                }
+            }
+        },
+        onDispose: () => {
+            shipsBySession.clear()
+            targetsByShip.clear()
+        },
+        resolveParticipantContext: () => null
+    }
+}
+
+const runtimeProductAdapterRegistry = createRealtimeTestProductAdapter()
+
+const reconnectTestWidgetModule = {
+    id: randomUUID(),
+    codename: WIDGET_MODULE_CODENAME,
+    moduleRole: 'widget',
+    attachedToKind: 'metahub',
+    clientBundle: 'module.exports = class ReconnectTestWidget {}',
+    serverBundle: null,
+    checksum: 'reconnect-test-widget-checksum',
+    manifest: { methods: [{ name: 'mount', target: 'client', eventName: null }] }
+}
+
+const reconnectTestServerModule = {
+    id: randomUUID(),
+    codename: SERVER_MODULE_CODENAME,
+    moduleRole: 'module',
+    attachedToKind: 'metahub',
+    clientBundle: null,
+    serverBundle: 'module.exports = class ReconnectTestRoomPolicy {}',
+    checksum: 'reconnect-test-server-checksum',
+    manifest: { methods: [{ name: 'createRealtimeRoomOptions', target: 'server', eventName: null }] }
 }
 
 // Managed dynamic schemas must match /^app_[a-f0-9]+$/ (migrations-core identifier rules).
 const fakeSchemaName = (applicationId: string): string => `app_${applicationId.replace(/-/g, '').slice(0, 16)}`
 const mockApplicationsBySchema = new Map<string, FakeApplicationRegistration>()
-const mockAccessGrantsByUser = new Map<string, boolean>()
+const mockApplicationMemberships = new Map<string, string | null>()
 
-const mockInjectedAccessValidator = jest.fn(async (subject: InjectedAccessSubject): Promise<boolean> => {
-    if (!subject.ownerUserId) {
-        return false
-    }
-    return mockAccessGrantsByUser.get(subject.ownerUserId) ?? false
-})
+const fakeMembershipKey = (applicationId: string, userId: string): string => `${applicationId}:${userId}`
 
 const mockExecutorQuery = jest.fn(async <TRow = unknown>(sql: string, params?: readonly unknown[]): Promise<TRow[]> => {
     const normalizedSql = sql.toLowerCase()
@@ -121,18 +292,41 @@ const mockExecutorQuery = jest.fn(async <TRow = unknown>(sql: string, params?: r
     }
     if (normalizedSql.includes('rel_application_users')) {
         const [applicationId, userId] = sqlParams
+        const membershipRole = mockApplicationMemberships.get(fakeMembershipKey(String(applicationId ?? ''), String(userId ?? '')))
+        if (membershipRole === null) {
+            return [] as TRow[]
+        }
         return [
-            { userId: String(userId ?? ''), applicationId: String(applicationId ?? ''), role: 'owner', _uplCreatedAt: new Date() }
+            {
+                userId: String(userId ?? ''),
+                applicationId: String(applicationId ?? ''),
+                role: membershipRole ?? 'owner',
+                _uplCreatedAt: new Date()
+            }
         ] as TRow[]
     }
     if (normalizedSql.includes('from applications.obj_applications')) {
         const applicationId = String(sqlParams[0] ?? '')
+        const registration = mockApplicationsBySchema.get(fakeSchemaName(applicationId))
+        if (!registration) {
+            return [] as TRow[]
+        }
         return [
             {
                 id: applicationId,
                 schemaName: fakeSchemaName(applicationId),
-                workspacesEnabled: false,
+                workspacesEnabled: registration.workspacesEnabled,
                 settings: {}
+            }
+        ] as TRow[]
+    }
+    if (normalizedSql.includes('_app_playcanvas_manifests')) {
+        return [
+            {
+                source_project_id: PROJECT_ID,
+                source_scene_id: SCENE_ID,
+                manifest_checksum: RUNTIME_MANIFEST_CHECKSUM,
+                runtime_manifest: RUNTIME_MANIFEST
             }
         ] as TRow[]
     }
@@ -184,17 +378,15 @@ const mintAccessToken = (userId: string): string => {
     return `${header}.${claims}.${signature}`
 }
 
-const registerFakeApplication = (): { applicationId: string; widgetId: string } => {
+const registerFakeApplication = (workspacesEnabled = false): { applicationId: string; widgetId: string } => {
     const applicationId = randomUUID()
-    const registration = { applicationId, widgetId: randomUUID() }
+    const registration = { applicationId, widgetId: randomUUID(), workspacesEnabled }
     mockApplicationsBySchema.set(fakeSchemaName(applicationId), registration)
-    return registration
+    return { applicationId, widgetId: registration.widgetId }
 }
 
 const registerFakeUser = (): string => {
-    const userId = randomUUID()
-    mockAccessGrantsByUser.set(userId, true)
-    return userId
+    return randomUUID()
 }
 
 const waitFor = async (description: string, probe: () => boolean, timeoutMs = WAIT_TIMEOUT_MS, intervalMs = 25): Promise<void> => {
@@ -280,13 +472,26 @@ describe('applications realtime runtime real-server reconnection lifecycle', () 
         process.env.SUPERUSER_ENABLED = 'false'
         process.env.GLOBAL_ROLES_ENABLED = 'false'
 
-        __applicationsRealtimeRuntimeTestUtils.setRuntimeAccessValidatorForTests(mockInjectedAccessValidator)
+        jest.spyOn(RuntimeModulesService.prototype, 'getActiveModuleByCodename').mockImplementation(
+            async ({ moduleRole }) => (moduleRole === 'widget' ? reconnectTestWidgetModule : reconnectTestServerModule) as never
+        )
+        jest.spyOn(RuntimeModulesService.prototype, 'callInternalServerMethod').mockResolvedValue({
+            product: { productId: PRODUCT_ID, productVersion: PRODUCT_VERSION }
+        })
 
         const app = express()
         httpServer = http.createServer(app)
-        runtimeHandle = await attachApplicationsRealtimeRuntime(httpServer, { isOriginAllowed: () => true })
-        // Production mounts the middleware at the application root; the middleware itself
-        // gates on the shared `/matchmake/` prefix (see core-backend/src/index.ts).
+        runtimeHandle = await attachApplicationsRealtimeRuntime(httpServer, {
+            isOriginAllowed: () => true,
+            productAdapterRegistry: runtimeProductAdapterRegistry
+        })
+        // Match the production HTTP order: origin gate, bounded JSON parsing for POST
+        // matchmaking requests, then the realtime matchmaking middleware.
+        const matchmakingBodyParser = express.json({ limit: MAX_MATCHMAKE_BODY_BYTES })
+        app.use(runtimeHandle.matchmakeOriginMiddleware)
+        app.use((req, res, next) =>
+            isRealtimeMatchmakingRequestPath(req.path) && req.method === 'POST' ? matchmakingBodyParser(req, res, next) : next()
+        )
         app.use(runtimeHandle.matchmakeMiddleware)
 
         await new Promise<void>((resolve, reject) => {
@@ -301,7 +506,6 @@ describe('applications realtime runtime real-server reconnection lifecycle', () 
     }, 30000)
 
     afterAll(async () => {
-        __applicationsRealtimeRuntimeTestUtils.setRuntimeAccessValidatorForTests(null)
         if (runtimeHandle) {
             await runtimeHandle.gameServer.gracefullyShutdown(false)
         }
@@ -312,7 +516,89 @@ describe('applications realtime runtime real-server reconnection lifecycle', () 
             }
             httpServer.close((error) => (error ? reject(error) : resolve()))
         })
+        jest.restoreAllMocks()
     }, 20000)
+
+    it('rejects invalid bearer tokens through the real matchmaking HTTP middleware', async () => {
+        const { applicationId, widgetId } = registerFakeApplication()
+        const response = await fetch(`http://127.0.0.1:${listenPort}/matchmake/joinOrCreate/${ROOM_NAME}`, {
+            method: 'POST',
+            headers: {
+                authorization: 'Bearer invalid-token',
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify({ accessMode: 'member', applicationId, widgetId })
+        })
+
+        expect(response.status).toBeGreaterThanOrEqual(400)
+        expect(await response.json()).toEqual({ error: 'Matchmaking request failed' })
+    })
+
+    it('uses the production runtime authorization validator and rejects missing identities', async () => {
+        const { applicationId } = registerFakeApplication()
+        const roomOptions = { ...DEFAULT_ROOM_OPTIONS, accessMode: 'member' as const, applicationId }
+
+        await expect(validateRuntimeAccess({ ownerUserId: null, canControl: true }, roomOptions)).resolves.toBe(false)
+    })
+
+    it('uses the production runtime authorization validator and rejects non-members', async () => {
+        const { applicationId } = registerFakeApplication()
+        const userId = randomUUID()
+        mockApplicationMemberships.set(fakeMembershipKey(applicationId, userId), null)
+        const roomOptions = { ...DEFAULT_ROOM_OPTIONS, accessMode: 'member' as const, applicationId }
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+        try {
+            await expect(validateRuntimeAccess({ ownerUserId: userId, canControl: false }, roomOptions)).resolves.toBe(false)
+        } finally {
+            warn.mockRestore()
+        }
+    })
+
+    it('uses the production runtime authorization validator and rejects a role without control permission', async () => {
+        const { applicationId } = registerFakeApplication()
+        const userId = randomUUID()
+        mockApplicationMemberships.set(fakeMembershipKey(applicationId, userId), 'member')
+        const roomOptions = { ...DEFAULT_ROOM_OPTIONS, accessMode: 'member' as const, applicationId }
+
+        await expect(validateRuntimeAccess({ ownerUserId: userId, canControl: true }, roomOptions)).resolves.toBe(false)
+    })
+
+    it('uses the production runtime authorization validator and rejects an inaccessible workspace', async () => {
+        const { applicationId } = registerFakeApplication(true)
+        const userId = randomUUID()
+        const requestedWorkspaceId = randomUUID()
+        const otherWorkspaceId = randomUUID()
+        const roomOptions = {
+            ...DEFAULT_ROOM_OPTIONS,
+            accessMode: 'member' as const,
+            applicationId,
+            workspaceId: requestedWorkspaceId
+        }
+        const workspaceAccessSpy = jest.spyOn(applicationWorkspaces, 'resolveRuntimeWorkspaceAccess').mockResolvedValue({
+            membershipState: 'joined',
+            defaultWorkspaceId: otherWorkspaceId,
+            allowedWorkspaceIds: [otherWorkspaceId]
+        } as never)
+
+        try {
+            await expect(validateRuntimeAccess({ ownerUserId: userId, canControl: false }, roomOptions)).resolves.toBe(false)
+            expect(workspaceAccessSpy).toHaveBeenCalledWith(
+                expect.anything(),
+                expect.objectContaining({ schemaName: fakeSchemaName(applicationId), userId })
+            )
+        } finally {
+            workspaceAccessSpy.mockRestore()
+        }
+    })
+
+    it('allows an owner through the production runtime authorization validator', async () => {
+        const { applicationId } = registerFakeApplication()
+        const userId = randomUUID()
+        const roomOptions = { ...DEFAULT_ROOM_OPTIONS, accessMode: 'member' as const, applicationId }
+
+        await expect(validateRuntimeAccess({ ownerUserId: userId, canControl: true }, roomOptions)).resolves.toBe(true)
+    })
 
     it('restores the controller seat after an abrupt socket loss without emitting leave', async () => {
         const { applicationId, widgetId } = registerFakeApplication()
@@ -437,7 +723,7 @@ describe('applications realtime runtime real-server reconnection lifecycle', () 
         dropConnection(revokedRoom)
         // Expiry forcing: deny access before the first retry lands so the reserved
         // seat fail-closes in onReconnect instead of waiting out the production window.
-        mockAccessGrantsByUser.set(revokedUserId, false)
+        mockApplicationMemberships.set(fakeMembershipKey(applicationId, revokedUserId), null)
 
         await waitFor('exactly one leave event for the revoked controller', () => revokedLeaves.length >= 1)
         // The revoked client is gone, so the partner witnesses the shared scene state.
@@ -499,7 +785,7 @@ describe('applications realtime runtime real-server reconnection lifecycle', () 
         // Simulate access revocation: the next intent makes the server remove the whole
         // ship runtime (mapping included) and close the socket, so the subsequent drop
         // lands on a session without any ship mapping - the phantom-seat guard path.
-        mockAccessGrantsByUser.set(phantomUserId, false)
+        mockApplicationMemberships.set(fakeMembershipKey(applicationId, phantomUserId), null)
         phantomRoom.send('intent', { type: 'move_to_point', seq: 1, target: { x: 600, y: 0, z: -600 } })
 
         await waitFor('phantom controller to receive exactly one leave', () => phantomLeaves.length >= 1)

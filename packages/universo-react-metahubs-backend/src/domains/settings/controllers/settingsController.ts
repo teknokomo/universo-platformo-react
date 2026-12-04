@@ -21,7 +21,7 @@ const settingsUpdateSchema = z
             .array(
                 z.object({
                     key: z.string().min(1).max(100),
-                    value: z.record(z.unknown())
+                    value: z.record(z.string(), z.unknown())
                 })
             )
             .min(1)

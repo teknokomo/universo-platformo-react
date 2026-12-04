@@ -126,7 +126,7 @@ describe('getCorsOptions', () => {
 })
 
 describe('sanitizeMiddleware', () => {
-    it('handles bracket query parameters parsed by Express on relation-scoped row requests', async () => {
+    it('preserves bracket query parameters parsed by Express on relation-scoped row requests', async () => {
         const app = express()
         app.delete('/api/v1/applications/:applicationId/runtime/rows/:rowId', sanitizeMiddleware, (req, res) => res.json(req.query))
 
@@ -141,16 +141,17 @@ describe('sanitizeMiddleware', () => {
         expect(response.status).toBe(200)
         expect(response.body).toEqual({
             relationScope: {
-                fieldCodename: 'ParentId',
+                fieldCodename: '<unsafe>ParentId',
                 parentRecordId: '018f8a78-7b8f-7c1d-a111-222233334401',
                 layoutTarget: { targetKind: 'object', entityTypeId: '018f8a78-7b8f-7c1d-a111-222233334410' }
             },
             expectedVersion: '3'
         })
-        expect(sanitizeHtml).toHaveBeenCalledWith('<unsafe>ParentId')
+        expect(sanitizeHtml).toHaveBeenCalledWith('/api/v1/applications/app-1/runtime/rows/rh1.test-row-handle')
+        expect(sanitizeHtml).not.toHaveBeenCalledWith('<unsafe>ParentId')
     })
 
-    it('sanitizes nested query strings without flattening structured request values', () => {
+    it('preserves nested query strings without flattening structured request values', () => {
         const req = {
             url: '/api/runtime/rows?relationScope[fieldCodename]=ParentId',
             query: {
@@ -170,17 +171,35 @@ describe('sanitizeMiddleware', () => {
 
         expect(req.query).toEqual({
             relationScope: {
-                fieldCodename: 'ParentId',
+                fieldCodename: '<unsafe>ParentId',
                 parentRecordId: '018f8a78-7b8f-7c1d-a111-222233334401',
                 layoutTarget: { targetKind: 'object', entityTypeId: '018f8a78-7b8f-7c1d-a111-222233334410' }
             },
-            filters: ['visible', { label: 'safe' }],
+            filters: ['<unsafe>visible', { label: '<unsafe>safe' }],
             expectedVersion: 3
         })
-        expect(sanitizeHtml).toHaveBeenCalledWith('<unsafe>ParentId')
-        expect(sanitizeHtml).toHaveBeenCalledWith('<unsafe>visible')
-        expect(sanitizeHtml).toHaveBeenCalledWith('<unsafe>safe')
+        expect(req.url).toBe('/api/runtime/rows?relationScope[fieldCodename]=ParentId')
+        expect(sanitizeHtml).toHaveBeenCalledWith('/api/runtime/rows')
+        expect(sanitizeHtml).not.toHaveBeenCalledWith('<unsafe>ParentId')
+        expect(sanitizeHtml).not.toHaveBeenCalledWith('<unsafe>visible')
+        expect(sanitizeHtml).not.toHaveBeenCalledWith('<unsafe>safe')
         expect(next).toHaveBeenCalledTimes(1)
+    })
+
+    it('preserves markup-like adapter fingerprints for strict route validation', async () => {
+        const app = express()
+        app.get('/api/v1/applications/:applicationId/runtime/playcanvas-browser-adapter', sanitizeMiddleware, (req, res) =>
+            res.json(req.query)
+        )
+        const schemaFingerprint = 'mmoomm:<schema-v1>'
+
+        const response = await request(app)
+            .get('/api/v1/applications/app-1/runtime/playcanvas-browser-adapter')
+            .query({ schemaFingerprint })
+            .expect(200)
+
+        expect(response.body).toEqual({ schemaFingerprint })
+        expect(sanitizeHtml).not.toHaveBeenCalledWith(schemaFingerprint)
     })
 
     it('rejects malformed percent encoding without passing the request onward', () => {

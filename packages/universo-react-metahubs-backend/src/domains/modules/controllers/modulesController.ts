@@ -19,7 +19,7 @@ const optionalBooleanFromQuery = z.preprocess((value) => {
     return value === 'true' || value === true
 }, z.boolean().optional())
 
-const localizedInputSchema = z.union([z.string().min(1), z.record(z.string().min(1))])
+const localizedInputSchema = z.union([z.string().min(1), z.record(z.string(), z.string().min(1))])
 const moduleAttachmentKindSchema = z
     .string()
     .trim()
@@ -52,7 +52,7 @@ const createModuleSchema = z
         expectedSourceChecksum: z.string().min(1).max(128).optional(),
         isActive: z.boolean().optional(),
         capabilities: z.array(z.enum(MODULE_CAPABILITIES)).max(50).optional(),
-        config: z.record(z.unknown()).optional()
+        config: z.record(z.string(), z.unknown()).optional()
     })
     .strict()
 
@@ -75,7 +75,7 @@ const updateModuleSchema = z
         expectedSourceChecksum: z.string().min(1).max(128).optional(),
         isActive: z.boolean().optional(),
         capabilities: z.array(z.enum(MODULE_CAPABILITIES)).max(50).optional(),
-        config: z.record(z.unknown()).optional()
+        config: z.record(z.string(), z.unknown()).optional()
     })
     .strict()
 

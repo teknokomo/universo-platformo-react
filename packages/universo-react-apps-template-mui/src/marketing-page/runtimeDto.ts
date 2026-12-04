@@ -25,7 +25,7 @@ const publicRuntimeRecordSchema = publicMarketingPageRecordSchema
 // Physical layout/source IDs, Entity IDs, and seed provenance are not renderer inputs.
 const authenticatedRuntimeRecordSchema = publicRuntimeRecordSchema
 
-const createRuntimeRecordDataSchema = (recordSchema: z.ZodTypeAny) =>
+const createRuntimeRecordDataSchema = <RecordSchema extends z.ZodType<{ kind: string }>>(recordSchema: RecordSchema) =>
     z.object({ records: z.array(recordSchema).max(MARKETING_MAX_RUNTIME_RECORDS) }).strict()
 
 const runtimeWidgetFrameSchema = z.object({
@@ -37,7 +37,7 @@ const runtimeWidgetFrameSchema = z.object({
 
 const widgetConfigBaseSchema = z.object({}).strict()
 
-const createMarketingRuntimeWidgetSchema = (recordSchema: z.ZodTypeAny) => {
+const createMarketingRuntimeWidgetSchema = <RecordSchema extends z.ZodType<{ kind: string }>>(recordSchema: RecordSchema) => {
     const runtimeRecordDataSchema = createRuntimeRecordDataSchema(recordSchema)
     const widgetBase = runtimeWidgetFrameSchema
 

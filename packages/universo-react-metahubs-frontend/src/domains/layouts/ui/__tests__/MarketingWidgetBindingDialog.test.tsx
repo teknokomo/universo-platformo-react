@@ -378,6 +378,7 @@ describe('marketing widget record fields', () => {
 })
 
 const renderDialog = (options?: {
+    open?: boolean
     canManageLayouts?: boolean
     canEditContent?: boolean
     widgetKey?: 'marketing.image' | 'marketing.hero' | 'marketing.collection' | 'overviewTitle'
@@ -398,7 +399,7 @@ const renderDialog = (options?: {
     return render(
         <QueryClientProvider client={queryClient}>
             <MarketingWidgetBindingDialog
-                open
+                open={options?.open ?? true}
                 metahubId='metahub-1'
                 layoutId='layout-1'
                 widgetKey={widgetKey}
@@ -485,6 +486,16 @@ describe('MarketingWidgetBindingDialog', () => {
             }
             return { data: { items: [] }, isLoading: false, isError: false }
         })
+    })
+
+    it('mounts closed without repeatedly resetting binding state', () => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        try {
+            renderDialog({ open: false })
+            expect(consoleError).not.toHaveBeenCalledWith(expect.stringContaining('Maximum update depth exceeded'), expect.anything())
+        } finally {
+            consoleError.mockRestore()
+        }
     })
 
     it('uses the shared registry binding flow for Dashboard sources without a Marketing Hub lookup', async () => {

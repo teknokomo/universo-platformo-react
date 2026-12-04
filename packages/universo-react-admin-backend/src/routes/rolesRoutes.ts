@@ -52,8 +52,8 @@ const RoleUsersQuerySchema = z.object({
 
 const CopyRoleSchema = z.object({
     codename: RoleCodenameSchema,
-    name: z.record(z.any()),
-    description: z.record(z.any()).optional(),
+    name: z.record(z.string(), z.any()),
+    description: z.record(z.string(), z.any()).optional(),
     color: z
         .string()
         .regex(/^#[0-9A-Fa-f]{6}$/)
@@ -199,7 +199,7 @@ export function createRolesRoutes({ globalAccessService, permissionService, getD
                 res.status(400).json({
                     success: false,
                     error: 'Invalid query parameters',
-                    details: parsed.error.errors
+                    details: parsed.error.issues
                 })
                 return
             }
@@ -263,7 +263,7 @@ export function createRolesRoutes({ globalAccessService, permissionService, getD
                 res.status(400).json({
                     success: false,
                     error: 'Invalid request body',
-                    details: parsed.error.errors
+                    details: parsed.error.issues
                 })
                 return
             }
@@ -365,7 +365,7 @@ export function createRolesRoutes({ globalAccessService, permissionService, getD
                 res.status(400).json({
                     success: false,
                     error: 'Invalid request body',
-                    details: parsed.error.errors
+                    details: parsed.error.issues
                 })
                 return
             }
@@ -486,12 +486,12 @@ export function createRolesRoutes({ globalAccessService, permissionService, getD
             if (!parsed.success) {
                 console.error('[UpdateRole] Validation failed:', {
                     roleId: id,
-                    errors: parsed.error.errors
+                    errors: parsed.error.issues
                 })
                 res.status(400).json({
                     success: false,
                     error: 'Invalid request body',
-                    details: parsed.error.errors
+                    details: parsed.error.issues
                 })
                 return
             }
@@ -658,7 +658,7 @@ export function createRolesRoutes({ globalAccessService, permissionService, getD
                 res.status(400).json({
                     success: false,
                     error: 'Invalid query parameters',
-                    details: parsed.error.errors
+                    details: parsed.error.issues
                 })
                 return
             }
