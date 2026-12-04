@@ -1,4 +1,7 @@
 {
+    "common": {
+        "close": "Close"
+    },
     "app": {
         "createRow": "Create",
         "createRecordTitle": "Create element",
