@@ -35,7 +35,8 @@ function readLocalizedText(value: unknown, locale = 'en'): string | undefined {
 }
 
 export async function loadMmoommAppSnapshotFixture(): Promise<{ fixturePath: string; metahubName: string; fixture: SnapshotFixture }> {
-    const fixturePath = path.join(repoRoot, 'tools', 'fixtures', MMOOMM_APP_FIXTURE_FILENAME)
+    const fixturePath =
+        process.env.MMOOMM_ROLLBACK_FIXTURE_PATH?.trim() || path.join(repoRoot, 'tools', 'fixtures', MMOOMM_APP_FIXTURE_FILENAME)
     const rawFixture = await fs.readFile(fixturePath, 'utf8')
     const fixture = JSON.parse(rawFixture) as SnapshotFixture
 
@@ -87,7 +88,7 @@ export async function importMmoommAppSnapshotThroughUi(page: Page): Promise<{
     const dialog = page.getByRole('dialog', { name: /import|импорт/i })
     await expect(dialog).toBeVisible({ timeout: 30_000 })
     await dialog.locator('input[type="file"]').setInputFiles(fixture.fixturePath)
-    await expect(dialog.getByText(MMOOMM_APP_FIXTURE_FILENAME)).toBeVisible()
+    await expect(dialog.getByText(path.basename(fixture.fixturePath))).toBeVisible()
 
     const importResponse = await submitSnapshotImportDialog(page, dialog)
     const importBody = await importResponse.json()

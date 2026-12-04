@@ -3,7 +3,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import { computeSnapshotHash } from '@universo-react/utils'
-import { assertMmoommAppFixtureEnvelopeContract, type SnapshotEnvelope } from './mmoommAppFixtureContract.ts'
+import { assertMmoommAppFixtureEnvelopeContract, MMOOMM_APP_FIXTURE_FILENAME, type SnapshotEnvelope } from './mmoommAppFixtureContract.ts'
+import { readMmoommNativeSceneScriptBindings } from './mmoomm-app-export/mmoommNativeSceneScriptBindings.ts'
 
 type FixtureRecord = Record<string, unknown>
 
@@ -20,7 +21,7 @@ type Fixture = SnapshotEnvelope & {
     snapshot: FixtureRecord & { playcanvasProjects: FixtureProjects }
 }
 
-const fixturePath = path.resolve(process.cwd(), 'tools', 'fixtures', 'metahubs-mmoomm-app-snapshot.json')
+const fixturePath = path.resolve(process.cwd(), 'tools', 'fixtures', MMOOMM_APP_FIXTURE_FILENAME)
 const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8')) as Fixture
 
 const cloneFixture = (): Fixture => structuredClone(fixture)
@@ -63,6 +64,79 @@ const requireOutputFile = (artifact: FixtureRecord): FixtureRecord => {
     }
     return outputFile as FixtureRecord
 }
+
+const withNativeAuthoringScene = (mutate?: (payload: FixtureRecord) => void): Fixture =>
+    withMutation((projects) => {
+        const scene = projects.scenes.find((candidate) => {
+            const payload = candidate.payload
+            if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false
+            const entities = (payload as FixtureRecord).entities
+            return (
+                Array.isArray(entities) &&
+                entities.some((entity) => Boolean(entity) && typeof entity === 'object' && (entity as FixtureRecord).name === 'MMOOMM Ship')
+            )
+        })
+        const payload = scene?.payload
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            throw new Error('Fixture test is missing the authoring scene payload')
+        }
+        const bindings = projects.sceneScriptBindings.filter((binding) => binding.sceneId === scene?.id)
+        const inputBindings = bindings.map((binding) => {
+            if (
+                typeof binding.sceneEntityStableId !== 'string' ||
+                typeof binding.scriptName !== 'string' ||
+                !binding.attributeValues ||
+                typeof binding.attributeValues !== 'object' ||
+                Array.isArray(binding.attributeValues) ||
+                typeof binding.sortOrder !== 'number' ||
+                typeof binding.enabled !== 'boolean'
+            ) {
+                throw new Error('Fixture test authoring binding is missing native script component fields')
+            }
+            return {
+                sceneEntityStableId: binding.sceneEntityStableId,
+                scriptName: binding.scriptName,
+                attributeValues: binding.attributeValues as FixtureRecord,
+                sortOrder: binding.sortOrder,
+                enabled: binding.enabled
+            }
+        })
+        const byEntityId = new Map<string, typeof inputBindings>()
+        for (const binding of inputBindings) {
+            const group = byEntityId.get(binding.sceneEntityStableId) ?? []
+            group.push(binding)
+            byEntityId.set(binding.sceneEntityStableId, group)
+        }
+        const entities = payload.entities as FixtureRecord[]
+        for (const entity of entities) {
+            const entityBindings = byEntityId.get(String(entity.id)) ?? []
+            if (entityBindings.length === 0) continue
+            const components = entity.components as FixtureRecord
+            const sorted = entityBindings.slice().sort((left, right) => left.sortOrder - right.sortOrder)
+            components.script = {
+                enabled: true,
+                scripts: Object.fromEntries(
+                    sorted.map((binding) => [
+                        binding.scriptName,
+                        { enabled: binding.enabled, attributes: structuredClone(binding.attributeValues) }
+                    ])
+                ),
+                order: sorted.map((binding) => binding.scriptName)
+            }
+        }
+        const nativeBindings = readMmoommNativeSceneScriptBindings(payload as FixtureRecord)
+        for (const binding of nativeBindings) {
+            const directBinding = bindings.find((candidate) => candidate.scriptName === binding.scriptName)
+            if (!directBinding) throw new Error(`Fixture test is missing direct binding ${binding.scriptName}`)
+            directBinding.sortOrder = binding.sortOrder
+        }
+        mutate?.(payload as FixtureRecord)
+        const payloadFile = scene?.payloadFile
+        if (!payloadFile || typeof payloadFile !== 'object' || Array.isArray(payloadFile)) {
+            throw new Error('Fixture test is missing the authoring bundled scene payload')
+        }
+        ;(payloadFile as FixtureRecord).snapshotContentBase64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64')
+    })
 
 test('accepts the canonical MMOOMM app fixture', () => {
     assertMmoommAppFixtureEnvelopeContract(fixture)
@@ -205,4 +279,157 @@ test('requires exactly one enabled scene binding for every published script asse
         projects.sceneScriptBindings.push({ ...binding, id: `${String(binding.id)}-duplicate`, sortOrder: 3 })
     })
     expectContractFailure(duplicateBinding, 'exactly one enabled binding per script asset')
+})
+
+test('accepts native scene-canonical authoring bindings while keeping Visual Linkup Lab unmanaged', () => {
+    const envelope = withNativeAuthoringScene()
+    assertMmoommAppFixtureEnvelopeContract(envelope)
+})
+
+test('rejects missing and duplicate native authoring script bindings', () => {
+    const missing = withNativeAuthoringScene((payload) => {
+        const entities = payload.entities
+        if (!Array.isArray(entities)) throw new Error('Fixture test native scene is missing entities')
+        const ship = entities.find(
+            (entity): entity is FixtureRecord =>
+                Boolean(entity) && typeof entity === 'object' && (entity as FixtureRecord).name === 'MMOOMM Ship'
+        )
+        if (!ship) throw new Error('Fixture test native scene is missing the ship')
+        const components = ship.components as FixtureRecord
+        const script = components.script as FixtureRecord
+        delete (script.scripts as FixtureRecord).remoteShips
+        script.order = ['flightControl']
+    })
+    expectContractFailure(missing, 'native scene script binding count mismatch')
+
+    const duplicate = withNativeAuthoringScene((payload) => {
+        const entities = payload.entities
+        if (!Array.isArray(entities)) throw new Error('Fixture test native scene is missing entities')
+        const camera = entities.find(
+            (entity): entity is FixtureRecord =>
+                Boolean(entity) && typeof entity === 'object' && (entity as FixtureRecord).name === 'MMOOMM Follow Camera'
+        )
+        if (!camera) throw new Error('Fixture test native scene is missing the camera')
+        const script = (camera.components as FixtureRecord).script as FixtureRecord
+        ;(script.scripts as FixtureRecord).flightControl = { enabled: true, attributes: {} }
+        ;(script.order as string[]).push('flightControl')
+    })
+    expectContractFailure(duplicate, 'duplicate script binding flightControl')
+
+    const extraDirect = withNativeAuthoringScene()
+    const projects = extraDirect.snapshot.playcanvasProjects
+    const binding = requireArrayItem(projects.sceneScriptBindings, 0, 'scene script binding')
+    projects.sceneScriptBindings.push({
+        ...binding,
+        id: `${String(binding.id)}-extra-direct`,
+        sortOrder: 99,
+        enabled: false
+    })
+    extraDirect.snapshotHash = computeSnapshotHash(extraDirect.snapshot)
+    expectContractFailure(extraDirect, 'native scene script binding count mismatch')
+})
+
+test('rejects native script order, attribute and enabled-state drift from direct shadow bindings', () => {
+    const reordered = withNativeAuthoringScene((payload) => {
+        const entities = payload.entities
+        if (!Array.isArray(entities)) throw new Error('Fixture test native scene is missing entities')
+        const ship = entities.find(
+            (entity): entity is FixtureRecord =>
+                Boolean(entity) && typeof entity === 'object' && (entity as FixtureRecord).name === 'MMOOMM Ship'
+        )
+        if (!ship) throw new Error('Fixture test native scene is missing the ship')
+        const script = (ship.components as FixtureRecord).script as FixtureRecord
+        ;(script.order as string[]).reverse()
+    })
+    expectContractFailure(reordered, 'native scene script binding does not match its shadow binding')
+
+    const changedAttributes = withNativeAuthoringScene((payload) => {
+        const entities = payload.entities
+        if (!Array.isArray(entities)) throw new Error('Fixture test native scene is missing entities')
+        const ship = entities.find(
+            (entity): entity is FixtureRecord =>
+                Boolean(entity) && typeof entity === 'object' && (entity as FixtureRecord).name === 'MMOOMM Ship'
+        )
+        if (!ship) throw new Error('Fixture test native scene is missing the ship')
+        const script = (ship.components as FixtureRecord).script as FixtureRecord
+        const flightControl = (script.scripts as FixtureRecord).flightControl as FixtureRecord
+        ;(flightControl.attributes as FixtureRecord).controlledEntityId = 'tampered-entity'
+    })
+    expectContractFailure(changedAttributes, 'native scene script binding does not match its shadow binding: flightControl')
+
+    const changedEnabled = withNativeAuthoringScene((payload) => {
+        const entities = payload.entities
+        if (!Array.isArray(entities)) throw new Error('Fixture test native scene is missing entities')
+        const camera = entities.find(
+            (entity): entity is FixtureRecord =>
+                Boolean(entity) && typeof entity === 'object' && (entity as FixtureRecord).name === 'MMOOMM Follow Camera'
+        )
+        if (!camera) throw new Error('Fixture test native scene is missing the camera')
+        const script = (camera.components as FixtureRecord).script as FixtureRecord
+        ;((script.scripts as FixtureRecord).followCamera as FixtureRecord).enabled = false
+    })
+    expectContractFailure(changedEnabled, 'native scene script binding does not match its shadow binding: followCamera')
+})
+
+test('rejects native components or direct bindings leaking into the Visual Linkup Lab project', () => {
+    const nativeLeak = withMutation((projects) => {
+        const scene = projects.scenes.find((candidate) => {
+            const payload = candidate.payload
+            if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false
+            const entities = (payload as FixtureRecord).entities
+            return (
+                Array.isArray(entities) &&
+                entities.some(
+                    (entity) =>
+                        Boolean(entity) && typeof entity === 'object' && (entity as FixtureRecord).name === 'Linkup Lab 01 ship Core'
+                )
+            )
+        })
+        const payload = scene?.payload
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            throw new Error('Fixture test is missing the Visual Linkup Lab scene payload')
+        }
+        const entities = (payload as FixtureRecord).entities
+        if (!Array.isArray(entities)) throw new Error('Fixture test is missing Visual Linkup Lab entities')
+        const entity = entities[0]
+        if (!entity || typeof entity !== 'object' || Array.isArray(entity))
+            throw new Error('Fixture test is missing a Visual Linkup Lab entity')
+        const record = entity as FixtureRecord
+        record.components = {
+            ...((record.components as FixtureRecord | undefined) ?? {}),
+            script: { enabled: true, scripts: {}, order: [] }
+        }
+        ;(scene as FixtureRecord).payload = payload
+        const payloadFile = scene?.payloadFile
+        if (!payloadFile || typeof payloadFile !== 'object' || Array.isArray(payloadFile)) {
+            throw new Error('Fixture test is missing the Visual Linkup Lab bundled scene payload')
+        }
+        ;(payloadFile as FixtureRecord).snapshotContentBase64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64')
+    })
+    expectContractFailure(nativeLeak, 'Visual Linkup Lab scene must remain unmanaged')
+
+    const directLeak = withMutation((projects) => {
+        const visualLabScene = projects.scenes.find((candidate) => {
+            const payload = candidate.payload
+            if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false
+            const entities = (payload as FixtureRecord).entities
+            return (
+                Array.isArray(entities) &&
+                entities.some(
+                    (entity) =>
+                        Boolean(entity) && typeof entity === 'object' && (entity as FixtureRecord).name === 'Linkup Lab 01 ship Core'
+                )
+            )
+        })
+        if (!visualLabScene?.id) throw new Error('Fixture test is missing the Visual Linkup Lab scene id')
+        const binding = requireArrayItem(projects.sceneScriptBindings, 0, 'scene script binding')
+        projects.sceneScriptBindings.push({
+            ...binding,
+            id: `${String(binding.id)}-visual-lab`,
+            sceneId: visualLabScene.id,
+            sortOrder: 99,
+            enabled: false
+        })
+    })
+    expectContractFailure(directLeak, 'Visual Linkup Lab project must not contain scene script bindings')
 })

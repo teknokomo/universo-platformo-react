@@ -196,8 +196,8 @@ const uiConfigSchema = z
         minOptions: z.number().int().min(2).max(100).optional(),
         maxOptions: z.number().int().min(2).max(100).optional(),
         rows: z.number().int().min(2).max(12).optional(),
-        placeholder: z.record(z.string()).optional(),
-        helpText: z.record(z.string()).optional(),
+        placeholder: z.record(z.string(), z.string()).optional(),
+        helpText: z.record(z.string(), z.string()).optional(),
         hidden: z.boolean().optional(),
         gridHidden: z.boolean().optional(),
         formHidden: z.boolean().optional(),
@@ -254,7 +254,9 @@ const uiConfigSchema = z
     })
     .optional()
 
-const localizedInputSchema = z.union([z.string(), z.record(z.string())]).transform((val) => (typeof val === 'string' ? { en: val } : val))
+const localizedInputSchema = z
+    .union([z.string(), z.record(z.string(), z.string())])
+    .transform((val) => (typeof val === 'string' ? { en: val } : val))
 const targetEntityKindSchema = z
     .string()
     .trim()

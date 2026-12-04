@@ -2797,6 +2797,51 @@ export const writeBridgeBootstrap = (targetRoot) => {
     return merged;
   };
 
+  const stableJsonStringify = (value) => {
+    if (Array.isArray(value)) {
+      return '[' + value.map((item) => stableJsonStringify(item) ?? 'null').join(',') + ']';
+    }
+    if (isPlainObject(value)) {
+      const entries = Object.keys(value)
+        .filter((key) => value[key] !== undefined)
+        .sort()
+        .map((key) => JSON.stringify(key) + ':' + (stableJsonStringify(value[key]) ?? 'null'));
+      return '{' + entries.join(',') + '}';
+    }
+    return JSON.stringify(value);
+  };
+
+  const normalizeScenePayloadForChecksumRefresh = (candidate) => {
+    if (!isPlainObject(candidate) || !Array.isArray(candidate.entities)) return null;
+    const entities = candidate.entities.map((entity) => {
+      if (!isPlainObject(entity)) return entity;
+      const normalized = { ...entity };
+      if (isPlainObject(normalized.metadata) && Object.keys(normalized.metadata).length === 0) {
+        delete normalized.metadata;
+      }
+      return normalized;
+    });
+    const metadata = isPlainObject(candidate.metadata) ? { ...candidate.metadata } : null;
+    if (metadata) delete metadata.savedBy;
+    return {
+      schemaVersion: typeof candidate.schemaVersion === 'string' ? candidate.schemaVersion : bridgeVersion,
+      settings: normalizeSceneSettings(candidate.settings),
+      entities,
+      assets: Array.isArray(candidate.assets) ? candidate.assets : [],
+      ...(metadata && Object.keys(metadata).length > 0 ? { metadata } : {})
+    };
+  };
+
+  const scenePayloadsMatchForChecksumRefresh = (left, right) => {
+    const normalizedLeft = normalizeScenePayloadForChecksumRefresh(left);
+    const normalizedRight = normalizeScenePayloadForChecksumRefresh(right);
+    return Boolean(
+      normalizedLeft &&
+        normalizedRight &&
+        stableJsonStringify(normalizedLeft) === stableJsonStringify(normalizedRight)
+    );
+  };
+
   const serializeCurrentScene = () => {
     const cleanLoadedScenePayload =
       marker.lastCleanLoadedScenePayload && typeof marker.lastCleanLoadedScenePayload === 'object'
@@ -3026,13 +3071,16 @@ export const writeBridgeBootstrap = (targetRoot) => {
           })
             .then((readResponse) => (readResponse.ok ? readResponse.json() : null))
             .catch(() => null);
-          marker.currentSceneChecksum =
+          const currentPayload = sceneReadResponse?.item?.payload || sceneReadResponse?.item?.scene?.payload;
+          const currentChecksum =
             sceneReadResponse?.item?.scene?.checksum ||
             sceneReadResponse?.item?.checksum ||
             sceneReadResponse?.scene?.checksum ||
             sceneReadResponse?.checksum ||
-            marker.currentSceneChecksum ||
             null;
+          if (scenePayloadsMatchForChecksumRefresh(payload, currentPayload)) {
+            marker.currentSceneChecksum = currentChecksum;
+          }
         };
         if (marker.fullBootMode === true || !marker.currentSceneChecksum) {
           await refreshCurrentSceneChecksum();

@@ -57,6 +57,10 @@ import { MetahubFixedValuesService } from '../../metahubs/services/MetahubFixedV
 import { MetahubModulesService } from '../../modules/services/MetahubModulesService'
 import { MetahubPackagesService } from '../../packages/services/MetahubPackagesService'
 import { PlayCanvasProjectSnapshotService } from '../../playcanvas-projects/services/PlayCanvasProjectSnapshotService'
+import {
+    projectPlayCanvasRuntimeManifestsInSnapshot,
+    type PlayCanvasRuntimeManifestMetadataNormalizer
+} from '../../playcanvas-projects/services/playCanvasRuntimeManifestMetadata'
 import { replacePlayCanvasPublicationManifests } from '../../playcanvas-projects/services/playCanvasProjectsStore'
 import { MetahubSettingsService } from '../../settings/services/MetahubSettingsService'
 import { EntityTypeService } from '../../entities/services/EntityTypeService'
@@ -193,7 +197,9 @@ async function notifyLinkedApplicationsUpdateAvailable(
 // Schemas
 // ---------------------------------------------------------------------------
 
-const localizedInputSchema = z.union([z.string(), z.record(z.string())]).transform((val) => (typeof val === 'string' ? { en: val } : val))
+const localizedInputSchema = z
+    .union([z.string(), z.record(z.string(), z.string())])
+    .transform((val) => (typeof val === 'string' ? { en: val } : val))
 
 const createPublicationSchema = z
     .object({
@@ -278,7 +284,10 @@ const createApplicationForPublicationSchema = z
 // Controller factory
 // ---------------------------------------------------------------------------
 
-export function createPublicationsController(getDbExecutor: () => DbExecutor) {
+export function createPublicationsController(
+    getDbExecutor: () => DbExecutor,
+    normalizeRuntimeManifestMetadata?: PlayCanvasRuntimeManifestMetadataNormalizer
+) {
     const ensureMetahubRouteAccess = createEnsureMetahubRouteAccess(getDbExecutor)
 
     const services = (req: Request) => {
@@ -323,7 +332,7 @@ export function createPublicationsController(getDbExecutor: () => DbExecutor) {
             eventBindingService,
             new MetahubSettingsService(params.exec, params.schemaService),
             new MetahubPackagesService(params.exec),
-            new PlayCanvasProjectSnapshotService(params.exec, params.schemaService)
+            new PlayCanvasProjectSnapshotService(params.exec, params.schemaService, undefined, normalizeRuntimeManifestMetadata)
         )
     }
 
@@ -1729,10 +1738,9 @@ export function createPublicationsController(getDbExecutor: () => DbExecutor) {
         let storedSnapshotHash = sourceSnapshotHash
         try {
             const validation = validateInterpretationNetworkSnapshotMetadata(envelope.snapshot)
-            importedSnapshot = validation.normalizedSnapshot
-            if (validation.hasNormalizedChanges) {
-                storedSnapshotHash = computeSnapshotHash(importedSnapshot as Record<string, unknown>)
-            }
+            const projection = projectPlayCanvasRuntimeManifestsInSnapshot(validation.normalizedSnapshot, normalizeRuntimeManifestMetadata)
+            importedSnapshot = projection.snapshot
+            storedSnapshotHash = computeSnapshotHash(importedSnapshot as Record<string, unknown>)
         } catch (error) {
             if (error instanceof MetahubValidationError) {
                 return res.status(400).json({ error: 'Invalid snapshot envelope', code: 'INVALID_SNAPSHOT_METADATA' })

@@ -20,11 +20,10 @@ import { expectNoPageHorizontalOverflow, expectNoTechnicalLeakage, expectSemanti
 import { entityDialogSelectors, toolbarSelectors } from '../selectors/contracts'
 import { createCodenameVLC, createLocalizedContent, updateLocalizedContentLocale } from '@universo-react/utils'
 import { expectPlayCanvasEditorFullscreenHost, expectPlayCanvasEditorIframeLoaded } from '../playcanvasEditorAuthoring'
-import { expectMmoommRuntimeReady, expectMmoommVisualLinkupLabRuntimeReady } from '../mmoommRuntimeProof'
-import { MMOOMM_OVERVIEW_TITLE_BY_LOCALE } from '../mmoommRuntimeProof.navigation'
-import { APP_RUNTIME_TIMEOUT, localizedInput } from '../mmoommAppGeneratorData'
 import {
     apiGet,
+    AUTHORING_TIMEOUT_MS,
+    localizedInput,
     parseJsonResponse,
     fillLocalizedInlineField,
     readCodenameText,
@@ -39,8 +38,13 @@ import type {
     BrowserCreatedApplicationResponse
 } from './shared'
 import { openProjectEditDialogPlayCanvasTab } from './metahub-authoring'
+import type { RuntimeLayoutWidget, RuntimeWelcomeDefinition, StepParamsByType } from '../mmoomm-shadow/types'
 
-const createPublicationThroughBrowser = async (page: Page, metahubId: string, values: { name: { en: string; ru: string } }) => {
+const createPublicationThroughBrowser = async (
+    page: Page,
+    metahubId: string,
+    values: { key?: string; name: { en: string; ru: string } }
+) => {
     await page.goto(`/metahub/${metahubId}/publications`)
     await expect(page.getByRole('heading', { name: 'Publications' })).toBeVisible()
     await page.getByTestId(toolbarSelectors.primaryAction).click()
@@ -51,7 +55,7 @@ const createPublicationThroughBrowser = async (page: Page, metahubId: string, va
     const createResponse = waitForSettledMutationResponse(
         page,
         (response) => response.request().method() === 'POST' && response.url().endsWith(`/api/v1/metahub/${metahubId}/publications`),
-        { label: 'Creating MMOOMM runtime publication through UI', timeout: 90_000 }
+        { label: `Creating ${values.key ?? 'MMOOMM runtime'} publication through UI`, timeout: 90_000 }
     )
     await dialog.getByTestId(entityDialogSelectors.submitButton).click()
     const created = await parseJsonResponse<CreatedEntityResponse>(await createResponse, 'Creating MMOOMM runtime publication through UI')
@@ -70,7 +74,7 @@ const createPublicationLinkedApplicationThroughBrowser = async (
     api: ApiContext,
     metahubId: string,
     publicationId: string,
-    values: { name: { en: string; ru: string } }
+    values: { key?: string; name: { en: string; ru: string } }
 ) => {
     await page.goto(`/metahub/${metahubId}/publication/${publicationId}/applications`)
     await expect(page.getByRole('heading', { name: 'Applications' })).toBeVisible()
@@ -87,7 +91,7 @@ const createPublicationLinkedApplicationThroughBrowser = async (
         (response) =>
             response.request().method() === 'POST' &&
             response.url().endsWith(`/api/v1/metahub/${metahubId}/publication/${publicationId}/applications`),
-        { label: 'Creating MMOOMM runtime linked application through UI', timeout: 90_000 }
+        { label: `Creating ${values.key ?? 'MMOOMM runtime'} linked application through UI`, timeout: 90_000 }
     )
     await dialog.getByRole('button', { name: 'Create' }).click()
     const created = await parseJsonResponse<BrowserCreatedApplicationResponse>(
@@ -175,7 +179,7 @@ const createApplicationSchemaThroughConnectorDialog = async (
     const syncResponsePromise = waitForSettledMutationResponse(
         page,
         (response) => response.request().method() === 'POST' && response.url().endsWith(`/api/v1/application/${input.applicationId}/sync`),
-        { label: 'Creating MMOOMM application schema through ConnectorDiffDialog', timeout: APP_RUNTIME_TIMEOUT }
+        { label: 'Creating MMOOMM application schema through ConnectorDiffDialog', timeout: AUTHORING_TIMEOUT_MS }
     )
     await diffDialog.getByRole('button', { name: 'Create Schema' }).click()
     const syncResponse = await syncResponsePromise
@@ -190,7 +194,7 @@ const createApplicationSchemaThroughConnectorDialog = async (
                 const persisted = await getApplication(api, input.applicationId)
                 return persisted?.schemaStatus ?? null
             },
-            { timeout: APP_RUNTIME_TIMEOUT }
+            { timeout: AUTHORING_TIMEOUT_MS }
         )
         .toBe('synced')
 }
@@ -292,7 +296,7 @@ const removeDefaultLayoutWidgetsThroughBrowser = async (page: Page, api: ApiCont
     }
 }
 
-const seedMmoommWelcomeContent = async (api: ApiContext, metahubId: string): Promise<void> => {
+const seedMmoommWelcomeContent = async (api: ApiContext, metahubId: string, welcome: RuntimeWelcomeDefinition): Promise<void> => {
     const objectCollections = await listObjectCollections(api, metahubId, { limit: 100, offset: 0 })
     const mainObject = objectCollections.items?.find((item: { codename?: unknown }) => readCodenameText(item.codename) === 'Main') as
         | { id?: string }
@@ -335,11 +339,8 @@ const seedMmoommWelcomeContent = async (api: ApiContext, metahubId: string): Pro
     const created = await createRecord(api, metahubId, mainObject.id, {
         data: {
             Key: 'mmoomm-welcome',
-            Title: updateLocalizedContentLocale(
-                createLocalizedContent('en', MMOOMM_OVERVIEW_TITLE_BY_LOCALE.en),
-                'ru',
-                MMOOMM_OVERVIEW_TITLE_BY_LOCALE.ru
-            )
+            Title: updateLocalizedContentLocale(createLocalizedContent('en', welcome.title.en), 'ru', welcome.title.ru),
+            Body: updateLocalizedContentLocale(createLocalizedContent('en', welcome.text), 'ru', welcome.text)
         }
     })
     if (typeof (created?.id ?? created?.data?.id) !== 'string') {
@@ -347,7 +348,13 @@ const seedMmoommWelcomeContent = async (api: ApiContext, metahubId: string): Pro
     }
 }
 
-const configureOverviewTitleThroughBrowser = async (page: Page, api: ApiContext, metahubId: string, layoutId: string) => {
+const configureOverviewTitleThroughBrowser = async (
+    page: Page,
+    api: ApiContext,
+    metahubId: string,
+    layoutId: string,
+    welcome: RuntimeWelcomeDefinition
+) => {
     const centerZone = page.getByTestId('layout-zone-center')
     const sourceOptionsResponsePromise = page.waitForResponse((response) => {
         const url = new URL(response.url())
@@ -378,14 +385,14 @@ const configureOverviewTitleThroughBrowser = async (page: Page, api: ApiContext,
 
     const recordSelect = getDialogComboboxByVisibleLabel(dialog, 'Content record')
     await recordSelect.focus()
-    await recordSelect.fill('Welcome to Universo MMOOMM')
-    await page.getByRole('option', { name: 'Welcome to Universo MMOOMM', exact: true }).click()
+    await recordSelect.fill(welcome.title.en)
+    await page.getByRole('option', { name: welcome.title.en, exact: true }).click()
 
     const saveResponse = waitForSettledMutationResponse(
         page,
         (response) =>
             response.request().method() === 'PUT' && response.url().endsWith(`/api/v1/metahub/${metahubId}/layout/${layoutId}/zone-widget`),
-        { label: 'Adding entity-backed MMOOMM dashboard title', timeout: APP_RUNTIME_TIMEOUT }
+        { label: 'Adding entity-backed MMOOMM dashboard title', timeout: AUTHORING_TIMEOUT_MS }
     )
     await dialog.getByRole('button', { name: 'Add', exact: true }).click()
     const settledSaveResponse = await saveResponse
@@ -403,19 +410,18 @@ const configureMenuWidgetThroughBrowser = async (page: Page, api: ApiContext, me
     await leftZone.getByRole('button', { name: 'Add widget' }).click()
     const menuWidgetOption = page.getByRole('menuitem', { name: 'Menu' })
     await expect(menuWidgetOption).toBeVisible()
-    await menuWidgetOption.click({ force: true })
+    await menuWidgetOption.click()
     const dialog = page.getByRole('dialog', { name: 'Navigation menu' })
     await expect(dialog).toBeVisible()
-    const navigationSource = getDialogComboboxByVisibleLabel(dialog, 'Navigation source')
-    await navigationSource.click()
-    await page.getByRole('option', { name: 'Generated navigation', exact: true }).click()
+    const navigationSource = dialog.getByRole('combobox', { name: 'Navigation source' })
+    await expect(navigationSource).toContainText('Generated navigation')
     const saveResponse = waitForSettledMutationResponse(
         page,
         (response) =>
             response.request().method() === 'PUT' && response.url().endsWith(`/api/v1/metahub/${metahubId}/layout/${layoutId}/zone-widget`),
-        { label: 'Saving MMOOMM navigation menu widget', timeout: APP_RUNTIME_TIMEOUT }
+        { label: 'Saving MMOOMM navigation menu widget', timeout: AUTHORING_TIMEOUT_MS }
     )
-    await dialog.getByRole('button', { name: 'Save' }).click()
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click()
     const settledSaveResponse = await saveResponse
     if (!settledSaveResponse.ok()) {
         throw new Error(
@@ -488,7 +494,7 @@ const configurePlayCanvasCanvasWidgetThroughBrowser = async (
         (response) =>
             response.request().method() === 'PUT' &&
             response.url().endsWith(`/api/v1/metahub/${metahubId}/layout/${options.layoutId}/zone-widget`),
-        { label: `Saving PlayCanvas canvas widget in layout ${options.layoutId}`, timeout: APP_RUNTIME_TIMEOUT }
+        { label: `Saving PlayCanvas canvas widget in layout ${options.layoutId}`, timeout: AUTHORING_TIMEOUT_MS }
     )
     await saveButton.click()
     const settledSaveResponse = await saveResponse
@@ -557,16 +563,23 @@ export const createScopedDashboardLayout = async (
     return layoutId
 }
 
+type PlannedRuntimeLayoutDefinitions = {
+    welcome: RuntimeWelcomeDefinition
+    widgets: RuntimeLayoutWidget[]
+    layoutIds: Record<string, string>
+    runtimeManifests: Record<string, TargetedPublishedRuntimeManifestSummary>
+    realtimeServerModuleNames: Record<string, string>
+}
+
 export const configureRuntimeLayoutThroughBrowser = async (
     page: Page,
     api: ApiContext,
     metahubId: string,
     layoutId: string,
-    spaceLayoutId: string,
-    visualLabLayoutId: string,
-    authoringRuntimeManifest: TargetedPublishedRuntimeManifestSummary,
-    visualLabRuntimeManifest: TargetedPublishedRuntimeManifestSummary
+    definitions: PlannedRuntimeLayoutDefinitions
 ) => {
+    const welcome = definitions.welcome
+    const widgets = definitions.widgets
     await page.goto(`/metahub/${metahubId}/resources/layouts/${layoutId}`)
     await expect(page.getByTestId('metahub-layout-details-content')).toBeVisible()
     await expectNoTechnicalLeakage(page.getByTestId('metahub-layout-details-content'), {
@@ -574,23 +587,32 @@ export const configureRuntimeLayoutThroughBrowser = async (
         checkUuidSubstrings: true
     })
     await removeDefaultLayoutWidgetsThroughBrowser(page, api, metahubId, layoutId)
-    await seedMmoommWelcomeContent(api, metahubId)
-    await configureOverviewTitleThroughBrowser(page, api, metahubId, layoutId)
+    await seedMmoommWelcomeContent(api, metahubId, welcome)
+    await configureOverviewTitleThroughBrowser(page, api, metahubId, layoutId, welcome)
     await configureMenuWidgetThroughBrowser(page, api, metahubId, layoutId)
-    await configurePlayCanvasCanvasWidgetThroughBrowser(page, api, metahubId, {
-        layoutId: spaceLayoutId,
-        runtimeManifest: authoringRuntimeManifest,
-        title: { en: 'Universo MMOOMM', ru: 'Universo MMOOMM' },
-        realtimeServerModuleName: 'Fixed Tick Flight Runtime'
-    })
-    await configurePlayCanvasCanvasWidgetThroughBrowser(page, api, metahubId, {
-        layoutId: visualLabLayoutId,
-        runtimeManifest: visualLabRuntimeManifest,
-        title: { en: 'Visual Linkup Lab', ru: 'Визуальная лаборатория' }
-    })
+    for (const widget of widgets) {
+        const widgetLayoutId = definitions.layoutIds[widget.layoutKey]
+        const runtimeManifest = definitions.runtimeManifests[widget.projectCodename]
+        if (!widgetLayoutId || !runtimeManifest) throw new Error(`Runtime widget ${widget.layoutKey} has no planned layout or manifest`)
+        const realtimeServerModuleName = widget.realtimeServerModuleCodename
+            ? definitions.realtimeServerModuleNames[widget.realtimeServerModuleCodename]
+            : undefined
+        if (widget.realtimeServerModuleCodename && !realtimeServerModuleName) {
+            throw new Error(`Runtime widget ${widget.layoutKey} has no planned realtime module display name`)
+        }
+        await configurePlayCanvasCanvasWidgetThroughBrowser(page, api, metahubId, {
+            layoutId: widgetLayoutId,
+            runtimeManifest,
+            title: widget.title,
+            realtimeServerModuleName
+        })
+    }
+    await applyLayoutBehaviorConfig(api, metahubId, layoutId, welcome.behaviorConfig)
     await expectNoTechnicalLeakage(page.getByTestId('metahub-layout-details-content'), {
         label: 'MMOOMM layout authoring surface',
-        allowTextPatterns: [/fixed-tick-flight-runtime/i],
+        allowTextPatterns: widgets.flatMap((widget) =>
+            widget.realtimeServerModuleCodename ? [new RegExp(widget.realtimeServerModuleCodename, 'i')] : []
+        ),
         checkUuidSubstrings: true
     })
     await expectNoPageHorizontalOverflow(page, 'MMOOMM layout authoring surface')
@@ -686,30 +708,25 @@ const captureScopedApplicationLayoutLineage = async (
     expect(invalidInheritedWidgets, 'Inherited scoped application widgets must keep both source lineage references aligned').toEqual([])
 }
 
-export const createAndVerifyPublishedRuntimeBeforeExport = async (
+export const createPublishedRuntimeBeforeExport = async (
     page: Page,
     api: ApiContext,
     metahubId: string,
-    runId: string,
     sourceLayoutIds: readonly string[],
-    testInfo: TestInfo
-) => {
-    const publicationId = await createPublicationThroughBrowser(page, metahubId, {
-        name: localizedInput('Universo MMOOMM Runtime Proof', 'Проверка runtime Universo MMOOMM')
-    })
-    const { applicationId, connectorId } = await createPublicationLinkedApplicationThroughBrowser(page, api, metahubId, publicationId, {
-        name: localizedInput(`MMOOMM App Generator Proof ${runId}`, `Проверка генератора MMOOMM ${runId}`)
-    })
-    await createApplicationSchemaThroughConnectorDialog(page, api, { applicationId, connectorId })
+    testInfo: TestInfo,
+    definitions: StepParamsByType['publishAndCreateApplication']
+): Promise<{ publicationId: string; applicationId: string; connectorId: string }> => {
+    const publicationId = await createPublicationThroughBrowser(page, metahubId, definitions.publication)
+    const { applicationId, connectorId } = await createPublicationLinkedApplicationThroughBrowser(
+        page,
+        api,
+        metahubId,
+        publicationId,
+        definitions.application
+    )
+    if (definitions.createConnectorSchema) {
+        await createApplicationSchemaThroughConnectorDialog(page, api, { applicationId, connectorId })
+    }
     await captureScopedApplicationLayoutLineage(api, applicationId, sourceLayoutIds, testInfo)
-
-    await expectMmoommRuntimeReady(page, applicationId, {
-        label: 'MMOOMM app generator runtime proof',
-        checkViewportMatrix: true,
-        expectClientRuntimeModule: false
-    })
-    await expectMmoommVisualLinkupLabRuntimeReady(page, applicationId, {
-        label: 'MMOOMM app generator visual linkup lab runtime proof',
-        checkViewportMatrix: true
-    })
+    return { publicationId, applicationId, connectorId }
 }

@@ -1,11 +1,18 @@
 import express from 'express'
 import type { ErrorRequestHandler, RequestHandler } from 'express'
 import { PLAYCANVAS_EDITOR_PACKAGE_NAME } from '@universo-react/types'
+import { synchronizeRealtimeSceneDocument } from '@universo-react/playcanvas-editor-backend'
+import { createCodenameVLC, createLocalizedContent, updateLocalizedContentLocale } from '@universo-react/utils'
 import { createPlayCanvasProjectsRoutes } from '../../domains/playcanvas-projects/routes/playCanvasProjectsRoutes'
 import { PlayCanvasEditorBridgeSessionService } from '../../domains/playcanvas-projects/services/PlayCanvasEditorBridgeSessionService'
 import { PlayCanvasProjectsService } from '../../domains/playcanvas-projects/services/PlayCanvasProjectsService'
 import { registerEditorArtifactIssuance } from '../../domains/packages/services/editorArtifactTokenService'
 import { MetahubConflictError } from '../../domains/shared/domainErrors'
+
+jest.mock('@universo-react/playcanvas-editor-backend', () => ({
+    ...jest.requireActual('@universo-react/playcanvas-editor-backend'),
+    synchronizeRealtimeSceneDocument: jest.fn().mockResolvedValue(undefined)
+}))
 
 const request = require('supertest') as typeof import('supertest')
 
@@ -283,6 +290,29 @@ describe('PlayCanvas Editor compatibility routes', () => {
         expect(response.body).toEqual({ error: 'Invalid route parameter', parameter })
     })
 
+    it('allows valid pre-existing UUID v4 project and scene ids through read routes', async () => {
+        const legacyProjectId = '550e8400-e29b-41d4-a716-446655440001'
+        const legacySceneId = '550e8400-e29b-41d4-a716-446655440000'
+        const getScene = jest.spyOn(PlayCanvasProjectsService.prototype, 'getScene').mockResolvedValue({
+            id: legacySceneId,
+            projectId: legacyProjectId,
+            displayName: {},
+            codename: {},
+            payloadSchemaVersion: '1',
+            payloadFile: null,
+            checksum: null,
+            sortOrder: 0,
+            publish: true,
+            version: 1
+        } as never)
+
+        const response = await request(createApp()).get(`/metahub/metahub-1/playcanvas/projects/${legacyProjectId}/scenes/${legacySceneId}`)
+
+        expect(response.status).toBe(200)
+        expect(response.body.item.id).toBe(legacySceneId)
+        expect(getScene).toHaveBeenCalledWith('metahub-1', legacyProjectId, legacySceneId, 'user-1')
+    })
+
     it('serves the minimal compatibility config through the metahub access boundary', async () => {
         const describeEditorCompatibilityProtocol = jest
             .spyOn(PlayCanvasProjectsService.prototype, 'describeEditorCompatibilityProtocol')
@@ -352,6 +382,7 @@ describe('PlayCanvas Editor compatibility routes', () => {
             .set('x-csrf-token', 'test-csrf')
             .send({
                 requestId,
+                expectedCurrentChecksum: null,
                 payload: {
                     schemaVersion: '1',
                     entities: []
@@ -366,6 +397,7 @@ describe('PlayCanvas Editor compatibility routes', () => {
             .set('x-csrf-token', 'test-csrf')
             .send({
                 requestId: '019e9147-27e7-7ad4-b4e4-02174d3bcfae',
+                expectedCurrentChecksum: null,
                 payload: {
                     schemaVersion: '1',
                     entities: []
@@ -379,6 +411,7 @@ describe('PlayCanvas Editor compatibility routes', () => {
             .set('x-csrf-token', 'test-csrf')
             .send({
                 requestId: '019e9147-27e7-7ad4-b4e4-02174d3bcfaf',
+                expectedCurrentChecksum: null,
                 payload: {
                     schemaVersion: '1',
                     entities: []
@@ -452,6 +485,8 @@ describe('PlayCanvas Editor compatibility routes', () => {
 
         const app = createApp()
         const token = await readCompatibilityToken(app)
+        const codename = createCodenameVLC('en', 'flight_deck')
+        const displayName = updateLocalizedContentLocale(createLocalizedContent('en', 'Flight Deck'), 'ru', 'Полётная палуба')
         const response = await request(app)
             .put(`/metahub/metahub-1/playcanvas/editor-compatible/projects/${projectId}/scenes/${sceneId}`)
             .set('origin', compatibilityOrigin)
@@ -463,7 +498,9 @@ describe('PlayCanvas Editor compatibility routes', () => {
                 payload: {
                     schemaVersion: '1',
                     entities: [{ id: 'entity-1', name: 'Entity' }]
-                }
+                },
+                codename,
+                displayName
             })
 
         expect(response.status).toBe(200)
@@ -479,9 +516,60 @@ describe('PlayCanvas Editor compatibility routes', () => {
             'metahub-1',
             projectId,
             sceneId,
-            expect.objectContaining({ requestId, expectedCurrentChecksum: 'b'.repeat(64) }),
+            expect.objectContaining({ requestId, expectedCurrentChecksum: 'b'.repeat(64), codename, displayName }),
             'user-1'
         )
+    })
+
+    it('passes realtime scene synchronization to the transaction-owning service', async () => {
+        jest.spyOn(PlayCanvasProjectsService.prototype, 'saveEditorCompatibilityScene').mockResolvedValue({
+            scene: {
+                id: sceneId,
+                projectId,
+                displayName: {},
+                codename: {},
+                payloadSchemaVersion: '1',
+                payloadFile: null,
+                checksum: 'a'.repeat(64),
+                sortOrder: 0,
+                publish: true,
+                version: 2
+            },
+            payload: { schemaVersion: '1', entities: [] },
+            checksum: 'a'.repeat(64)
+        })
+        const synchronizeScene = jest.mocked(synchronizeRealtimeSceneDocument)
+        synchronizeScene.mockClear()
+
+        const app = createApp()
+        const token = await readCompatibilityToken(app)
+        const saveScene = (sceneRequestId: string) =>
+            request(app)
+                .put(`/metahub/metahub-1/playcanvas/editor-compatible/projects/${projectId}/scenes/${sceneId}`)
+                .set('origin', compatibilityOrigin)
+                .set('x-playcanvas-editor-token', token)
+                .set('x-csrf-token', 'test-csrf')
+                .send({
+                    requestId: sceneRequestId,
+                    expectedCurrentChecksum: null,
+                    payload: { schemaVersion: '1', entities: [] }
+                })
+
+        const response = await saveScene(requestId)
+        expect(response.status).toBe(200)
+        expect(PlayCanvasProjectsService.prototype.saveEditorCompatibilityScene).toHaveBeenCalledWith(
+            'metahub-1',
+            projectId,
+            sceneId,
+            expect.objectContaining({ synchronizeRealtimeScene: expect.any(Function) }),
+            'user-1'
+        )
+        const synchronize = jest.mocked(PlayCanvasProjectsService.prototype.saveEditorCompatibilityScene).mock.calls[0]?.[3]
+            .synchronizeRealtimeScene
+        expect(synchronize).toEqual(expect.any(Function))
+        await synchronize?.()
+        expect(synchronizeScene).toHaveBeenCalledTimes(1)
+        expect(synchronizeScene).toHaveBeenCalledWith('metahub-1', projectId, sceneId)
     })
 
     it('fails closed on invalid compatibility writes before mutating project data', async () => {

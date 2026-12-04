@@ -328,6 +328,26 @@ export async function restorePlayCanvasDefaultProjectPointers(
     }
 }
 
+export async function markPlayCanvasPublicationManifestsStale(
+    exec: DbExecutor,
+    schemaName: string,
+    projectId: string,
+    userId: string
+): Promise<void> {
+    await exec.query(
+        `UPDATE ${qSchemaTable(schemaName, '_mhb_playcanvas_publication_manifests')}
+            SET published = false,
+                _upl_updated_at = NOW(),
+                _upl_updated_by = $2,
+                _upl_version = _upl_version + 1
+          WHERE project_id = $1
+            AND published = true
+            AND _upl_deleted = false
+            AND _mhb_deleted = false`,
+        [projectId, userId]
+    )
+}
+
 export async function replacePlayCanvasPublicationManifests(
     exec: DbExecutor,
     schemaName: string,

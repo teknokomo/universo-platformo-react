@@ -5,6 +5,7 @@ import type { Request, Response } from 'express'
 import type { DbExecutor } from '../../../utils'
 import type {
     MetahubPackageAttachment,
+    PackageSourceDescriptor,
     PackageAuthoringHostDescriptor,
     PlayCanvasEditorBridgeCapability,
     PlayCanvasEditorAuthoringSurfaceDescriptor
@@ -107,9 +108,19 @@ type PlayCanvasEditorAttachment = MetahubPackageAttachment & {
     authoringSurface: PlayCanvasEditorAuthoringSurfaceDescriptor
 }
 
+const redactPackageSourceForList = (source: PackageSourceDescriptor): PackageSourceDescriptor => ({
+    kind: source.kind,
+    packageName: source.packageName,
+    importName: source.importName,
+    upstreamPackageName: source.upstreamPackageName,
+    upstreamVersion: source.upstreamVersion,
+    runtimeTargets: source.runtimeTargets
+})
+
 const redactAttachmentConfigForList = (item: MetahubPackageAttachment): MetahubPackageAttachment => {
     const redacted: MetahubPackageAttachment = {
         ...item,
+        source: redactPackageSourceForList(item.source),
         authoringSurface:
             item.authoringSurface.kind === 'playcanvasEditor'
                 ? {
@@ -135,8 +146,13 @@ const redactAttachmentConfigForList = (item: MetahubPackageAttachment): MetahubP
     }
 }
 
-const redactCatalogItemForList = <Item extends { authoringSurface: MetahubPackageAttachment['authoringSurface'] }>(item: Item): Item => ({
+const redactCatalogItemForList = <
+    Item extends { source: PackageSourceDescriptor; authoringSurface: MetahubPackageAttachment['authoringSurface'] }
+>(
+    item: Item
+): Item => ({
     ...item,
+    source: redactPackageSourceForList(item.source),
     authoringSurface:
         item.authoringSurface.kind === 'playcanvasEditor'
             ? {

@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { MAX_PUBLIC_APPLICATION_RUNTIME_RESPONSE_BYTES, PUBLIC_APPLICATION_RUNTIME_ERROR_CODE } from '@universo-react/types'
+import {
+    MAX_PUBLIC_APPLICATION_RUNTIME_RESPONSE_BYTES,
+    PUBLIC_APPLICATION_RUNTIME_CAPABILITIES_HEADER,
+    PUBLIC_APPLICATION_RUNTIME_CAPABILITY_PLAYCANVAS_CANVAS,
+    PUBLIC_APPLICATION_RUNTIME_ERROR_CODE
+} from '@universo-react/types'
 import {
     buildCanonicalApplicationRuntimePath,
     getPublicApplicationRuntime,
@@ -68,7 +73,10 @@ describe('public application runtime transport', () => {
             method: 'GET',
             credentials: 'omit',
             cache: 'no-store',
-            headers: { Accept: 'application/vnd.universo.public-runtime-probe+json' },
+            headers: {
+                Accept: 'application/vnd.universo.public-runtime-probe+json',
+                [PUBLIC_APPLICATION_RUNTIME_CAPABILITIES_HEADER]: PUBLIC_APPLICATION_RUNTIME_CAPABILITY_PLAYCANVAS_CANVAS
+            },
             signal: expect.any(AbortSignal)
         })
     })

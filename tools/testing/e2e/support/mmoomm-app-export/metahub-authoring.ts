@@ -1,6 +1,6 @@
 import type { Locator, Page } from '@playwright/test'
 import type { ObjectRuntimeMenuIcon } from '@universo-react/types'
-import { createCodenameVLC } from '@universo-react/utils'
+import { buildVLC, createCodenameVLC } from '@universo-react/utils'
 import { expect } from '../../fixtures/test'
 import {
     createComponent,
@@ -9,7 +9,6 @@ import {
     getMetahubEntity,
     listFixedValues,
     listMetahubs,
-    listMetahubModules,
     listObjectCollections,
     listOptionLists,
     listOptionValues,
@@ -21,51 +20,14 @@ import { recordCreatedMetahub } from '../backend/run-manifest.mjs'
 import { waitForSettledMutationResponse } from '../browser/network'
 import { expectSemanticFieldControls } from '../browser/runtimeUx'
 import { entityDialogSelectors, toolbarSelectors } from '../selectors/contracts'
-import { MMOOMM_APP_CANONICAL_METAHUB } from '../mmoommAppFixtureContract'
 import {
-    APP_RUNTIME_TIMEOUT,
-    ASTEROID_CODE,
-    ASTEROID_STATUS_ENUM,
-    CHUNK_MASS_MAX_KG,
-    CHUNK_MASS_MIN_KG,
-    CHUNK_MASS_SKEW,
-    CHUNKS_PER_HIT_MAX,
-    CHUNKS_PER_HIT_MIN,
-    CHUNK_VISUAL_LIFETIME_MS,
-    CURRENCY_CODE,
-    ECONOMY_CONSTANTS_CODE,
-    ECONOMY_POSTING_MODULE_CODE,
-    ECONOMY_POSTING_MODULE_NAME,
-    FUEL_PRICE_PER_LITER,
-    INVENTORY_LEDGER_CODE,
-    MARKET_RADIUS_METERS,
-    MAX_CARGO_MASS_KG,
-    MINING_COOLDOWN_MS,
-    MINING_CONSTANTS_CODE,
-    MINING_RADIUS_METERS,
-    MINING_STATE_POLL_MS,
-    NOMENCLATURE_CODE,
-    ORE_PRICE_PER_KG,
-    OPERATION_CODE,
-    OPERATION_TYPE_ENUM,
-    SPACE_SECTION_CODENAME,
-    STARTING_BALANCE,
-    STARTING_ORE_KG,
-    UNIT_ENUM,
-    VISUAL_LINKUP_LAB_SECTION_CODENAME,
-    WALLET_CODE,
-    WALLET_LEDGER_CODE,
-    WELCOME_SECTION_CODENAME,
-    economyPostingModuleSource,
-    localizedInput,
-    localizedText,
-    readRequestJson
-} from '../mmoommAppGeneratorData'
-import {
+    AUTHORING_TIMEOUT_MS,
     apiGet,
     apiSend,
     parseJsonResponse,
+    readRequestJson,
     fillLocalizedInlineField,
+    localizedInput,
     readLocalizedContent,
     readCodenameText,
     escapeRegExp,
@@ -75,19 +37,47 @@ import {
     setLayoutSwitchThroughBrowser
 } from './shared'
 import type { ApiContext, ApiSessionLike, CreatedEntityResponse, MetahubSummary } from './shared'
+import type {
+    AsteroidSeedRowDefinition,
+    ConstantSetDefinition,
+    ConstantValueDefinition,
+    EconomyComponentDefinition,
+    EconomyObjectDefinition,
+    EconomyRecordAccessDefinition,
+    EconomySeedRowDefinition,
+    EnumerationDefinition,
+    LedgerRegisterDefinition,
+    LocalizedText,
+    MiningObjectDefinition,
+    ObjectCollectionDefinition,
+    OperationBehaviorDefinition,
+    PackageConnection,
+    StepParamsByType,
+    WelcomePageDefinition
+} from '../mmoomm-shadow/types'
+import { fixedValueApiDataType } from './fixedValueContract'
+import { operationBehaviorMatchesPlan } from './operationBehaviorContract'
 
-export const createMetahubThroughBrowser = async (page: Page) => {
+export type MmoommMetahubIdentity = {
+    name: string
+    codename: string
+    description: string
+    template: 'playcanvas'
+}
+
+export const createMetahubThroughBrowser = async (page: Page, identity: MmoommMetahubIdentity) => {
     await page.goto('/metahubs')
     await page.getByTestId(toolbarSelectors.primaryAction).click()
     const dialog = page.getByRole('dialog')
     await expectSemanticFieldControls(dialog, {
         longTextLabels: ['Description']
     })
-    await dialog.getByLabel('Name').first().fill(MMOOMM_APP_CANONICAL_METAHUB.name.en)
-    await dialog.getByLabel('Codename').first().fill(MMOOMM_APP_CANONICAL_METAHUB.codename.en)
+    await dialog.getByLabel('Name').first().fill(identity.name)
+    await dialog.getByLabel('Codename').first().fill(identity.codename)
     const descriptionField = dialog.getByLabel('Description').first()
     if (await descriptionField.isVisible().catch(() => false)) {
-        await descriptionField.fill(MMOOMM_APP_CANONICAL_METAHUB.description.en)
+        if (!identity.description) throw new Error('Planned MMOOMM metahub description is required')
+        await descriptionField.fill(identity.description)
     }
     // Pick the "PlayCanvas" template so the metahub boots with the Projects entity type
     // (kind: 'project') required by the project-binding flow below.
@@ -116,20 +106,25 @@ export const createMetahubThroughBrowser = async (page: Page) => {
     }
     await recordCreatedMetahub({
         id: metahubId,
-        name: MMOOMM_APP_CANONICAL_METAHUB.name.en,
-        codename: MMOOMM_APP_CANONICAL_METAHUB.codename.en
+        name: identity.name,
+        codename: identity.codename
     })
     return metahubId
 }
 
-export const deleteExistingCanonicalMmoommMetahubs = async (api: ApiSessionLike) => {
+export const deleteExistingCanonicalMmoommMetahubs = async (
+    api: ApiSessionLike,
+    identities: MmoommMetahubIdentity | MmoommMetahubIdentity[]
+) => {
+    const plannedIdentities = Array.isArray(identities) ? identities : [identities]
     const metahubs = (await listMetahubs(api, { limit: 100, offset: 0 })) as { items?: MetahubSummary[] }
-    const canonicalCodename = MMOOMM_APP_CANONICAL_METAHUB.codename.en
-    const canonicalName = MMOOMM_APP_CANONICAL_METAHUB.name.en
     const staleMetahubs =
-        metahubs.items?.filter((item) => {
-            return readCodenameText(item.codename) === canonicalCodename || readLocalizedContent(item.name, 'en') === canonicalName
-        }) ?? []
+        metahubs.items?.filter((item) =>
+            plannedIdentities.some(
+                (identity) =>
+                    readCodenameText(item.codename) === identity.codename || readLocalizedContent(item.name, 'en') === identity.name
+            )
+        ) ?? []
 
     for (const metahub of staleMetahubs) {
         if (!metahub.id) continue
@@ -137,7 +132,11 @@ export const deleteExistingCanonicalMmoommMetahubs = async (api: ApiSessionLike)
     }
 }
 
-export const connectPackageThroughBrowser = async (page: Page, label: string) => {
+export const connectPackageThroughBrowser = async (
+    page: Page,
+    label: string,
+    options?: { api: ApiContext; metahubId: string; expected: PackageConnection }
+) => {
     const button = page.getByRole('button', { name: `Connect ${label}` })
     await expect(button).toBeVisible()
     await button.click()
@@ -145,13 +144,38 @@ export const connectPackageThroughBrowser = async (page: Page, label: string) =>
     await expect(dialog).toBeVisible()
     await dialog.getByRole('button', { name: 'Connect package' }).click()
     await expect(dialog).toHaveCount(0)
+    if (!options) return
+
+    const { api, metahubId, expected } = options
+    await expect
+        .poll(
+            async () => {
+                const response = await apiGet(api, `/api/v1/metahub/${metahubId}/packages`)
+                if (!response.ok) return false
+                const payload = (await response.json()) as {
+                    items?: Array<{
+                        packageName?: unknown
+                        version?: unknown
+                        source?: { upstreamVersion?: unknown; runtimeTargets?: unknown }
+                    }>
+                }
+                const attached = payload.items?.find((item) => item.packageName === expected.packageName)
+                if (!attached || attached.version !== expected.version) return false
+                if (attached.source?.upstreamVersion !== expected.upstreamVersion) return false
+                const targets = Array.isArray(attached.source?.runtimeTargets) ? attached.source.runtimeTargets : []
+                return expected.target === null ? targets.length === 0 : targets.length === 1 && targets[0] === expected.target
+            },
+            { timeout: AUTHORING_TIMEOUT_MS, message: `Connected package ${expected.packageName} must persist its planned metadata` }
+        )
+        .toBe(true)
 }
 
 export const createProjectInstanceAndBindThroughBrowser = async (
     page: Page,
     api: ApiSessionLike,
     projectName: string,
-    metahubId: string
+    metahubId: string,
+    options: { instanceCodename?: string } = {}
 ) => {
     // Create a "Projects" entity instance via the generic instance list.
     await page.goto(`/metahub/${metahubId}/entities/project/instances`)
@@ -160,7 +184,10 @@ export const createProjectInstanceAndBindThroughBrowser = async (
     const createDialog = page.getByRole('dialog', { name: 'Create Project' })
     await expect(createDialog).toBeVisible()
     await createDialog.getByLabel('Name').first().fill(projectName)
-    await createDialog.getByLabel('Codename').first().fill(projectInstanceCodenameForName(projectName))
+    await createDialog
+        .getByLabel('Codename')
+        .first()
+        .fill(options.instanceCodename ?? projectInstanceCodenameForName(projectName))
     const createResponse = waitForSettledMutationResponse(
         page,
         (response) => response.request().method() === 'POST' && response.url().endsWith(`/api/v1/metahub/${metahubId}/entities`),
@@ -220,7 +247,13 @@ const createStandardEntityThroughBrowser = async (
     page: Page,
     metahubId: string,
     kind: 'object' | 'set' | 'enumeration',
-    values: { name: string; codename: string; localizedName?: { en: string; ru: string }; menuIcon?: ObjectRuntimeMenuIcon }
+    values: {
+        name: string
+        codename: string
+        localizedName?: LocalizedText
+        showInMenu?: boolean
+        menuIcon?: ObjectRuntimeMenuIcon
+    }
 ) => {
     const labels = {
         object: { route: 'object', heading: 'Objects', dialog: 'Create Object', endpoint: 'object/instances' },
@@ -234,12 +267,12 @@ const createStandardEntityThroughBrowser = async (
         // for the editor's final ShareDB/backup requests on a cold CI stack.
         // Keep the navigation bounded, but do not fail before the same
         // application readiness budget used by the rest of this generator.
-        timeout: APP_RUNTIME_TIMEOUT
+        timeout: AUTHORING_TIMEOUT_MS
     })
-    await expect(page.getByRole('heading', { name: labels.heading })).toBeVisible({ timeout: APP_RUNTIME_TIMEOUT })
+    await expect(page.getByRole('heading', { name: labels.heading })).toBeVisible({ timeout: AUTHORING_TIMEOUT_MS })
     const createAction = page.getByTestId(toolbarSelectors.primaryAction)
-    await expect(createAction).toBeVisible({ timeout: APP_RUNTIME_TIMEOUT })
-    await createAction.click({ timeout: APP_RUNTIME_TIMEOUT })
+    await expect(createAction).toBeVisible({ timeout: AUTHORING_TIMEOUT_MS })
+    await createAction.click({ timeout: AUTHORING_TIMEOUT_MS })
     const dialog = page.getByRole('dialog', { name: labels.dialog })
     await expect(dialog).toBeVisible()
     if (values.localizedName) {
@@ -249,7 +282,7 @@ const createStandardEntityThroughBrowser = async (
         await fillNameAndCodename(dialog, values)
     }
 
-    if (kind === 'object' && values.menuIcon) {
+    if (kind === 'object' && (values.menuIcon || values.showInMenu !== undefined)) {
         const iconLabelByKey: Record<ObjectRuntimeMenuIcon, string> = {
             home: 'Home',
             analytics: 'Analytics',
@@ -269,9 +302,13 @@ const createStandardEntityThroughBrowser = async (
             more: 'More'
         }
         await dialog.getByRole('tab', { name: 'Navigation', exact: true }).click()
-        await dialog.getByRole('checkbox', { name: 'Show in application menu', exact: true }).check()
-        await dialog.getByRole('combobox', { name: 'Menu icon', exact: true }).click()
-        await page.getByRole('option', { name: iconLabelByKey[values.menuIcon], exact: true }).click()
+        const showInMenu = dialog.getByRole('checkbox', { name: 'Show in application menu', exact: true })
+        if (values.showInMenu ?? Boolean(values.menuIcon)) await showInMenu.check()
+        else await showInMenu.uncheck()
+        if (values.menuIcon) {
+            await dialog.getByRole('combobox', { name: 'Menu icon', exact: true }).click()
+            await page.getByRole('option', { name: iconLabelByKey[values.menuIcon], exact: true }).click()
+        }
     }
 
     const createResponse = waitForSettledMutationResponse(
@@ -296,24 +333,20 @@ const createStandardEntityThroughBrowser = async (
     return createdId
 }
 
-export const createObjectCollectionsThroughBrowser = async (page: Page, metahubId: string, api: ApiContext) => {
+export const createObjectCollectionsThroughBrowser = async (
+    page: Page,
+    metahubId: string,
+    api: ApiContext,
+    objects: ObjectCollectionDefinition[]
+) => {
     const createdNames: string[] = []
-    const entities: Array<{
-        name: string
-        codename: string
-        localizedName?: { en: string; ru: string }
-        menuIcon?: ObjectRuntimeMenuIcon
-    }> = [
-        { name: 'Space', codename: SPACE_SECTION_CODENAME, localizedName: { en: 'Space', ru: 'Космос' }, menuIcon: 'apps' },
-        {
-            name: 'Visual Linkup Lab',
-            codename: VISUAL_LINKUP_LAB_SECTION_CODENAME,
-            localizedName: { en: 'Visual Linkup Lab', ru: 'Визуальная лаборатория' },
-            menuIcon: 'analytics'
-        },
-        { name: 'Flight Ship', codename: 'FlightShip' },
-        { name: 'Flight Station', codename: 'FlightStation' }
-    ]
+    const entities = objects.map((object) => ({
+        name: object.name.en,
+        codename: object.codename,
+        localizedName: object.name,
+        showInMenu: object.showInMenu,
+        menuIcon: object.menuIcon
+    }))
     for (const entity of entities) {
         const createdId = await createStandardEntityThroughBrowser(page, metahubId, 'object', entity)
         await expect
@@ -322,7 +355,7 @@ export const createObjectCollectionsThroughBrowser = async (page: Page, metahubI
                     const payload = await listObjectCollections(api, metahubId, { limit: 100, offset: 0 })
                     return payload.items?.some((item: { id?: string }) => item.id === createdId) ?? false
                 },
-                { timeout: APP_RUNTIME_TIMEOUT }
+                { timeout: AUTHORING_TIMEOUT_MS }
             )
             .toBe(true)
         createdNames.push(entity.name)
@@ -333,7 +366,7 @@ export const createObjectCollectionsThroughBrowser = async (page: Page, metahubI
         timeout: 180_000
     })
     for (const name of createdNames) {
-        await expect(page.getByText(name, { exact: true }).first()).toBeVisible({ timeout: APP_RUNTIME_TIMEOUT })
+        await expect(page.getByText(name, { exact: true }).first()).toBeVisible({ timeout: AUTHORING_TIMEOUT_MS })
     }
 }
 
@@ -341,14 +374,16 @@ const createEnumerationValueThroughBrowser = async (
     page: Page,
     metahubId: string,
     enumerationId: string,
-    values: { name: string; codename: string; isDefault?: boolean }
+    values: { name: string; codename: string; isDefault?: boolean; localizedName?: LocalizedText }
 ) => {
     await page.goto(`/metahub/${metahubId}/entities/enumeration/instance/${enumerationId}/values`)
     await expect(page.getByRole('heading', { name: 'Values' })).toBeVisible()
     await page.getByTestId(toolbarSelectors.primaryAction).click()
     const dialog = page.getByRole('dialog', { name: 'Create value' })
     await expect(dialog).toBeVisible()
-    await fillNameAndCodename(dialog, values)
+    if (values.localizedName) await fillLocalizedInlineField(page, dialog, 'Name', values.localizedName)
+    else await fillNameAndCodename(dialog, values)
+    if (values.localizedName) await dialog.getByLabel('Codename').first().fill(values.codename)
     if (values.isDefault) {
         await setLayoutSwitchThroughBrowser(dialog, 'Default value', true)
     }
@@ -380,10 +415,16 @@ const createEnumerationValueThroughBrowser = async (
     return createdId
 }
 
-export const createMovementCommandsThroughBrowser = async (page: Page, metahubId: string, api: ApiContext) => {
+export const createMovementCommandsThroughBrowser = async (
+    page: Page,
+    metahubId: string,
+    api: ApiContext,
+    definition: EnumerationDefinition
+) => {
     const enumerationId = await createStandardEntityThroughBrowser(page, metahubId, 'enumeration', {
-        name: 'Movement Commands',
-        codename: 'MovementCommands'
+        name: definition.name.en,
+        codename: definition.codename,
+        localizedName: definition.name
     })
     await expect
         .poll(async () => {
@@ -392,14 +433,16 @@ export const createMovementCommandsThroughBrowser = async (page: Page, metahubId
         })
         .toBe(true)
     await page.reload({ waitUntil: 'domcontentloaded' })
-    await expect(page.getByText('Movement Commands', { exact: true }).first()).toBeVisible({ timeout: 60_000 })
+    await expect(page.getByText(definition.name.en, { exact: true }).first()).toBeVisible({ timeout: 60_000 })
 
-    for (const command of [
-        { codename: 'MoveToPoint', name: 'Move to point', isDefault: true },
-        { codename: 'MoveToObject', name: 'Move to object', isDefault: false },
-        { codename: 'Stop', name: 'Stop', isDefault: false }
-    ]) {
-        const createdId = await createEnumerationValueThroughBrowser(page, metahubId, enumerationId, command)
+    const commands = definition.values
+    for (const command of commands) {
+        const createdId = await createEnumerationValueThroughBrowser(page, metahubId, enumerationId, {
+            name: command.name.en,
+            codename: command.codename,
+            isDefault: command.isDefault,
+            localizedName: command.name
+        })
         await expect
             .poll(async () => {
                 const payload = await listOptionValues(api, metahubId, enumerationId, { limit: 100, offset: 0 })
@@ -411,17 +454,49 @@ export const createMovementCommandsThroughBrowser = async (page: Page, metahubId
 
 const createFixedValueThroughBrowser = async (
     page: Page,
+    api: ApiContext,
     metahubId: string,
     setId: string,
-    values: { name: string; codename: string; value: number | string; dataType?: 'Number' | 'String'; scale?: number }
+    values: {
+        name: string
+        codename: string
+        value: number | string
+        dataType?: 'Number' | 'String'
+        scale?: number
+        sortOrder?: number
+        localizedName?: LocalizedText
+    }
 ) => {
     const dataType = values.dataType ?? 'Number'
+    if (values.scale !== undefined || values.sortOrder !== undefined) {
+        const localizedName = values.localizedName ?? { en: values.name, ru: values.name }
+        const response = await apiSend(api, 'POST', `/api/v1/metahub/${metahubId}/entities/set/instance/${setId}/fixed-values`, {
+            codename: buildVLC(values.codename, values.codename),
+            dataType: fixedValueApiDataType(dataType),
+            name: localizedInput(localizedName.en, localizedName.ru),
+            namePrimaryLocale: 'en',
+            validationRules: { scale: values.scale ?? 0 },
+            value: values.value,
+            sortOrder: values.sortOrder
+        })
+        if (!response.ok) {
+            throw new Error(
+                `Creating fixed value ${values.codename} failed with ${response.status} ${response.statusText}: ${await response.text()}`
+            )
+        }
+        const created = await parseJsonResponse<CreatedEntityResponse>(response, `Creating fixed value ${values.codename}`)
+        const createdId = created.id ?? created.data?.id
+        if (!createdId) throw new Error(`Create fixed value response did not contain an id for ${values.codename}`)
+        return createdId
+    }
     await page.goto(`/metahub/${metahubId}/entities/set/instance/${setId}/fixed-values`)
     await expect(page.getByRole('heading', { name: /(Fixed Values|Constants)/i })).toBeVisible()
     await page.getByTestId(toolbarSelectors.primaryAction).click()
     const dialog = page.getByRole('dialog', { name: /Create (Constant|Fixed Value)/i })
     await expect(dialog).toBeVisible()
-    await fillNameAndCodename(dialog, values)
+    if (values.localizedName) await fillLocalizedInlineField(page, dialog, 'Name', values.localizedName)
+    else await fillNameAndCodename(dialog, values)
+    if (values.localizedName) await dialog.getByLabel('Codename').first().fill(values.codename)
     await dialog.getByLabel('Data Type').click()
     await page.getByRole('option', { name: dataType }).click()
     await dialog.getByRole('tab', { name: 'Value' }).click()
@@ -445,10 +520,16 @@ const createFixedValueThroughBrowser = async (
     return createdId
 }
 
-export const createSimulationConstantsThroughBrowser = async (page: Page, metahubId: string, api: ApiContext) => {
+export const createSimulationConstantsThroughBrowser = async (
+    page: Page,
+    metahubId: string,
+    api: ApiContext,
+    definition: ConstantSetDefinition
+) => {
     const setId = await createStandardEntityThroughBrowser(page, metahubId, 'set', {
-        name: 'Flight Simulation Constants',
-        codename: 'FlightSimulationConstants'
+        name: definition.name.en,
+        codename: definition.codename,
+        localizedName: definition.name
     })
     await expect
         .poll(async () => {
@@ -457,15 +538,19 @@ export const createSimulationConstantsThroughBrowser = async (page: Page, metahu
         })
         .toBe(true)
     await page.reload({ waitUntil: 'domcontentloaded' })
-    await expect(page.getByText('Flight Simulation Constants', { exact: true }).first()).toBeVisible({ timeout: 60_000 })
+    await expect(page.getByText(definition.name.en, { exact: true }).first()).toBeVisible({ timeout: 60_000 })
 
-    for (const constant of [
-        { codename: 'CruiseSpeedMetersPerSecond', name: 'Cruise speed, m/s', value: 36 },
-        { codename: 'AccelerationMetersPerSecond2', name: 'Acceleration, m/s2', value: 48 },
-        { codename: 'DecelerationMetersPerSecond2', name: 'Deceleration, m/s2', value: 48 },
-        { codename: 'ArrivalRadiusMeters', name: 'Arrival radius, m', value: 0.5 }
-    ]) {
-        const createdId = await createFixedValueThroughBrowser(page, metahubId, setId, constant)
+    const constants: ConstantValueDefinition[] = definition.values
+    for (const constant of constants) {
+        const createdId = await createFixedValueThroughBrowser(page, api, metahubId, setId, {
+            name: constant.name.en,
+            codename: constant.codename,
+            value: constant.value,
+            dataType: constant.dataType,
+            scale: constant.scale,
+            sortOrder: constant.sortOrder,
+            localizedName: constant.name
+        })
         await expect
             .poll(async () => {
                 const payload = await listFixedValues(api, metahubId, setId, { limit: 100, offset: 0 })
@@ -521,15 +606,22 @@ const replaceFirstEditorJsBlockThroughBrowser = async (page: Page, text: string)
         .not.toBe(previousCommittedSequence)
 }
 
-export const authorWelcomePageThroughBrowser = async (page: Page, api: ApiContext, metahubId: string) => {
-    const welcomePageId = await resolveEntityIdByCodename(api, metahubId, 'page', WELCOME_SECTION_CODENAME)
+export const authorWelcomePageThroughBrowser = async (
+    page: Page,
+    api: ApiContext,
+    metahubId: string,
+    definition: WelcomePageDefinition
+) => {
+    const welcomePageId = await resolveEntityIdByCodename(api, metahubId, 'page', definition.codename)
+    const heading = definition.name.en
+    const content = definition.text
     await page.goto(`/metahub/${metahubId}/entities/page/instance/${welcomePageId}/content`)
-    await expect(page.getByRole('heading', { name: 'Welcome', level: 1 })).toBeVisible({ timeout: 60_000 })
-    await replaceFirstEditorJsBlockThroughBrowser(page, 'Welcome to Universo MMOOMM')
+    await expect(page.getByRole('heading', { name: heading, level: 1 })).toBeVisible({ timeout: 60_000 })
+    await replaceFirstEditorJsBlockThroughBrowser(page, content)
 
     const saveButton = page.getByRole('button', { name: 'Save' })
     if (await saveButton.isDisabled()) {
-        await expect(page.getByRole('heading', { name: 'Welcome to Universo MMOOMM', level: 2 })).toBeVisible()
+        await expect(page.getByRole('heading', { name: content, level: 2 })).toBeVisible()
         return
     }
 
@@ -584,6 +676,7 @@ export const createRuntimeModuleThroughBrowser = async (
     metahubId: string,
     module: {
         name: string
+        localizedName?: LocalizedText
         codename: string
         role: 'module' | 'widget' | 'library'
         scope?: 'metahub' | 'general'
@@ -594,7 +687,7 @@ export const createRuntimeModuleThroughBrowser = async (
     const openModuleScope = async () => {
         await page.goto(`/metahub/${metahubId}/resources`, {
             waitUntil: 'domcontentloaded',
-            timeout: APP_RUNTIME_TIMEOUT
+            timeout: AUTHORING_TIMEOUT_MS
         })
         await expect(page.getByRole('heading', { name: 'Resources' })).toBeVisible({ timeout: 60_000 })
         await page.getByRole('tab', { name: 'Modules', exact: true }).click()
@@ -652,6 +745,19 @@ export const createRuntimeModuleThroughBrowser = async (
     if (!createdId) {
         throw new Error(`Create runtime module ${module.codename} response did not contain an id`)
     }
+    if (module.localizedName) {
+        const localizedNameResponse = await apiSend(api, 'PATCH', `/api/v1/metahub/${metahubId}/module/${createdId}`, {
+            name: module.localizedName,
+            namePrimaryLocale: 'en'
+        })
+        if (!localizedNameResponse.ok) {
+            throw new Error(
+                `Localizing runtime module ${module.codename} failed with ${
+                    localizedNameResponse.status
+                } ${await localizedNameResponse.text()}`
+            )
+        }
+    }
 
     await expect
         .poll(
@@ -661,10 +767,18 @@ export const createRuntimeModuleThroughBrowser = async (
                     `/api/v1/metahub/${metahubId}/modules?attachedToKind=${encodeURIComponent(module.scope ?? 'metahub')}`
                 )
                 if (!response.ok) return false
-                const payload = (await response.json()) as { items?: Array<{ id?: string }> }
-                return payload.items?.some((item) => item.id === createdId) ?? false
+                const payload = (await response.json()) as {
+                    items?: Array<{ id?: string; presentation?: { name?: unknown } }>
+                }
+                const createdModule = payload.items?.find((item) => item.id === createdId)
+                if (!createdModule) return false
+                return (
+                    !module.localizedName ||
+                    (readLocalizedContent(createdModule.presentation?.name, 'en') === module.localizedName.en &&
+                        readLocalizedContent(createdModule.presentation?.name, 'ru') === module.localizedName.ru)
+                )
             },
-            { timeout: APP_RUNTIME_TIMEOUT, message: `Created runtime module ${module.codename} must be visible through the API` }
+            { timeout: AUTHORING_TIMEOUT_MS, message: `Created runtime module ${module.codename} must be visible through the API` }
         )
         .toBe(true)
 
@@ -677,7 +791,7 @@ export const createRuntimeModuleThroughBrowser = async (
         // cannot turn a successful authoring step into a false negative.
         await openModuleScope()
         await expect(page.getByTestId('entity-modules-root').getByText(module.name, { exact: true }).first()).toBeVisible({
-            timeout: APP_RUNTIME_TIMEOUT
+            timeout: AUTHORING_TIMEOUT_MS
         })
     }
     return createdId
@@ -687,14 +801,7 @@ export const createRuntimeModuleThroughBrowser = async (
 // MMOOMM economy MVP authoring (Phase F)
 // ---------------------------------------------------------------------------
 
-export type EconomyComponentSpec = {
-    codename: string
-    dataType: 'STRING' | 'NUMBER' | 'DATE' | 'BOOLEAN' | 'REF'
-    scale?: number
-    required?: boolean
-    /** REF target: entity kind plus the codename of the target instance. */
-    ref?: { kind: 'object' | 'enumeration'; codename: string }
-}
+export type EconomyComponentSpec = EconomyComponentDefinition
 
 const waitForObjectComponentPersisted = async (
     api: ApiContext,
@@ -711,7 +818,7 @@ const waitForObjectComponentPersisted = async (
                 }
                 return payload.items?.some((item) => readCodenameText(item.codename) === codename) ?? false
             },
-            { timeout: APP_RUNTIME_TIMEOUT, message: `${label} must be visible through the API` }
+            { timeout: AUTHORING_TIMEOUT_MS, message: `${label} must be visible through the API` }
         )
         .toBe(true)
 }
@@ -739,7 +846,7 @@ const resolveObjectIdByCodename = async (api: ApiContext, metahubId: string, cod
                 objectId = typeof match?.id === 'string' ? match.id : null
                 return Boolean(objectId)
             },
-            { timeout: APP_RUNTIME_TIMEOUT, message: `Object ${codename} must be resolvable by codename` }
+            { timeout: AUTHORING_TIMEOUT_MS, message: `Object ${codename} must be resolvable by codename` }
         )
         .toBe(true)
     if (!objectId) {
@@ -760,13 +867,41 @@ const resolveEnumerationIdByCodename = async (api: ApiContext, metahubId: string
                 enumerationId = typeof match?.id === 'string' ? match.id : null
                 return Boolean(enumerationId)
             },
-            { timeout: APP_RUNTIME_TIMEOUT, message: `Enumeration ${codename} must be resolvable by codename` }
+            { timeout: AUTHORING_TIMEOUT_MS, message: `Enumeration ${codename} must be resolvable by codename` }
         )
         .toBe(true)
     if (!enumerationId) {
         throw new Error(`Could not resolve enumeration entity by codename ${codename}`)
     }
     return enumerationId
+}
+
+const resolveSeedEnumerationReferences = async (
+    api: ApiContext,
+    metahubId: string,
+    value: unknown,
+    cache: Map<string, string>
+): Promise<unknown> => {
+    if (Array.isArray(value)) {
+        return Promise.all(value.map((entry) => resolveSeedEnumerationReferences(api, metahubId, entry, cache)))
+    }
+    if (!value || typeof value !== 'object') return value
+    const item = value as Record<string, unknown>
+    if (typeof item.enumerationCodename === 'string' && typeof item.valueCodename === 'string') {
+        const enumerationId = await resolveEnumerationIdByCodename(api, metahubId, item.enumerationCodename)
+        const cacheKey = `${item.enumerationCodename}/${item.valueCodename}`
+        let valueId = cache.get(cacheKey)
+        if (!valueId) {
+            valueId = await resolveEnumerationValueIdByCodename(api, metahubId, enumerationId, item.valueCodename)
+            cache.set(cacheKey, valueId)
+        }
+        return valueId
+    }
+    return Object.fromEntries(
+        await Promise.all(
+            Object.entries(item).map(async ([key, entry]) => [key, await resolveSeedEnumerationReferences(api, metahubId, entry, cache)])
+        )
+    )
 }
 
 const resolveEnumerationValueIdByCodename = async (
@@ -786,7 +921,7 @@ const resolveEnumerationValueIdByCodename = async (
                 valueId = typeof match?.id === 'string' ? match.id : null
                 return Boolean(valueId)
             },
-            { timeout: APP_RUNTIME_TIMEOUT, message: `Enumeration value ${codename} must be resolvable by codename` }
+            { timeout: AUTHORING_TIMEOUT_MS, message: `Enumeration value ${codename} must be resolvable by codename` }
         )
         .toBe(true)
     if (!valueId) {
@@ -815,6 +950,23 @@ export const createObjectComponentsThroughBrowser = async (
 ): Promise<void> => {
     const refComponents = components.filter((component) => component.dataType === 'REF')
     const scalarComponents = components.filter((component) => component.dataType !== 'REF')
+    const persistServerOwnedFlags = async () => {
+        const serverOwned = components.filter((component) => component.serverOwned === true)
+        if (serverOwned.length === 0) return
+        const persisted = (await listComponentsQuiet(api, metahubId, objectCollectionId)) as {
+            items?: Array<{ id?: unknown; codename?: unknown }>
+        }
+        const componentIds = new Map(
+            (persisted.items ?? [])
+                .filter((component) => typeof component.id === 'string')
+                .map((component) => [readCodenameText(component.codename), String(component.id)])
+        )
+        for (const component of serverOwned) {
+            const componentId = componentIds.get(component.codename)
+            expect(componentId, `Component ${component.codename} must exist before serverOwned is applied`).toBeTruthy()
+            await updateComponent(api, metahubId, objectCollectionId, String(componentId), { uiConfig: { serverOwned: true } })
+        }
+    }
 
     for (const component of refComponents) {
         if (!component.ref) {
@@ -837,17 +989,18 @@ export const createObjectComponentsThroughBrowser = async (
     }
 
     if (scalarComponents.length === 0) {
+        await persistServerOwnedFlags()
         return
     }
 
     const componentsPath = `/metahub/${metahubId}/entities/object/instance/${objectCollectionId}/components`
-    await page.goto(componentsPath, { waitUntil: 'domcontentloaded', timeout: APP_RUNTIME_TIMEOUT })
+    await page.goto(componentsPath, { waitUntil: 'domcontentloaded', timeout: AUTHORING_TIMEOUT_MS })
     await expect(page.getByTestId('view-header-title-region').getByText('Components', { exact: true })).toBeVisible({
-        timeout: APP_RUNTIME_TIMEOUT
+        timeout: AUTHORING_TIMEOUT_MS
     })
 
     for (const component of scalarComponents) {
-        await expect(page.getByTestId(toolbarSelectors.primaryAction)).toBeVisible({ timeout: APP_RUNTIME_TIMEOUT })
+        await expect(page.getByTestId(toolbarSelectors.primaryAction)).toBeVisible({ timeout: AUTHORING_TIMEOUT_MS })
         await page.getByTestId(toolbarSelectors.primaryAction).click()
         const dialog = page.getByRole('dialog', { name: 'Create Component' })
         await expect(dialog).toBeVisible()
@@ -911,37 +1064,20 @@ export const createObjectComponentsThroughBrowser = async (
         await expect(dialog).toHaveCount(0)
         await waitForObjectComponentPersisted(api, metahubId, objectCollectionId, component.codename, `Component ${component.codename}`)
     }
+    await persistServerOwnedFlags()
 }
 
-export const createEconomyEnumerationsThroughBrowser = async (page: Page, metahubId: string, api: ApiContext): Promise<void> => {
-    const enumerations = [
-        {
-            name: 'Operation Type',
-            codename: OPERATION_TYPE_ENUM,
-            values: [
-                { codename: 'StarterGrant', name: 'Starter grant', isDefault: true },
-                { codename: 'Sell', name: 'Sell', isDefault: false },
-                { codename: 'Buy', name: 'Buy', isDefault: false },
-                { codename: 'Mine', name: 'Mine', isDefault: false },
-                { codename: 'Fee', name: 'Fee', isDefault: false }
-            ]
-        },
-        {
-            name: 'Unit',
-            codename: UNIT_ENUM,
-            values: [
-                { codename: 'Kg', name: 'Kilogram', isDefault: true },
-                { codename: 'Liter', name: 'Liter', isDefault: false },
-                { codename: 'Unit', name: 'Unit', isDefault: false },
-                { codename: 'M3', name: 'Cubic meter', isDefault: false }
-            ]
-        }
-    ]
-
-    for (const enumeration of enumerations) {
+export const createEconomyEnumerationsThroughBrowser = async (
+    page: Page,
+    metahubId: string,
+    api: ApiContext,
+    definitions: EnumerationDefinition[]
+): Promise<void> => {
+    for (const enumeration of definitions) {
         const enumerationId = await createStandardEntityThroughBrowser(page, metahubId, 'enumeration', {
-            name: enumeration.name,
-            codename: enumeration.codename
+            name: enumeration.name.en,
+            codename: enumeration.codename,
+            localizedName: enumeration.name
         })
         await expect
             .poll(async () => {
@@ -950,10 +1086,15 @@ export const createEconomyEnumerationsThroughBrowser = async (page: Page, metahu
             })
             .toBe(true)
         await page.reload({ waitUntil: 'domcontentloaded' })
-        await expect(page.getByText(enumeration.name, { exact: true }).first()).toBeVisible({ timeout: 60_000 })
+        await expect(page.getByText(enumeration.name.en, { exact: true }).first()).toBeVisible({ timeout: 60_000 })
 
         for (const value of enumeration.values) {
-            const createdId = await createEnumerationValueThroughBrowser(page, metahubId, enumerationId, value)
+            const createdId = await createEnumerationValueThroughBrowser(page, metahubId, enumerationId, {
+                name: value.name.en,
+                codename: value.codename,
+                isDefault: value.isDefault,
+                localizedName: value.name
+            })
             await expect
                 .poll(async () => {
                     const payload = (await listOptionValues(api, metahubId, enumerationId, { limit: 200, offset: 0 })) as {
@@ -966,10 +1107,16 @@ export const createEconomyEnumerationsThroughBrowser = async (page: Page, metahu
     }
 }
 
-export const createEconomyConstantsThroughBrowser = async (page: Page, metahubId: string, api: ApiContext): Promise<void> => {
+export const createEconomyConstantsThroughBrowser = async (
+    page: Page,
+    metahubId: string,
+    api: ApiContext,
+    definition: ConstantSetDefinition
+): Promise<void> => {
     const setId = await createStandardEntityThroughBrowser(page, metahubId, 'set', {
-        name: 'Economy Constants',
-        codename: ECONOMY_CONSTANTS_CODE
+        name: definition.name.en,
+        codename: definition.codename,
+        localizedName: definition.name
     })
     await expect
         .poll(async () => {
@@ -978,18 +1125,19 @@ export const createEconomyConstantsThroughBrowser = async (page: Page, metahubId
         })
         .toBe(true)
     await page.reload({ waitUntil: 'domcontentloaded' })
-    await expect(page.getByText('Economy Constants', { exact: true }).first()).toBeVisible({ timeout: 60_000 })
+    await expect(page.getByText(definition.name.en, { exact: true }).first()).toBeVisible({ timeout: 60_000 })
 
-    for (const constant of [
-        { codename: 'CurrencyCode', name: 'Currency code', value: CURRENCY_CODE, dataType: 'String' as const },
-        { codename: 'StartingBalance', name: 'Starting balance', value: STARTING_BALANCE },
-        { codename: 'StartingOreKg', name: 'Starting ore, kg', value: STARTING_ORE_KG },
-        { codename: 'OrePricePerKg', name: 'Ore price per kg', value: ORE_PRICE_PER_KG },
-        { codename: 'FuelPricePerLiter', name: 'Fuel price per liter', value: FUEL_PRICE_PER_LITER },
-        { codename: 'MaxCargoMassKg', name: 'Max cargo mass, kg', value: MAX_CARGO_MASS_KG },
-        { codename: 'MarketRadiusMeters', name: 'Market radius, m', value: MARKET_RADIUS_METERS }
-    ]) {
-        const createdId = await createFixedValueThroughBrowser(page, metahubId, setId, constant)
+    const constants: ConstantValueDefinition[] = definition.values
+    for (const constant of constants) {
+        const createdId = await createFixedValueThroughBrowser(page, api, metahubId, setId, {
+            name: constant.name.en,
+            codename: constant.codename,
+            value: constant.value,
+            dataType: constant.dataType,
+            scale: constant.scale,
+            sortOrder: constant.sortOrder,
+            localizedName: constant.name
+        })
         await expect
             .poll(async () => {
                 const payload = (await listFixedValues(api, metahubId, setId, { limit: 100, offset: 0 })) as {
@@ -1006,10 +1154,18 @@ export const createEconomyConstantsThroughBrowser = async (page: Page, metahubId
  * (Active/Depleted) and the `MiningConstants` set with the nine baked values
  * the runtime service resolves fail-closed.
  */
-export const createMiningEnumerationAndConstantsThroughBrowser = async (page: Page, metahubId: string, api: ApiContext): Promise<void> => {
+export const createMiningEnumerationAndConstantsThroughBrowser = async (
+    page: Page,
+    metahubId: string,
+    api: ApiContext,
+    definitions: StepParamsByType['createMiningEnumerationAndConstants']
+): Promise<void> => {
+    const enumeration = definitions.enumeration
+    const constants = definitions.constants
     const statusEnumId = await createStandardEntityThroughBrowser(page, metahubId, 'enumeration', {
-        name: 'Asteroid Status',
-        codename: ASTEROID_STATUS_ENUM
+        name: enumeration.name.en,
+        codename: enumeration.codename,
+        localizedName: enumeration.name
     })
     await expect
         .poll(async () => {
@@ -1018,13 +1174,15 @@ export const createMiningEnumerationAndConstantsThroughBrowser = async (page: Pa
         })
         .toBe(true)
     await page.reload({ waitUntil: 'domcontentloaded' })
-    await expect(page.getByText('Asteroid Status', { exact: true }).first()).toBeVisible({ timeout: 60_000 })
+    await expect(page.getByText(enumeration.name.en, { exact: true }).first()).toBeVisible({ timeout: 60_000 })
 
-    for (const value of [
-        { codename: 'Active', name: 'Active', isDefault: true },
-        { codename: 'Depleted', name: 'Depleted', isDefault: false }
-    ]) {
-        const createdId = await createEnumerationValueThroughBrowser(page, metahubId, statusEnumId, value)
+    for (const value of enumeration.values) {
+        const createdId = await createEnumerationValueThroughBrowser(page, metahubId, statusEnumId, {
+            name: value.name.en,
+            codename: value.codename,
+            isDefault: value.isDefault,
+            localizedName: value.name
+        })
         await expect
             .poll(async () => {
                 const payload = (await listOptionValues(api, metahubId, statusEnumId, { limit: 200, offset: 0 })) as {
@@ -1036,8 +1194,9 @@ export const createMiningEnumerationAndConstantsThroughBrowser = async (page: Pa
     }
 
     const miningSetId = await createStandardEntityThroughBrowser(page, metahubId, 'set', {
-        name: 'Mining Constants',
-        codename: MINING_CONSTANTS_CODE
+        name: constants.name.en,
+        codename: constants.codename,
+        localizedName: constants.name
     })
     await expect
         .poll(async () => {
@@ -1046,22 +1205,18 @@ export const createMiningEnumerationAndConstantsThroughBrowser = async (page: Pa
         })
         .toBe(true)
     await page.reload({ waitUntil: 'domcontentloaded' })
-    await expect(page.getByText('Mining Constants', { exact: true }).first()).toBeVisible({ timeout: 60_000 })
+    await expect(page.getByText(constants.name.en, { exact: true }).first()).toBeVisible({ timeout: 60_000 })
 
-    // Integer constants go through the browser UI; the fractional chunk-mass
-    // constants are created through the API with `validationRules.scale = 3` —
-    // the fixed-value dialog defaults NUMBER scale to 0 (decimals are nulled),
-    // and driving the hidden Type Settings input from the generator proved
-    // flaky across runs.
-    for (const constant of [
-        { codename: 'MiningRadiusMeters', name: 'Mining radius, m', value: MINING_RADIUS_METERS },
-        { codename: 'MiningCooldownMs', name: 'Mining cooldown, ms', value: MINING_COOLDOWN_MS },
-        { codename: 'ChunksPerHitMin', name: 'Chunks per hit, min', value: CHUNKS_PER_HIT_MIN },
-        { codename: 'ChunksPerHitMax', name: 'Chunks per hit, max', value: CHUNKS_PER_HIT_MAX },
-        { codename: 'ChunkVisualLifetimeMs', name: 'Chunk visual lifetime, ms', value: CHUNK_VISUAL_LIFETIME_MS },
-        { codename: 'MiningStatePollMs', name: 'Mining state poll, ms', value: MINING_STATE_POLL_MS }
-    ]) {
-        const createdId = await createFixedValueThroughBrowser(page, metahubId, miningSetId, constant)
+    for (const constant of constants.values) {
+        const createdId = await createFixedValueThroughBrowser(page, api, metahubId, miningSetId, {
+            name: constant.name.en,
+            codename: constant.codename,
+            value: constant.value,
+            dataType: constant.dataType,
+            scale: constant.scale,
+            sortOrder: constant.sortOrder,
+            localizedName: constant.name
+        })
         await expect
             .poll(async () => {
                 const payload = (await listFixedValues(api, metahubId, miningSetId, { limit: 100, offset: 0 })) as {
@@ -1071,48 +1226,19 @@ export const createMiningEnumerationAndConstantsThroughBrowser = async (page: Pa
             })
             .toBe(true)
     }
-
-    for (const constant of [
-        { codename: 'ChunkMassMinKg', name: 'Chunk mass min, kg', value: CHUNK_MASS_MIN_KG, sortOrder: 5 },
-        { codename: 'ChunkMassMaxKg', name: 'Chunk mass max, kg', value: CHUNK_MASS_MAX_KG, sortOrder: 6 },
-        { codename: 'ChunkMassSkew', name: 'Chunk mass skew', value: CHUNK_MASS_SKEW, sortOrder: 7 }
-    ]) {
-        const response = await apiSend(api, 'POST', `/api/v1/metahub/${metahubId}/entities/set/instance/${miningSetId}/fixed-values`, {
-            codename: localizedText(constant.codename, constant.codename),
-            dataType: 'NUMBER',
-            name: localizedInput(constant.name, constant.name),
-            namePrimaryLocale: 'en',
-            validationRules: { scale: 3 },
-            value: constant.value,
-            sortOrder: constant.sortOrder
-        })
-        if (!response.ok) {
-            const bodyText = await response.text()
-            throw new Error(`Creating fixed value ${constant.codename} failed with ${response.status} ${response.statusText}: ${bodyText}`)
-        }
-    }
-
-    await expect
-        .poll(async () => {
-            const payload = (await listFixedValues(api, metahubId, miningSetId, { limit: 100, offset: 0 })) as {
-                items?: Array<{ id?: string; value?: unknown }>
-            }
-            return payload.items?.filter((item) => item.value !== null && item.value !== undefined).length ?? 0
-        })
-        .toBe(9)
 }
 
 const openObjectEditDialogThroughBrowser = async (page: Page, metahubId: string, entityId: string, objectName: string) => {
-    await page.goto(`/metahub/${metahubId}/entities/object/instances`, { waitUntil: 'domcontentloaded', timeout: APP_RUNTIME_TIMEOUT })
-    await expect(page.getByRole('heading', { name: 'Objects' })).toBeVisible({ timeout: APP_RUNTIME_TIMEOUT })
+    await page.goto(`/metahub/${metahubId}/entities/object/instances`, { waitUntil: 'domcontentloaded', timeout: AUTHORING_TIMEOUT_MS })
+    await expect(page.getByRole('heading', { name: 'Objects' })).toBeVisible({ timeout: AUTHORING_TIMEOUT_MS })
     // The instances surface renders entity cards (Card View by default), so target the
     // BaseEntityMenu trigger by its stable data-testid instead of a row role.
     const menuTrigger = page.getByTestId(`entity-menu-trigger-object-${entityId}`)
-    await expect(menuTrigger, `Objects card menu for ${objectName} must be visible`).toBeVisible({ timeout: APP_RUNTIME_TIMEOUT })
+    await expect(menuTrigger, `Objects card menu for ${objectName} must be visible`).toBeVisible({ timeout: AUTHORING_TIMEOUT_MS })
     await menuTrigger.click()
     await page.getByTestId(`entity-menu-item-object-edit-${entityId}`).click()
     const editDialog = page.getByRole('dialog', { name: 'Edit Object' })
-    await expect(editDialog).toBeVisible({ timeout: APP_RUNTIME_TIMEOUT })
+    await expect(editDialog).toBeVisible({ timeout: AUTHORING_TIMEOUT_MS })
     await expect(editDialog.getByLabel('Name').first()).toHaveValue(objectName)
     return editDialog
 }
@@ -1148,7 +1274,7 @@ const assertLedgerConfigThroughApi = async (
                     projections.some((projection) => typeof projection.codename === 'string' && projection.codename.includes(expected))
                 )
             },
-            { timeout: APP_RUNTIME_TIMEOUT, message: `Ledger config for ${codename} must be persisted with its projections` }
+            { timeout: AUTHORING_TIMEOUT_MS, message: `Ledger config for ${codename} must be persisted with its projections` }
         )
         .toBe(true)
     if (!ledgerConfig) {
@@ -1160,6 +1286,7 @@ const assertLedgerConfigThroughApi = async (
 
 export type LedgerRegisterConfig = {
     codename: string
+    name?: LocalizedText
     components: EconomyComponentSpec[]
     fieldRoles: Array<{ fieldCodename: string; role: 'dimension' | 'resource' | 'component'; aggregate?: 'sum' }>
     projections: Array<{ codename: string; kind: 'balance' | 'turnover'; dimensions: string[]; resources: string[] }>
@@ -1175,26 +1302,29 @@ export type LedgerRegisterConfig = {
  * (new projections inherit the current periodicity), then the periodicity is
  * restored to 'instant' — the UI exposes no per-projection period control.
  */
-const ECONOMY_OWNER_ONLY_ACCESS = { mode: 'ownerOnly', ownerColumnName: '_upl_created_by' } as const
-
 /**
  * D6: Wallet/Operation runtime record reads must scope to their creator.
  * `runtimeRecordAccess` has no authoring UI (backend-only config), so the
  * generator merges it into the entity config through the entity PATCH API
  * after the UI authoring pass has produced the rest of the config.
  */
-export const applyEconomyRecordAccessThroughApi = async (api: ApiContext, metahubId: string, entityId: string): Promise<void> => {
+export const applyEconomyRecordAccessThroughApi = async (
+    api: ApiContext,
+    metahubId: string,
+    entityId: string,
+    recordAccess: EconomyRecordAccessDefinition
+): Promise<void> => {
     const entity = (await getMetahubEntity(api, metahubId, entityId)) as {
         version?: number
         config?: Record<string, unknown>
     }
-    const config = { ...(entity.config ?? {}), runtimeRecordAccess: ECONOMY_OWNER_ONLY_ACCESS }
+    const config = { ...(entity.config ?? {}), runtimeRecordAccess: recordAccess }
     await updateMetahubEntityConfig(api, metahubId, entityId, config, Number(entity.version ?? 0))
     await expect
         .poll(async () => {
             const refreshed = (await getMetahubEntity(api, metahubId, entityId)) as { config?: Record<string, unknown> }
             const access = (refreshed.config?.runtimeRecordAccess ?? {}) as Record<string, unknown>
-            return access.mode === 'ownerOnly'
+            return access.mode === recordAccess.mode && access.ownerColumnName === recordAccess.ownerColumnName
         })
         .toBe(true)
 }
@@ -1206,9 +1336,9 @@ export const configureLedgerRegisterThroughBrowser = async (
     register: LedgerRegisterConfig
 ): Promise<void> => {
     const entityId = await createStandardEntityThroughBrowser(page, metahubId, 'object', {
-        name: register.codename,
+        name: register.name.en,
         codename: register.codename,
-        localizedName: { en: register.codename, ru: register.codename }
+        localizedName: register.name
     })
     await expect
         .poll(async () => {
@@ -1219,7 +1349,7 @@ export const configureLedgerRegisterThroughBrowser = async (
 
     await createObjectComponentsThroughBrowser(page, api, metahubId, entityId, register.components)
 
-    const editDialog = await openObjectEditDialogThroughBrowser(page, metahubId, entityId, register.codename)
+    const editDialog = await openObjectEditDialogThroughBrowser(page, metahubId, entityId, register.name.en)
     await editDialog.getByRole('tab', { name: 'Ledger schema' }).click()
     const enableLedger = editDialog.getByRole('checkbox', { name: 'Use this entity as a ledger' })
     await expect(enableLedger).toBeVisible()
@@ -1293,436 +1423,121 @@ export const configureLedgerRegisterThroughBrowser = async (
     expect(persisted.mutationPolicy).toBe('appendOnly')
 }
 
-export type EconomyObjectIds = {
-    nomenclatureId: string
-    walletId: string
-    operationId: string
-}
+export type PlannedEconomyObjectIds = { objectIds: Record<string, string> }
 
-const readCodenameTextForAuthoring = (value: unknown): string => {
-    if (typeof value === 'string') return value.trim()
-    if (value && typeof value === 'object') {
-        const record = value as { _primary?: unknown; locales?: Record<string, { content?: unknown }> }
-        const primary = typeof record._primary === 'string' ? record._primary : 'en'
-        const content = record.locales?.[primary]?.content ?? record.locales?.en?.content
-        return typeof content === 'string' ? content.trim() : ''
-    }
-    return ''
-}
+export type PlannedMiningObjectIds = { objectIds: Record<string, string> }
 
-export const createEconomyObjectsThroughBrowser = async (page: Page, api: ApiContext, metahubId: string): Promise<EconomyObjectIds> => {
-    const nomenclatureId = await createStandardEntityThroughBrowser(page, metahubId, 'object', {
-        name: NOMENCLATURE_CODE,
-        codename: NOMENCLATURE_CODE,
-        localizedName: { en: NOMENCLATURE_CODE, ru: 'Номенклатура' }
-    })
-    const walletId = await createStandardEntityThroughBrowser(page, metahubId, 'object', {
-        name: WALLET_CODE,
-        codename: WALLET_CODE,
-        localizedName: { en: WALLET_CODE, ru: 'Кошелёк' }
-    })
-    const operationId = await createStandardEntityThroughBrowser(page, metahubId, 'object', {
-        name: OPERATION_CODE,
-        codename: OPERATION_CODE,
-        localizedName: { en: OPERATION_CODE, ru: 'Операция' }
-    })
-
-    await createObjectComponentsThroughBrowser(page, api, metahubId, nomenclatureId, [
-        { codename: 'Code', dataType: 'STRING', required: true },
-        { codename: 'Name', dataType: 'STRING' },
-        { codename: 'Unit', dataType: 'REF', ref: { kind: 'enumeration', codename: UNIT_ENUM } },
-        { codename: 'MassPerUnit', dataType: 'NUMBER', required: true, scale: 3 },
-        { codename: 'VolumePerUnit', dataType: 'NUMBER', scale: 3 },
-        { codename: 'BasePrice', dataType: 'NUMBER', required: true },
-        { codename: 'Status', dataType: 'STRING' }
-    ])
-    await createObjectComponentsThroughBrowser(page, api, metahubId, walletId, [
-        { codename: 'OwnerKey', dataType: 'STRING', required: true },
-        { codename: 'Currency', dataType: 'STRING', required: true },
-        { codename: 'Status', dataType: 'STRING' }
-    ])
-    await createObjectComponentsThroughBrowser(page, api, metahubId, operationId, [
-        { codename: 'OperationType', dataType: 'REF', required: true, ref: { kind: 'enumeration', codename: OPERATION_TYPE_ENUM } },
-        { codename: 'Wallet', dataType: 'REF', required: true, ref: { kind: 'object', codename: WALLET_CODE } },
-        { codename: 'Station', dataType: 'REF', ref: { kind: 'object', codename: 'FlightStation' } },
-        { codename: 'Nomenclature', dataType: 'REF', ref: { kind: 'object', codename: NOMENCLATURE_CODE } },
-        { codename: 'Quantity', dataType: 'NUMBER', required: true, scale: 3 },
-        { codename: 'UnitPrice', dataType: 'NUMBER', required: true },
-        // Server-stamped positive monetary magnitude (unit price x quantity;
-        // the StarterGrant credits StartingBalance) the posting module turns
-        // into signed ledger movements without baked price literals.
-        { codename: 'TotalPrice', dataType: 'NUMBER', required: true, scale: 3 },
-        { codename: 'OccurredAt', dataType: 'DATE', required: true },
-        // Operation.Status stays optional: the economy service creates rows
-        // without it and a required missing field fails row creation.
-        { codename: 'Status', dataType: 'STRING' },
-        // Mining TZ §10.2: server-stamped STRING discriminators — OperationKind
-        // drives the posting-module Mine branch, AsteroidCode pins the source.
-        { codename: 'OperationKind', dataType: 'STRING' },
-        { codename: 'AsteroidCode', dataType: 'STRING' }
-    ])
-
-    // Greptile P1 fix: the economy amount fields are server-owned — the generic
-    // rows API strips client-supplied values (and 400s explicit ones), so only
-    // the economy service can stamp amounts. Without this an editor could mint
-    // credits by creating and posting an operation with arbitrary amounts.
-    const operationComponents = (await listComponentsQuiet(api, metahubId, operationId)) as {
-        items?: Array<{ id?: unknown; codename?: unknown }>
-    }
-    const componentIdByCodename = new Map<string, string>()
-    for (const component of operationComponents.items ?? []) {
-        const codenameText = readCodenameTextForAuthoring(component.codename)
-        if (codenameText) componentIdByCodename.set(codenameText, String(component.id))
-    }
-    for (const amountCodename of ['Quantity', 'UnitPrice', 'TotalPrice', 'OperationKind', 'AsteroidCode']) {
-        const componentId = componentIdByCodename.get(amountCodename)
-        expect(componentId, `Operation component ${amountCodename} must exist`).toBeTruthy()
-        await updateComponent(api, metahubId, operationId, String(componentId), { uiConfig: { serverOwned: true } })
-    }
-
-    await applyEconomyRecordAccessThroughApi(api, metahubId, walletId)
-    await applyEconomyRecordAccessThroughApi(api, metahubId, operationId)
-
-    return { nomenclatureId, walletId, operationId }
-}
-
-export interface MiningObjectIds {
-    asteroidId: string
-}
-
-/**
- * Mining belt object (mining TZ §7.2): the `Asteroid` object with its fields,
- * where `RemainingQuantityKg`/`Status`/`LastMinedAt` are server-owned (the
- * generic rows API rejects client writes — the fire flow is the only writer).
- */
-export const createMiningObjectsThroughBrowser = async (page: Page, api: ApiContext, metahubId: string): Promise<MiningObjectIds> => {
-    const asteroidId = await createStandardEntityThroughBrowser(page, metahubId, 'object', {
-        name: ASTEROID_CODE,
-        codename: ASTEROID_CODE,
-        localizedName: { en: ASTEROID_CODE, ru: 'Астероид' }
-    })
-
-    await createObjectComponentsThroughBrowser(page, api, metahubId, asteroidId, [
-        { codename: 'Code', dataType: 'STRING', required: true },
-        { codename: 'Name', dataType: 'STRING' },
-        { codename: 'ResourceCode', dataType: 'STRING', required: true },
-        { codename: 'PositionX', dataType: 'NUMBER', required: true },
-        { codename: 'PositionY', dataType: 'NUMBER', required: true },
-        { codename: 'PositionZ', dataType: 'NUMBER', required: true },
-        { codename: 'Scale', dataType: 'NUMBER', required: true },
-        { codename: 'TotalQuantityKg', dataType: 'NUMBER', required: true, scale: 3 },
-        { codename: 'RemainingQuantityKg', dataType: 'NUMBER', required: true, scale: 3 },
-        { codename: 'Status', dataType: 'REF', ref: { kind: 'enumeration', codename: ASTEROID_STATUS_ENUM } },
-        { codename: 'VisualVariant', dataType: 'NUMBER' },
-        { codename: 'ChunkMinKg', dataType: 'NUMBER', scale: 3 },
-        { codename: 'ChunkMaxKg', dataType: 'NUMBER', scale: 3 },
-        { codename: 'LastMinedAt', dataType: 'DATE' }
-    ])
-
-    const asteroidComponents = (await listComponentsQuiet(api, metahubId, asteroidId)) as {
-        items?: Array<{ id?: unknown; codename?: unknown }>
-    }
-    const componentIdByCodename = new Map<string, string>()
-    for (const component of asteroidComponents.items ?? []) {
-        const codenameText = readCodenameTextForAuthoring(component.codename)
-        if (codenameText) componentIdByCodename.set(codenameText, String(component.id))
-    }
-    for (const serverOwnedCodename of ['RemainingQuantityKg', 'Status', 'LastMinedAt']) {
-        const componentId = componentIdByCodename.get(serverOwnedCodename)
-        expect(componentId, `Asteroid component ${serverOwnedCodename} must exist`).toBeTruthy()
-        await updateComponent(api, metahubId, asteroidId, String(componentId), { uiConfig: { serverOwned: true } })
-    }
-
-    return { asteroidId }
-}
-
-/**
- * Five belt asteroids (mining TZ §7.7): global, non-ownerOnly, never primary
- * nav; positions clear the station guard zone and the ship spawn; Status REFs
- * seed with the target enumeration value id (the REF convention).
- */
-export const seedAsteroidRowsThroughApi = async (api: ApiContext, metahubId: string, asteroidId: string): Promise<void> => {
-    const statusEnumerationId = await resolveEnumerationIdByCodename(api, metahubId, ASTEROID_STATUS_ENUM)
-    const activeStatusValueId = await resolveEnumerationValueIdByCodename(api, metahubId, statusEnumerationId, 'Active')
-
-    const asteroidRows = [
-        // UX round 2026-11-23 belt layout (5x distance): the belt lives 450-465 m
-        // from the station — five times the previous 88-93 m — so mining always
-        // requires a real flight, and 385-398 m from the ship spawn, clear of
-        // the spawn→station flight corridor the occupiedSpheres colliders guard.
-        // The relative belt shape is preserved (the rocks stay ~12-30 m apart).
-        {
-            Code: 'AST-01',
-            Name: 'Asteroid A-01',
-            PositionX: -249,
-            PositionY: 7,
-            PositionZ: 274,
-            Scale: 7,
-            TotalQuantityKg: 120,
-            VisualVariant: 1
-        },
-        {
-            Code: 'AST-02',
-            Name: 'Asteroid A-02',
-            PositionX: -229,
-            PositionY: 2,
-            PositionZ: 290,
-            Scale: 9,
-            TotalQuantityKg: 160,
-            VisualVariant: 2
-        },
-        {
-            Code: 'AST-03',
-            Name: 'Asteroid A-03',
-            PositionX: -243,
-            PositionY: 10,
-            PositionZ: 288,
-            Scale: 6,
-            TotalQuantityKg: 90,
-            VisualVariant: 3
-        },
-        {
-            Code: 'AST-04',
-            Name: 'Asteroid A-04',
-            PositionX: -215,
-            PositionY: 1,
-            PositionZ: 298,
-            Scale: 10,
-            TotalQuantityKg: 200,
-            VisualVariant: 4
-        },
-        {
-            Code: 'AST-05',
-            Name: 'Asteroid A-05',
-            PositionX: -235,
-            PositionY: 11,
-            PositionZ: 298,
-            Scale: 8,
-            TotalQuantityKg: 140,
-            VisualVariant: 5
-        }
-    ]
-
-    // Mining targets resolve by Code (`loadAsteroidByCodeForUpdate`) and the
-    // client keys belt records by it — duplicate codes would make fire
-    // targeting ambiguous, so the generator fails fast instead of seeding.
-    const beltCodes = asteroidRows.map((row) => row.Code)
-    if (new Set(beltCodes).size !== beltCodes.length) {
-        throw new Error('Asteroid belt records must have unique Code values')
-    }
-
-    for (const row of asteroidRows) {
-        await createRecord(api, metahubId, asteroidId, {
-            data: {
-                Code: row.Code,
-                Name: row.Name,
-                ResourceCode: 'ORE',
-                PositionX: row.PositionX,
-                PositionY: row.PositionY,
-                PositionZ: row.PositionZ,
-                Scale: row.Scale,
-                TotalQuantityKg: row.TotalQuantityKg,
-                RemainingQuantityKg: row.TotalQuantityKg,
-                Status: activeStatusValueId,
-                VisualVariant: row.VisualVariant,
-                ChunkMinKg: 0.8,
-                ChunkMaxKg: 3.2
-            }
-        })
-    }
-}
-
-const WALLET_LEDGER_COMPONENTS: EconomyComponentSpec[] = [
-    { codename: 'WalletKey', dataType: 'STRING', required: true },
-    { codename: 'Currency', dataType: 'STRING', required: true },
-    // REF passthrough: the module forwards the Operation's OperationType
-    // enumeration value id (the module cannot resolve enum value codenames).
-    { codename: 'OperationType', dataType: 'REF', ref: { kind: 'enumeration', codename: OPERATION_TYPE_ENUM } },
-    { codename: 'Amount', dataType: 'NUMBER', required: true, scale: 3 },
-    { codename: 'OccurredAt', dataType: 'DATE', required: true },
-    { codename: 'SourceObjectId', dataType: 'STRING', required: true },
-    { codename: 'SourceRowId', dataType: 'STRING', required: true },
-    { codename: 'SourceLineId', dataType: 'STRING' }
-]
-
-const INVENTORY_LEDGER_COMPONENTS: EconomyComponentSpec[] = [
-    { codename: 'OwnerKey', dataType: 'STRING', required: true },
-    { codename: 'StationCode', dataType: 'STRING', required: true },
-    { codename: 'NomenclatureCode', dataType: 'STRING', required: true },
-    { codename: 'Quantity', dataType: 'NUMBER', required: true, scale: 3 },
-    { codename: 'Cost', dataType: 'NUMBER', required: true, scale: 3 },
-    { codename: 'OccurredAt', dataType: 'DATE', required: true },
-    { codename: 'SourceObjectId', dataType: 'STRING', required: true },
-    { codename: 'SourceRowId', dataType: 'STRING', required: true },
-    { codename: 'SourceLineId', dataType: 'STRING' }
-]
-
-const ECONOMY_REGISTER_FIELD_ROLES = (register: 'wallet' | 'inventory') =>
-    register === 'wallet'
-        ? ([
-              { fieldCodename: 'WalletKey', role: 'dimension' },
-              { fieldCodename: 'Currency', role: 'dimension' },
-              { fieldCodename: 'OperationType', role: 'dimension' },
-              { fieldCodename: 'Amount', role: 'resource', aggregate: 'sum' },
-              { fieldCodename: 'OccurredAt', role: 'component' },
-              { fieldCodename: 'SourceObjectId', role: 'component' },
-              { fieldCodename: 'SourceRowId', role: 'component' },
-              { fieldCodename: 'SourceLineId', role: 'component' }
-          ] as const)
-        : ([
-              { fieldCodename: 'OwnerKey', role: 'dimension' },
-              { fieldCodename: 'StationCode', role: 'dimension' },
-              { fieldCodename: 'NomenclatureCode', role: 'dimension' },
-              { fieldCodename: 'Quantity', role: 'resource', aggregate: 'sum' },
-              { fieldCodename: 'Cost', role: 'resource', aggregate: 'sum' },
-              { fieldCodename: 'OccurredAt', role: 'component' },
-              { fieldCodename: 'SourceObjectId', role: 'component' },
-              { fieldCodename: 'SourceRowId', role: 'component' },
-              { fieldCodename: 'SourceLineId', role: 'component' }
-          ] as const)
-
-export const configureEconomyRegistersThroughBrowser = async (page: Page, api: ApiContext, metahubId: string): Promise<void> => {
-    await configureLedgerRegisterThroughBrowser(page, api, metahubId, {
-        codename: WALLET_LEDGER_CODE,
-        components: WALLET_LEDGER_COMPONENTS,
-        fieldRoles: [...ECONOMY_REGISTER_FIELD_ROLES('wallet')],
-        projections: [
-            { codename: 'walletBalance', kind: 'balance', dimensions: ['WalletKey', 'Currency'], resources: ['Amount'] },
-            { codename: 'walletTurnover', kind: 'turnover', dimensions: ['WalletKey', 'Currency'], resources: ['Amount'] }
-        ]
-    })
-    await configureLedgerRegisterThroughBrowser(page, api, metahubId, {
-        codename: INVENTORY_LEDGER_CODE,
-        components: INVENTORY_LEDGER_COMPONENTS,
-        fieldRoles: [...ECONOMY_REGISTER_FIELD_ROLES('inventory')],
-        projections: [
-            { codename: 'stockBalance', kind: 'balance', dimensions: ['OwnerKey', 'NomenclatureCode'], resources: ['Quantity', 'Cost'] },
-            { codename: 'stockTurnover', kind: 'turnover', dimensions: ['OwnerKey', 'NomenclatureCode'], resources: ['Quantity', 'Cost'] }
-        ]
-    })
-}
-
-/**
- * Authors the `mmoomm-economy-posting-module` server module through the
- * Modules tab UI, then re-attaches it to the Operation object via the module
- * PATCH endpoint (documented deviation): the Behavior tab posting-module
- * select lists only modules attached to the edited object
- * (`attached_to_kind='object' AND attached_to_id=<operationId>` filter in
- * modulesStore), so a metahub-attached module would never appear there.
- */
-export const createEconomyPostingModuleThroughBrowser = async (
+export const createEconomyObjectsThroughBrowser = async (
     page: Page,
-    api: ApiSessionLike,
+    api: ApiContext,
     metahubId: string,
-    operationObjectId: string
-): Promise<void> => {
-    const moduleId = await createRuntimeModuleThroughBrowser(page, api, metahubId, {
-        name: ECONOMY_POSTING_MODULE_NAME,
-        codename: ECONOMY_POSTING_MODULE_CODE,
-        role: 'module',
-        scope: 'metahub',
-        sourceCode: economyPostingModuleSource,
-        // `records.read` is required beyond the plan's baseline: the module
-        // resolves Wallet/Nomenclature/FlightStation rows and the operation row
-        // through ctx.records.get (component-codename-keyed payloads) because
-        // ctx.metadata.getAttachedEntity() returns only { kind, id } and
-        // getByCodename('component', ...) is ambiguous for shared codenames.
-        capabilities: ['lifecycle', 'metadata.read', 'records.read']
-    })
-
-    const reattachResponse = await apiSend(api, 'PATCH', `/api/v1/metahub/${metahubId}/module/${moduleId}`, {
-        attachedToKind: 'object',
-        attachedToId: operationObjectId
-    })
-    if (!reattachResponse.ok) {
-        const body = await reattachResponse.text()
-        throw new Error(`Re-attaching the economy posting module to Operation failed: ${reattachResponse.status} ${body}`)
+    objects: EconomyObjectDefinition[]
+): Promise<PlannedEconomyObjectIds> => {
+    const objectIds: Record<string, string> = {}
+    for (const object of objects) {
+        const objectId = await createStandardEntityThroughBrowser(page, metahubId, 'object', {
+            name: object.name.en,
+            codename: object.codename,
+            localizedName: object.name
+        })
+        await createObjectComponentsThroughBrowser(page, api, metahubId, objectId, object.components)
+        if (object.recordAccess) await applyEconomyRecordAccessThroughApi(api, metahubId, objectId, object.recordAccess)
+        objectIds[object.codename] = objectId
     }
+    return { objectIds }
+}
 
-    await expect
-        .poll(
-            async () => {
-                const payload = (await listMetahubModules(api, metahubId, {
-                    attachedToKind: 'object',
-                    attachedToId: operationObjectId
-                })) as { items?: Array<{ id?: string; codename?: unknown }> }
-                return (
-                    payload.items?.some(
-                        (item) => item.id === moduleId && readCodenameText(item.codename) === ECONOMY_POSTING_MODULE_CODE
-                    ) ?? false
-                )
-            },
-            { timeout: APP_RUNTIME_TIMEOUT, message: 'Economy posting module must be attached to the Operation object' }
-        )
-        .toBe(true)
+export const createMiningObjectsThroughBrowser = async (
+    page: Page,
+    api: ApiContext,
+    metahubId: string,
+    object: MiningObjectDefinition
+): Promise<PlannedMiningObjectIds> => {
+    const objectId = await createStandardEntityThroughBrowser(page, metahubId, 'object', {
+        name: object.name.en,
+        codename: object.codename,
+        localizedName: object.name
+    })
+    await createObjectComponentsThroughBrowser(page, api, metahubId, objectId, object.components)
+    return { objectIds: { [object.codename]: objectId } }
+}
+
+export const seedAsteroidRowsThroughApi = async (
+    api: ApiContext,
+    metahubId: string,
+    asteroidId: string,
+    rows: AsteroidSeedRowDefinition[]
+): Promise<void> => {
+    const codes = rows.map((row) => row.Code)
+    if (new Set(codes).size !== codes.length) throw new Error('Asteroid belt records must have unique Code values')
+    const referenceCache = new Map<string, string>()
+    for (const row of rows) {
+        const data = (await resolveSeedEnumerationReferences(api, metahubId, row, referenceCache)) as Record<string, unknown>
+        await createRecord(api, metahubId, asteroidId, { data })
+    }
+}
+
+export const configureEconomyRegistersThroughBrowser = async (
+    page: Page,
+    api: ApiContext,
+    metahubId: string,
+    registers: LedgerRegisterDefinition[]
+): Promise<void> => {
+    for (const register of registers) await configureLedgerRegisterThroughBrowser(page, api, metahubId, register)
 }
 
 export const configureOperationPostingThroughBrowser = async (
     page: Page,
     api: ApiContext,
     metahubId: string,
-    operationName: string
+    operationName: string,
+    behavior: OperationBehaviorDefinition
 ): Promise<void> => {
-    const operationId = await resolveObjectIdByCodename(api, metahubId, operationName)
+    const operationId = await resolveObjectIdByCodename(api, metahubId, behavior.objectCodename)
     const editDialog = await openObjectEditDialogThroughBrowser(page, metahubId, operationId, operationName)
     await editDialog.getByRole('tab', { name: 'Behavior' }).click()
 
     await editDialog.getByTestId('behavior-record-mode-select').locator('..').click()
-    await selectDialogOption(page, 'Transactional')
+    await selectDialogOption(page, behavior.mode === 'transactional' ? 'Transactional' : behavior.mode)
     await editDialog.getByTestId('behavior-posting-mode-select').locator('..').click()
-    await selectDialogOption(page, 'Manual')
+    await selectDialogOption(page, behavior.postingMode === 'manual' ? 'Manual' : behavior.postingMode)
 
     await editDialog.getByTestId('behavior-posting-targets').locator('..').click()
-    // Target ledger options carry the ledger entity codename as their value;
-    // the visible label is the entity name, so select by value.
-    const walletLedgerOption = page.locator('li[role="option"][data-value="WalletLedger"]')
-    const inventoryLedgerOption = page.locator('li[role="option"][data-value="InventoryLedger"]')
-    await expect(walletLedgerOption).toBeVisible()
-    await expect(inventoryLedgerOption).toBeVisible()
-    await walletLedgerOption.click()
-    await inventoryLedgerOption.click()
+    for (const ledgerCodename of behavior.targetLedgers) {
+        const option = page.locator(`li[role="option"][data-value="${ledgerCodename}"]`)
+        await expect(option).toBeVisible()
+        await option.click()
+    }
     await page.keyboard.press('Escape')
-    // The `behavior-posting-targets` testid sits on MUI Select's hidden native
-    // input (inputProps); the selected-value chips render in the visible select
-    // root (the input's parent), so target the parent for the chip assertions.
-    await expect(editDialog.getByTestId('behavior-posting-targets').locator('..').getByText(WALLET_LEDGER_CODE)).toBeVisible()
-    await expect(editDialog.getByTestId('behavior-posting-targets').locator('..').getByText(INVENTORY_LEDGER_CODE)).toBeVisible()
+    for (const ledgerCodename of behavior.targetLedgers) {
+        await expect(editDialog.getByTestId('behavior-posting-targets').locator('..').getByText(ledgerCodename)).toBeVisible()
+    }
 
-    // Same hidden-input rule: click the visible select root, not the testid input.
     await editDialog.getByTestId('behavior-posting-module').locator('..').click()
-    const postingModuleOption = page.locator(`li[role="option"][data-value="${ECONOMY_POSTING_MODULE_CODE}"]`)
+    const postingModuleOption = page.locator(`li[role="option"][data-value="${behavior.moduleCodename}"]`)
     await expect(postingModuleOption).toBeVisible()
     await postingModuleOption.click()
 
     await editDialog.getByRole('checkbox', { name: 'Enable lifecycle states' }).check()
-    const states = [
-        { codename: 'Draft', isInitial: true },
-        { codename: 'Posted', isInitial: false },
-        { codename: 'Voided', isInitial: false }
-    ]
-    for (const [stateIndex, state] of states.entries()) {
+    for (const [stateIndex, state] of behavior.lifecycleStates.entries()) {
         await editDialog.getByTestId('behavior-state-add').click()
         await editDialog.getByLabel('State codename', { exact: true }).nth(stateIndex).fill(state.codename)
         await editDialog.getByLabel('State title', { exact: true }).nth(stateIndex).fill(state.codename)
         if (state.isInitial) {
             const initialCheckbox = editDialog.getByRole('checkbox', { name: 'Initial', exact: true }).nth(stateIndex)
-            if (!(await initialCheckbox.isChecked())) {
-                await initialCheckbox.check()
-            }
+            if (!(await initialCheckbox.isChecked())) await initialCheckbox.check()
         }
     }
 
-    // TZ §7.3 record display prefix — the UI exposes it through the record
-    // numbering block (enable numbering, then set the prefix).
     await editDialog.getByRole('checkbox', { name: 'Enable record numbering' }).check()
-    await editDialog.getByLabel('Prefix', { exact: true }).fill('OP-')
+    await editDialog.getByLabel('Prefix', { exact: true }).fill(behavior.recordNumberPrefix)
 
     await editDialog.getByRole('checkbox', { name: 'Enable effective date' }).check()
     await editDialog.getByTestId('behavior-effective-date-select').locator('..').click()
-    await selectDialogOption(page, 'OccurredAt')
+    await selectDialogOption(page, behavior.effectiveDateFieldCodename)
 
     await editDialog.getByRole('combobox', { name: 'Immutability', exact: true }).click()
-    await selectDialogOption(page, 'Posted records')
+    await selectDialogOption(page, behavior.immutability === 'posted' ? 'Posted records' : behavior.immutability)
 
     const updateResponse = waitForSettledMutationResponse(
         page,
@@ -1730,10 +1545,10 @@ export const configureOperationPostingThroughBrowser = async (
             response.request().method() === 'PATCH' &&
             (response.url().endsWith(`/api/v1/metahub/${metahubId}/entity/${operationId}`) ||
                 response.url().endsWith(`/api/v1/metahub/${metahubId}/entities/object/instance/${operationId}`)),
-        { label: 'Saving Operation record behavior', timeout: 120_000 }
+        { label: `Saving ${operationName} record behavior`, timeout: 120_000 }
     )
     await editDialog.getByTestId(entityDialogSelectors.submitButton).click()
-    await parseJsonResponse<CreatedEntityResponse>(await updateResponse, 'Saving Operation record behavior')
+    await parseJsonResponse<CreatedEntityResponse>(await updateResponse, `Saving ${operationName} record behavior`)
     await expect(editDialog).toHaveCount(0)
 
     let recordBehavior: Record<string, unknown> | null = null
@@ -1743,84 +1558,41 @@ export const configureOperationPostingThroughBrowser = async (
                 const payload = (await listObjectCollections(api, metahubId, { limit: 200, offset: 0 })) as {
                     items?: Array<{ id?: string; codename?: unknown; config?: Record<string, unknown> | null }>
                 }
-                const match = payload.items?.find((item) => readCodenameText(item.codename) === operationName)
+                const match = payload.items?.find((item) => readCodenameText(item.codename) === behavior.objectCodename)
                 const config = match?.config
                 recordBehavior =
                     config && typeof config === 'object' && !Array.isArray(config)
                         ? (config.recordBehavior as Record<string, unknown>) ?? null
                         : null
-                if (!recordBehavior) return false
-                const posting = recordBehavior.posting as Record<string, unknown> | undefined
-                const targetLedgers = Array.isArray(posting?.targetLedgers) ? (posting.targetLedgers as unknown[]) : []
-                return (
-                    posting?.moduleCodename === ECONOMY_POSTING_MODULE_CODE &&
-                    targetLedgers.includes(WALLET_LEDGER_CODE) &&
-                    targetLedgers.includes(INVENTORY_LEDGER_CODE)
-                )
+                return operationBehaviorMatchesPlan(recordBehavior, behavior)
             },
-            { timeout: APP_RUNTIME_TIMEOUT, message: 'Operation recordBehavior posting config must be persisted' }
+            { timeout: AUTHORING_TIMEOUT_MS, message: `${operationName} recordBehavior must persist every planned value` }
         )
         .toBe(true)
-    if (!recordBehavior) {
-        throw new Error('Operation recordBehavior config did not persist')
-    }
-    expect(recordBehavior.mode).toBe('transactional')
-    // Posted-row immutability is the defense behind Mine postings (QA MEDIUM
-    // backlog): posted operations must reject generic edits/copies via
-    // RECORD_IMMUTABLE, so the persisted config must carry it explicitly.
-    expect(recordBehavior.immutability).toBe('posted')
+    if (!recordBehavior) throw new Error(`${operationName} recordBehavior config did not persist`)
 }
 
-export const addFlightStationMarketComponentsThroughBrowser = async (page: Page, api: ApiContext, metahubId: string): Promise<void> => {
-    const flightStationId = await resolveObjectIdByCodename(api, metahubId, 'FlightStation')
+export const addFlightStationMarketComponentsThroughBrowser = async (
+    page: Page,
+    api: ApiContext,
+    metahubId: string,
+    definitions: StepParamsByType['addFlightStationMarketComponents']
+): Promise<void> => {
+    const flightStationId = await resolveObjectIdByCodename(api, metahubId, definitions.objectCodename)
     // FlightStation carries no components before this step, so both market
-    // components hit the UI's forced-first-component rule
-    // (`shouldForceFirstComponentDefaults`: componentCount <= 1 locks the
-    // Required switch checked and marks the component as the display component).
-    // The specs must therefore declare required: true — the economy runtime only
-    // reads FlightStation rows and the generator's market seed provides both values.
-    await createObjectComponentsThroughBrowser(page, api, metahubId, flightStationId, [
-        { codename: 'MarketEnabled', dataType: 'BOOLEAN', required: true },
-        { codename: 'MarketFeePercent', dataType: 'NUMBER', required: true }
-    ])
+    // components hit the UI's forced-first-component rule; the plan declares them required.
+    await createObjectComponentsThroughBrowser(page, api, metahubId, flightStationId, definitions.components)
 }
 
-export const seedEconomyRowsThroughApi = async (api: ApiContext, metahubId: string): Promise<void> => {
-    const flightStationId = await resolveObjectIdByCodename(api, metahubId, 'FlightStation')
-    await createRecord(api, metahubId, flightStationId, {
-        data: {
-            MarketEnabled: true,
-            MarketFeePercent: 0
+export const seedEconomyRowsThroughApi = async (api: ApiContext, metahubId: string, rows: EconomySeedRowDefinition[]): Promise<void> => {
+    const referenceCache = new Map<string, string>()
+    for (const row of rows) {
+        const objectId = await resolveObjectIdByCodename(api, metahubId, row.objectCodename)
+        const data = (await resolveSeedEnumerationReferences(api, metahubId, row.data, referenceCache)) as Record<string, unknown>
+        try {
+            await createRecord(api, metahubId, objectId, { data })
+        } catch (error) {
+            throw new Error(`Seeding planned economy row ${row.key} failed: ${error instanceof Error ? error.message : String(error)}`)
         }
-    })
-
-    const unitEnumerationId = await resolveEnumerationIdByCodename(api, metahubId, UNIT_ENUM)
-    const kgValueId = await resolveEnumerationValueIdByCodename(api, metahubId, unitEnumerationId, 'Kg')
-    const literValueId = await resolveEnumerationValueIdByCodename(api, metahubId, unitEnumerationId, 'Liter')
-    const nomenclatureId = await resolveObjectIdByCodename(api, metahubId, NOMENCLATURE_CODE)
-
-    // TZ §7.6 market nomenclature rows (REF fields are seeded with the target
-    // enumeration value id, the same way existing generators seed enum refs).
-    await createRecord(api, metahubId, nomenclatureId, {
-        data: {
-            Code: 'ORE',
-            Name: 'Ore',
-            Unit: kgValueId,
-            MassPerUnit: 1,
-            VolumePerUnit: 0.001,
-            BasePrice: ORE_PRICE_PER_KG,
-            Status: 'Active'
-        }
-    })
-    await createRecord(api, metahubId, nomenclatureId, {
-        data: {
-            Code: 'FUEL',
-            Name: 'Fuel',
-            Unit: literValueId,
-            MassPerUnit: 0.8,
-            VolumePerUnit: 0.001,
-            BasePrice: FUEL_PRICE_PER_LITER,
-            Status: 'Active'
-        }
-    })
+    }
 }

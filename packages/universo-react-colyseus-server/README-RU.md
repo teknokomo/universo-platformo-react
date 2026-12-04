@@ -14,6 +14,10 @@ export * from '@colyseus/core'
 
 В реестре пакетов метахаба он сидируется как пакет для server runtime.
 
+## Совместимость Schema runtime
+
+Wrapper напрямую объявляет `@colyseus/schema@4.0.31` вместе с `@colyseus/core@0.17.50`; root PNPM override удерживает core, SDK и host imports на одном физическом runtime. Focused tests покрывают golden encode/decode bytes, collections, incremental `StateView` growth, `ArraySchema` reindex/append patches, CJS/ESM externalization и identity загруженных модулей.
+
 ## Гарантии рантайма
 
 Продакшен-комната реального времени, построенная на этом wrapper, обеспечивает:

@@ -9,38 +9,38 @@
     "exports": {
         ".": {
             "browser": {
+                "types": "./dist/index.browser.d.ts",
                 "import": "./dist/index.browser.mjs",
-                "require": "./dist/index.browser.js",
-                "types": "./dist/index.browser.d.ts"
+                "require": "./dist/index.browser.js"
             },
+            "types": "./dist/index.d.ts",
             "import": "./dist/index.mjs",
-            "require": "./dist/index.js",
-            "types": "./dist/index.d.ts"
+            "require": "./dist/index.js"
         },
         "./env": {
             "browser": {
+                "types": "./dist/env/index.browser.d.ts",
                 "import": "./dist/env/index.browser.mjs",
-                "require": "./dist/env/index.browser.js",
-                "types": "./dist/env/index.browser.d.ts"
+                "require": "./dist/env/index.browser.js"
             },
+            "types": "./dist/env/index.d.ts",
             "import": "./dist/env/index.mjs",
-            "require": "./dist/env/index.js",
-            "types": "./dist/env/index.d.ts"
+            "require": "./dist/env/index.js"
         },
         "./rate-limiting": {
+            "types": "./dist/rate-limiting.d.ts",
             "import": "./dist/rate-limiting.mjs",
-            "require": "./dist/rate-limiting.js",
-            "types": "./dist/rate-limiting.d.ts"
+            "require": "./dist/rate-limiting.js"
         },
         "./captcha": {
+            "types": "./dist/captcha/index.d.ts",
             "import": "./dist/captcha/index.mjs",
-            "require": "./dist/captcha/index.js",
-            "types": "./dist/captcha/index.d.ts"
+            "require": "./dist/captcha/index.js"
         },
         "./auth": {
+            "types": "./dist/auth/index.d.ts",
             "import": "./dist/auth/index.mjs",
-            "require": "./dist/auth/index.js",
-            "types": "./dist/auth/index.d.ts"
+            "require": "./dist/auth/index.js"
         },
         "./ui-utils": {
             "import": "./dist/ui-utils.mjs",
@@ -48,29 +48,34 @@
         },
         "./ui-utils/*": "./src/ui-utils/*",
         "./vlc": {
+            "types": "./dist/vlc/index.d.ts",
             "import": "./dist/vlc/index.mjs",
-            "require": "./dist/vlc/index.js",
-            "types": "./dist/vlc/index.d.ts"
+            "require": "./dist/vlc/index.js"
         },
         "./validation/codename": {
+            "types": "./dist/validation/codename.d.ts",
             "import": "./dist/validation/codename.mjs",
-            "require": "./dist/validation/codename.js",
-            "types": "./dist/validation/codename.d.ts"
+            "require": "./dist/validation/codename.js"
         },
         "./validation/identity": {
+            "types": "./dist/validation/identity.d.ts",
             "import": "./dist/validation/identity.mjs",
-            "require": "./dist/validation/identity.js",
-            "types": "./dist/validation/identity.d.ts"
+            "require": "./dist/validation/identity.js"
         },
         "./database": {
+            "types": "./dist/database/index.d.ts",
             "import": "./dist/database/index.mjs",
-            "require": "./dist/database/index.js",
-            "types": "./dist/database/index.d.ts"
+            "require": "./dist/database/index.js"
+        },
+        "./serialization/playCanvasRuntimeManifest": {
+            "types": "./dist/serialization/playCanvasRuntimeManifest.d.ts",
+            "import": "./dist/serialization/playCanvasRuntimeManifest.mjs",
+            "require": "./dist/serialization/playCanvasRuntimeManifest.js"
         },
         "./optimistic-crud": {
+            "types": "./dist/optimisticCrud.d.ts",
             "import": "./dist/optimisticCrud.mjs",
-            "require": "./dist/optimisticCrud.js",
-            "types": "./dist/optimisticCrud.d.ts"
+            "require": "./dist/optimisticCrud.js"
         }
     },
     "typesVersions": {
@@ -126,7 +131,7 @@
         "redos-detector": "6.1.4",
         "async-mutex": "catalog:",
         "json-stable-stringify": "catalog:",
-        "zod": "3.25.76",
+        "zod": "catalog:",
         "uuidv7": "catalog:"
     },
     "peerDependencies": {

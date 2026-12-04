@@ -695,7 +695,10 @@ test.describe('Interpretation Network imported snapshot @flow', () => {
         await ruCellDialog.getByRole('textbox', { name: 'Название', exact: true }).fill('')
         await ruCellDialog.getByRole('button', { name: 'Сохранить' }).click()
         await expect(ruCellDialog.getByText('Заполните это поле.')).toBeVisible()
-        await expectLocalizedValidation(ruCellDialog, 'ru', { label: 'RU Interpretation Network cell validation' })
+        await expectLocalizedValidation(ruCellDialog, 'ru', {
+            label: 'RU Interpretation Network cell validation',
+            requireMessage: true
+        })
         await page.keyboard.press('Escape')
         await expect(ruCellDialog).toHaveCount(0)
         await detailsPane.getByRole('button', { name: 'Создать' }).click()

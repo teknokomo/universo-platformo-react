@@ -1,0 +1,205 @@
+name: MMOOMM Extraction Classifier
+
+on:
+    push:
+    pull_request:
+
+permissions:
+    contents: read
+
+jobs:
+    classify:
+        runs-on: ubuntu-24.04
+        outputs:
+            mode: ${{ steps.classify.outputs.mode }}
+            reason: ${{ steps.classify.outputs.reason }}
+            filters: ${{ steps.classify.outputs.filters }}
+        steps:
+            - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+              with:
+                  fetch-depth: 0
+                  persist-credentials: false
+            - uses: pnpm/action-setup@7088e561eb65bb68695d245aa206f005ef30921d # v4.1.0
+              with:
+                  version: 12.4.1
+            - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+              with:
+                  node-version: 22.22.0
+                  cache: pnpm
+                  cache-dependency-path: pnpm-lock.yaml
+            - name: Install dependencies
+              env:
+                  HUSKY: '0'
+              run: pnpm install --frozen-lockfile
+            - name: Test classifier and workflow acceptance
+              run: pnpm test:mmoomm-extraction-classifier
+            - name: Classify extraction changes
+              id: classify
+              env:
+                  BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
+                  HEAD_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+              run: |
+                  if [ -z "$BASE_REF" ] || [ "$BASE_REF" = "0000000000000000000000000000000000000000" ]; then
+                      BASE_REF=$(git rev-list --max-parents=0 HEAD | tail -1)
+                  fi
+                  node tools/testing/mmoommExtractionClassifier.mjs \
+                      --repo "$GITHUB_WORKSPACE" \
+                      --base "$BASE_REF" \
+                      --head "$HEAD_REF" \
+                      --diff-mode merge-base \
+                      --no-dirty \
+                      --diff-timeout-ms 120000 \
+                      --max-files 3000 \
+                      --max-commits 1000 \
+                      > mmoomm-classifier-decision.json
+                  cat mmoomm-classifier-decision.json
+            - name: Upload classifier decision
+              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+              with:
+                  name: mmoomm-classifier-decision
+                  path: mmoomm-classifier-decision.json
+                  if-no-files-found: error
+                  retention-days: 7
+
+    affected:
+        name: affected package gate (${{ needs.classify.outputs.reason }})
+        needs: classify
+        if: needs.classify.outputs.mode == 'affected'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 30
+        env:
+            PNPM_FILTERS: ${{ needs.classify.outputs.filters }}
+        steps:
+            - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+              with:
+                  persist-credentials: false
+            - uses: pnpm/action-setup@7088e561eb65bb68695d245aa206f005ef30921d # v4.1.0
+              with:
+                  version: 12.4.1
+            - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+              with:
+                  node-version: 22.22.0
+                  cache: pnpm
+                  cache-dependency-path: pnpm-lock.yaml
+            - name: Install dependencies
+              env:
+                  HUSKY: '0'
+              run: pnpm install --frozen-lockfile
+            - name: Build affected package dependency closure
+              run: node tools/testing/mmoommExtractionGate.mjs build
+            - name: Test affected package dependency closure
+              run: node tools/testing/mmoommExtractionGate.mjs test
+
+    integration:
+        name: integration gate (${{ needs.classify.outputs.reason }})
+        needs: classify
+        if: needs.classify.outputs.mode == 'integration'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 45
+        env:
+            PNPM_FILTERS: ${{ needs.classify.outputs.filters }}
+        steps:
+            - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+              with:
+                  persist-credentials: false
+            - uses: pnpm/action-setup@7088e561eb65bb68695d245aa206f005ef30921d # v4.1.0
+              with:
+                  version: 12.4.1
+            - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+              with:
+                  node-version: 22.22.0
+                  cache: pnpm
+                  cache-dependency-path: pnpm-lock.yaml
+            - name: Install dependencies
+              env:
+                  HUSKY: '0'
+              run: pnpm install --frozen-lockfile
+            - name: Build integration package dependency closure
+              run: node tools/testing/mmoommExtractionGate.mjs build
+            - name: Test integration package dependency closure
+              run: node tools/testing/mmoommExtractionGate.mjs test
+            - name: Check MMOOMM fixture contract
+              run: pnpm check:mmoomm-app-fixture-contract
+            - name: Test extraction tooling
+              run: |
+                  pnpm test:mmoomm-extraction:performance
+                  pnpm test:mmoomm-extraction:rollback
+                  pnpm test:mmoomm-extraction:evidence
+                  pnpm test:e2e:env-policy
+                  pnpm test:mmoomm-extraction:app-gate-wrapper
+                  pnpm test:mmoomm-extraction:shadow-unit
+                  pnpm test:mmoomm-extraction:runtime-ux
+                  pnpm test:mmoomm-extraction:behavior-contract
+                  pnpm test:mmoomm-extraction:fixed-value-contract
+                  pnpm test:mmoomm-extraction:response-contract
+
+    docs:
+        name: documentation gate (${{ needs.classify.outputs.reason }})
+        needs: classify
+        if: needs.classify.outputs.mode == 'docs'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 15
+        steps:
+            - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+              with:
+                  persist-credentials: false
+            - uses: pnpm/action-setup@7088e561eb65bb68695d245aa206f005ef30921d # v4.1.0
+              with:
+                  version: 12.4.1
+            - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+              with:
+                  node-version: 22.22.0
+                  cache: false
+            - name: Check localized documentation
+              run: pnpm docs:i18n:check
+            - name: Check GitBook screenshot assets
+              run: pnpm docs:gitbook-screenshot-assets:check
+            - name: Check Marketing Page screenshot provenance
+              run: pnpm docs:marketing-page:screenshot:check
+
+    full:
+        name: full gate (${{ needs.classify.outputs.reason }})
+        needs: classify
+        if: always() && needs.classify.result == 'success' && (needs.classify.outputs.mode == 'full' || needs.classify.outputs.mode == '')
+        runs-on: ubuntu-24.04
+        timeout-minutes: 60
+        steps:
+            - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+              with:
+                  persist-credentials: false
+            - uses: pnpm/action-setup@7088e561eb65bb68695d245aa206f005ef30921d # v4.1.0
+              with:
+                  version: 12.4.1
+            - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+              with:
+                  node-version: 22.22.0
+                  cache: pnpm
+                  cache-dependency-path: pnpm-lock.yaml
+            - name: Install dependencies
+              env:
+                  HUSKY: '0'
+              run: pnpm install --frozen-lockfile
+            - name: Build workspace
+              run: pnpm build
+            - name: Test workspace packages
+              run: pnpm exec turbo run test
+            - name: Check MMOOMM fixture contract
+              run: pnpm check:mmoomm-app-fixture-contract
+            - name: Test extraction tooling
+              run: |
+                  pnpm test:mmoomm-extraction:performance
+                  pnpm test:mmoomm-extraction:rollback
+                  pnpm test:mmoomm-extraction:evidence
+                  pnpm test:e2e:env-policy
+                  pnpm test:mmoomm-extraction:app-gate-wrapper
+                  pnpm test:mmoomm-extraction:shadow-unit
+                  pnpm test:mmoomm-extraction:runtime-ux
+                  pnpm test:mmoomm-extraction:behavior-contract
+                  pnpm test:mmoomm-extraction:fixed-value-contract
+                  pnpm test:mmoomm-extraction:response-contract
+            - name: Check localized documentation
+              run: pnpm docs:i18n:check
+            - name: Check GitBook screenshot assets
+              run: pnpm docs:gitbook-screenshot-assets:check
+            - name: Check Marketing Page screenshot provenance
+              run: pnpm docs:marketing-page:screenshot:check

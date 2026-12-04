@@ -117,6 +117,7 @@ export {
     queueShareDbSnapshotPersistence,
     isRecoverableShareDbPersistenceConflict,
     createRealtimeScopeKey,
+    synchronizeRealtimeSceneDocument,
     createScopedShareDbBackend,
     handleRealtimeSocket,
     handleMessengerSocket,

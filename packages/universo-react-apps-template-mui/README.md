@@ -8,6 +8,10 @@ The existing TABLE editors support metadata-driven sibling selectors, hidden UUI
 
 Runtime presentation primitives for published applications in the Universo Platformo ecosystem. Provides the existing zone-based Dashboard renderer, data-driven Marketing Page, a thin Messenger shell, and reusable CRUD UI components without depending on the legacy `@universo-react/template-mui` package.
 
+## MMOOMM Extraction Boundary
+
+This package owns the canonical published MUI shell, dialogs, tables/cards and responsive PlayCanvas widget presentation. The product adapter supplies typed data/controllers only and must not create a second React shell. The widget title owns a full row below `sm` so localized titles and realtime/Lab status remain readable at 390 px; browser oracles reject header overlap and page-level horizontal overflow.
+
 ## Package Information
 
 | Field            | Value                                  |
@@ -186,7 +190,7 @@ flight movement, and camera behavior without exposing internal ids in the UI.
     shot is in flight (no client shot queue).
 -   **Effects and HUD**: server-computed chunks spawn as short-lived
     low-poly meshes with a laser beam flash (`prefers-reduced-motion` mutes
-    them); the mining HUD (`data-testid='mining-hud'`) shows cargo
+    them); the shared canvas HUD (`data-testid='playcanvas-widget-hud'`) shows cargo
     `used / max kg` with a ≥ 90 % warning and errors render through the
     localized `runtime.economyErrors.MINING_*` dictionary (EN/RU).
 

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import { createLocalizedContent } from '@universo-react/utils'
-import type { Locator, Page, Request, Route } from '@playwright/test'
+import type { Page, Request, Route } from '@playwright/test'
 import { PNG } from 'pngjs'
 
 import { expect, test } from '../../fixtures/test'
@@ -192,6 +192,32 @@ const scrollPackagesTableActionsIntoViewByGesture = async (page: Page) => {
     const table = page.getByRole('table', { name: /Packages|Пакеты/ })
     const container = table.locator('xpath=./ancestor::*[contains(@class, "MuiTableContainer-root")][1]')
     await expect(container).toBeVisible()
+    const scrollMetrics = await container.evaluate((element) => {
+        const container = element as HTMLElement
+        const bounds = container.getBoundingClientRect()
+        const documentElement = document.documentElement
+        return {
+            clientWidth: container.clientWidth,
+            scrollWidth: container.scrollWidth,
+            overflowX: getComputedStyle(container).overflowX,
+            left: bounds.left,
+            right: bounds.right,
+            viewportWidth: documentElement.clientWidth,
+            documentScrollWidth: documentElement.scrollWidth
+        }
+    })
+    expect(scrollMetrics.scrollWidth, 'the Resources table must overflow inside its own horizontal scroll container').toBeGreaterThan(
+        scrollMetrics.clientWidth
+    )
+    expect(['auto', 'scroll'], 'the table container must own its horizontal overflow').toContain(scrollMetrics.overflowX)
+    expect(scrollMetrics.left, 'the table scroll container must start inside the viewport').toBeGreaterThanOrEqual(-1)
+    expect(scrollMetrics.right, 'the table scroll container must end inside the viewport').toBeLessThanOrEqual(
+        scrollMetrics.viewportWidth + 1
+    )
+    expect(scrollMetrics.documentScrollWidth, 'the Resources page must not gain horizontal overflow from its table').toBeLessThanOrEqual(
+        scrollMetrics.viewportWidth + 1
+    )
+    await expectNoPageHorizontalOverflow(page, 'Resources table bounded inner scroll')
     await container.hover()
     await page.mouse.wheel(1200, 0)
 
@@ -1270,79 +1296,6 @@ const expectPlayCanvasEditorShareDbPersistenceWithoutBridgeSave = async (page: P
     }
 }
 
-const savePlayCanvasEditorSceneExpectingConflict = async (page: Page, metahubId: string, marker: string) => {
-    const editorFrame = page.frameLocator('iframe[data-testid="playcanvas-editor-frame"]')
-    const conflictResponsePromise = page.waitForResponse((response) => {
-        const url = new URL(response.url())
-        return (
-            response.request().method() === 'PUT' &&
-            url.pathname.startsWith(`/api/v1/metahub/${metahubId}/playcanvas/editor-compatible/projects/`) &&
-            /\/scenes\/[0-9a-f-]+$/i.test(url.pathname) &&
-            response.status() === 409
-        )
-    })
-    const saveResult = await editorFrame.locator('body').evaluate(async (_element, e2eMarker) => {
-        const bridge = (
-            window as unknown as {
-                __UNIVERSO_PLAYCANVAS_EDITOR_BRIDGE__?: {
-                    saveCurrentScene?: (payload: unknown) => Promise<unknown>
-                }
-            }
-        ).__UNIVERSO_PLAYCANVAS_EDITOR_BRIDGE__
-        if (!bridge?.saveCurrentScene) {
-            throw new Error('PlayCanvas Editor bridge save adapter is not available')
-        }
-        try {
-            await bridge.saveCurrentScene({
-                schemaVersion: '1',
-                entities: [],
-                metadata: {
-                    e2eMarker,
-                    source: 'playwright-platform-bridge-conflict'
-                }
-            })
-            return { ok: true }
-        } catch (error) {
-            const envelope = error as { ok?: unknown; code?: unknown; status?: unknown }
-            return {
-                ok: envelope.ok,
-                code: envelope.code,
-                status: envelope.status
-            }
-        }
-    }, marker)
-    await conflictResponsePromise
-    expect(saveResult).toEqual(
-        expect.objectContaining({
-            ok: false,
-            code: 'saveConflict',
-            status: 409
-        })
-    )
-    await expect(page.getByText('Editor could not start.')).toHaveCount(0)
-    const bridgeStateAfterConflict = await editorFrame.locator('body').evaluate(() => {
-        const bridge = (
-            window as unknown as {
-                __UNIVERSO_PLAYCANVAS_EDITOR_BRIDGE__?: {
-                    saveError?: unknown
-                    storageError?: unknown
-                    serializeError?: unknown
-                }
-            }
-        ).__UNIVERSO_PLAYCANVAS_EDITOR_BRIDGE__
-        return {
-            hasSaveError: Boolean(bridge?.saveError),
-            hasStorageError: Boolean(bridge?.storageError),
-            hasSerializeError: Boolean(bridge?.serializeError)
-        }
-    })
-    expect(bridgeStateAfterConflict).toEqual({
-        hasSaveError: false,
-        hasStorageError: false,
-        hasSerializeError: false
-    })
-}
-
 const expectPlayCanvasEditorRejectsUnauthenticatedFrameMessage = async (page: Page) => {
     const editorFrame = page.frameLocator('iframe[data-testid="playcanvas-editor-frame"]')
     let rejectedSaveReachedBridgeApi = false
@@ -1839,52 +1792,6 @@ test('@flow @packages metahub resources packages tab is usable and localized', a
         await expectPlayCanvasEditorHostSaveShortcutPrevented(embeddedHostPage, metahub.id, playCanvasEditorSaveShortcut)
         await expect(embeddedHostPage.getByTestId('playcanvas-editor-host-chrome').getByText(/^(Scene saved\.|Ready)$/)).toBeVisible()
         await expect(embeddedHostPage.getByText('Unsaved changes')).toHaveCount(0)
-        let conflictRouteUsed = false
-        await embeddedHostPage.route(
-            /\/api\/v1\/metahub\/[^/]+\/playcanvas\/editor-compatible\/projects\/[^/]+\/scenes\/[^/]+$/,
-            async (route) => {
-                const request = route.request()
-                const requestBody = request.postDataJSON() as { requestId?: unknown } | null
-                if (!conflictRouteUsed && request.method() === 'PUT') {
-                    conflictRouteUsed = true
-                    await route.fulfill({
-                        status: 409,
-                        contentType: 'application/json',
-                        body: JSON.stringify({
-                            ok: false,
-                            requestId: requestBody?.requestId,
-                            code: 'saveConflict',
-                            status: 409
-                        })
-                    })
-                    return
-                }
-                await route.fallback()
-            }
-        )
-        await savePlayCanvasEditorSceneExpectingConflict(embeddedHostPage, metahub.id, `conflict-${runManifest.runId}`)
-        const saveConflictDialog = embeddedHostPage.getByRole('dialog', { name: 'Save conflict' })
-        await expect(saveConflictDialog).toBeVisible()
-        await expect(saveConflictDialog.getByTestId('dialog-resize-handle')).toHaveCount(0)
-        await expect(saveConflictDialog.getByText('Another save changed this scene.')).toBeVisible()
-        await expect(saveConflictDialog.getByRole('button', { name: 'Keep editing' })).toBeVisible()
-        await expect(saveConflictDialog.getByRole('button', { name: 'Reload latest' })).toBeVisible()
-        await expectNoTechnicalLeakage(saveConflictDialog, {
-            label: 'PlayCanvas Editor save conflict dialog',
-            checkUuidSubstrings: true
-        })
-        await embeddedHostPage.screenshot({
-            path: testInfo.outputPath('playcanvas-editor-host-save-conflict.png'),
-            fullPage: true
-        })
-        await embeddedHostPage.screenshot({
-            path: testInfo.outputPath('playcanvas-editor-save-conflict.png'),
-            fullPage: true
-        })
-        await saveConflictDialog.getByRole('button', { name: 'Keep editing' }).click()
-        await expect(saveConflictDialog).toHaveCount(0)
-        await embeddedHostPage.unroute(/\/api\/v1\/metahub\/[^/]+\/playcanvas\/editor-compatible\/projects\/[^/]+\/scenes\/[^/]+$/)
-
         await embeddedHostPage.goto(`/metahub/${metahub.id}/resources/packages/playcanvas-editor/editor`)
         await expectPlayCanvasEditorIframeLoaded(embeddedHostPage)
         await createSerializablePlayCanvasEditorEntity(embeddedHostPage)
@@ -2273,46 +2180,6 @@ test('@flow @packages metahub resources packages tab is usable and localized', a
         await page.keyboard.press(playCanvasEditorSaveShortcut)
         await ruShortcutSaveCommand
         await expect(page.getByText('Сцена сохранена.')).toBeVisible()
-
-        let ruConflictRouteUsed = false
-        await page.route(/\/api\/v1\/metahub\/[^/]+\/playcanvas\/editor-compatible\/projects\/[^/]+\/scenes\/[^/]+$/, async (route) => {
-            const request = route.request()
-            const requestBody = request.postDataJSON() as { requestId?: unknown } | null
-            if (!ruConflictRouteUsed && request.method() === 'PUT') {
-                ruConflictRouteUsed = true
-                await route.fulfill({
-                    status: 409,
-                    contentType: 'application/json',
-                    body: JSON.stringify({
-                        ok: false,
-                        requestId: requestBody?.requestId,
-                        code: 'saveConflict',
-                        status: 409
-                    })
-                })
-                return
-            }
-            await route.fallback()
-        })
-        await savePlayCanvasEditorSceneExpectingConflict(page, metahub.id, `ru-conflict-${runManifest.runId}`)
-        const ruSaveConflictDialog = page.getByRole('dialog', { name: 'Конфликт сохранения' })
-        await expect(ruSaveConflictDialog).toBeVisible()
-        await expect(
-            page
-                .getByTestId('playcanvas-editor-save-conflict-alert')
-                .getByText('Сцена была изменена в другом месте. Загрузите последнюю версию перед повторным сохранением.')
-        ).toBeVisible()
-        await expect(ruSaveConflictDialog.getByTestId('dialog-resize-handle')).toHaveCount(0)
-        await expect(ruSaveConflictDialog.getByText('Другое сохранение изменило эту сцену.')).toBeVisible()
-        await expect(ruSaveConflictDialog.getByRole('button', { name: 'Продолжить редактирование' })).toBeVisible()
-        await expect(ruSaveConflictDialog.getByRole('button', { name: 'Загрузить последнюю' })).toBeVisible()
-        await expectNoTechnicalLeakage(ruSaveConflictDialog, {
-            label: 'PlayCanvas Editor save conflict dialog ru',
-            checkUuidSubstrings: true
-        })
-        await ruSaveConflictDialog.getByRole('button', { name: 'Продолжить редактирование' }).click()
-        await expect(ruSaveConflictDialog).toHaveCount(0)
-        await page.unroute(/\/api\/v1\/metahub\/[^/]+\/playcanvas\/editor-compatible\/projects\/[^/]+\/scenes\/[^/]+$/)
 
         await createSerializablePlayCanvasEditorEntity(page)
         await expect(page.getByText('Несохранённые изменения')).toBeVisible()

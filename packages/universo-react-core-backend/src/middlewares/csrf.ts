@@ -9,9 +9,8 @@ const EDITOR_COMPATIBILITY_MUTATION_PATH =
 
 const isEditorCompatibilityMutation = (req: Request): boolean => {
     // The compatibility route guard performs the cryptographic proof and
-    // token/origin checks. The global middleware may only defer a request when
-    // both transport credentials are present; a bare editor token must still
-    // fail the normal CSRF check before route dispatch.
+    // token/origin checks. This middleware's own narrow bypass still requires
+    // both transport credentials; a bare editor token does not bypass CSRF.
     if (SAFE_METHODS.has(req.method) || !req.get('x-playcanvas-editor-token') || !readToken(req)) return false
     const path = (req.path || req.originalUrl || '').split('?')[0]
     return EDITOR_COMPATIBILITY_MUTATION_PATH.test(path.replace(/^\/api\/v1/, ''))

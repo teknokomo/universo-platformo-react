@@ -55,14 +55,14 @@ import { isRuntimeServerOwnedAttr } from '../services/runtimeRowSupport/contract
 
 const tabularUpdateBodySchema = z
     .object({
-        data: z.record(z.unknown()).optional(),
+        data: z.record(z.string(), z.unknown()).optional(),
         expectedVersion: z.number().int().positive().optional()
     })
     .passthrough()
 
 const tabularCreateBodySchema = z
     .object({
-        data: z.record(z.unknown())
+        data: z.record(z.string(), z.unknown())
     })
     .strict()
 
@@ -72,7 +72,7 @@ const tabularBatchUpdateBodySchema = z
             .array(
                 z.object({
                     childRowId: z.string().trim().uuid(),
-                    data: z.record(z.unknown()),
+                    data: z.record(z.string(), z.unknown()),
                     expectedVersion: z.number().int().positive().optional()
                 })
             )
@@ -90,7 +90,7 @@ const tabularBatchUpdateBodySchema = z
                         )
                         .min(1)
                         .max(5000),
-                    data: z.record(z.unknown()).refine((data) => Object.keys(data).length === 1, {
+                    data: z.record(z.string(), z.unknown()).refine((data) => Object.keys(data).length === 1, {
                         message: 'Uniform updates must contain exactly one field.'
                     })
                 })

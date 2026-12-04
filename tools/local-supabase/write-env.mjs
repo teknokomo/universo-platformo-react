@@ -9,13 +9,14 @@ import {
     firstPresent,
     frontendEnvPathByTarget,
     isMainModule,
-    maskSecret,
+    describeSecretPresence,
     parseArgs,
     parseEnvText,
     REPO_ROOT,
     readEnvFile,
     serializeEnv
 } from './shared.mjs'
+import { redactLocalSupabaseOutput } from './output.mjs'
 import { ensureLocalSupabaseProject, getLocalSupabaseProfile, runSupabaseCli } from './profiles.mjs'
 
 const backendBaseEnvCandidatesByTarget = {
@@ -244,8 +245,8 @@ export function summarizeProfile(result) {
         `E2E isolation: ${result.backendEnv.E2E_SUPABASE_ISOLATION || 'n/a'}`,
         `Supabase URL: ${result.backendEnv.SUPABASE_URL}`,
         `Database: ${result.backendEnv.DATABASE_USER}@${result.backendEnv.DATABASE_HOST}:${result.backendEnv.DATABASE_PORT}/${result.backendEnv.DATABASE_NAME}`,
-        `Anon key: ${maskSecret(result.backendEnv.SUPABASE_ANON_KEY)}`,
-        `Service role key: ${maskSecret(result.backendEnv.SERVICE_ROLE_KEY)}`
+        `Anon key: ${describeSecretPresence(result.backendEnv.SUPABASE_ANON_KEY)}`,
+        `Service role key: ${describeSecretPresence(result.backendEnv.SERVICE_ROLE_KEY)}`
     ].join('\n')
 }
 
@@ -258,7 +259,7 @@ export async function main(argv = process.argv.slice(2)) {
 
 if (isMainModule(import.meta.url)) {
     main().catch((error) => {
-        console.error(error instanceof Error ? error.message : error)
+        console.error(redactLocalSupabaseOutput(error instanceof Error ? error.message : error))
         process.exitCode = 1
     })
 }

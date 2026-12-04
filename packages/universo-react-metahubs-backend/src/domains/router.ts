@@ -27,6 +27,10 @@ import { createActionsRoutes } from './entities/routes/actionsRoutes'
 import { createEventBindingsRoutes } from './entities/routes/eventBindingsRoutes'
 import { createEntityInstancesRoutes } from './entities/routes/entityInstancesRoutes'
 import { isMetahubDomainError } from './shared/domainErrors'
+import type {
+    PlayCanvasEditorSceneMetadataProjector,
+    PlayCanvasRuntimeManifestMetadataNormalizer
+} from './playcanvas-projects/services/playCanvasRuntimeManifestMetadata'
 
 const log = createLogger('Metahubs')
 
@@ -69,7 +73,9 @@ export function createMetahubsServiceRoutes(
     ensureAuth: RequestHandler,
     getDbExecutor: () => DbExecutor,
     csrfProtection: RequestHandler,
-    ensureAuthWithoutRls: RequestHandler = ensureAuth
+    ensureAuthWithoutRls: RequestHandler = ensureAuth,
+    normalizeRuntimeManifestMetadata?: PlayCanvasRuntimeManifestMetadataNormalizer,
+    projectEditorSceneMetadata?: PlayCanvasEditorSceneMetadataProjector
 ): Router {
     const router = Router()
 
@@ -81,16 +87,27 @@ export function createMetahubsServiceRoutes(
 
     // PlayCanvas Editor compatibility routes accept short-lived signed headers
     // before the domain routers with catch-all session middleware.
-    router.use('/', createPlayCanvasProjectsRoutes(ensureAuth, getDbExecutor, read, write, csrfProtection))
+    router.use(
+        '/',
+        createPlayCanvasProjectsRoutes(
+            ensureAuth,
+            getDbExecutor,
+            read,
+            write,
+            csrfProtection,
+            normalizeRuntimeManifestMetadata,
+            projectEditorSceneMetadata
+        )
+    )
 
     // Core metahubs CRUD
-    router.use('/', createMetahubsRoutes(ensureAuth, getDbExecutor, read, write))
+    router.use('/', createMetahubsRoutes(ensureAuth, getDbExecutor, read, write, csrfProtection, normalizeRuntimeManifestMetadata))
 
     // Branches (metahub design-time branches)
     router.use('/', createBranchesRoutes(ensureAuth, getDbExecutor, read, write))
 
     // Publications (Information Bases)
-    router.use('/', createPublicationsRoutes(ensureAuth, getDbExecutor, read, write))
+    router.use('/', createPublicationsRoutes(ensureAuth, getDbExecutor, read, write, csrfProtection, normalizeRuntimeManifestMetadata))
 
     // Metahub migration history and controlled apply/dry-run endpoints
     router.use('/', createMetahubMigrationsRoutes(ensureAuth, getDbExecutor, read, write))

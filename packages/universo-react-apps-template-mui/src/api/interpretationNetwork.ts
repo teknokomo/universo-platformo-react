@@ -142,7 +142,7 @@ const interpretationNetworkMatrixCellPlacementSchema = z
 export const interpretationNetworkMatrixCellCreateResponseSchema = z.object({
     id: interpretationNetworkUuidSchema,
     status: z.literal('created'),
-    item: z.record(z.unknown())
+    item: z.record(z.string(), z.unknown())
 })
 
 export const interpretationNetworkMatrixCellsMoveResponseSchema = z.object({

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { isPublicRoute, isWhitelistedApiPath } from '..'
+import { isPlayCanvasEditorCompatibilityApiPath, isPublicRoute, isWhitelistedApiPath } from '..'
 
 describe('public UI route matching', () => {
     it('does not treat the dual anonymous/authenticated application runtime URL as public', () => {
@@ -22,6 +22,36 @@ describe('public UI route matching', () => {
 })
 
 describe('public API route matching', () => {
+    it('allows only GETs for public locale content and published metahub slug routes', () => {
+        for (const route of ['/api/v1/locales/content', '/api/v1/locales/ui']) {
+            expect(isWhitelistedApiPath(route, 'GET')).toBe(true)
+            expect(isWhitelistedApiPath(`${route}?locale=ru`, 'GET')).toBe(true)
+            expect(isWhitelistedApiPath(route, 'POST')).toBe(false)
+            expect(isWhitelistedApiPath(route)).toBe(false)
+        }
+
+        const publicMetahubRoutes = [
+            '/api/v1/public/metahub/my-project',
+            '/api/v1/public/metahub/my-project/tree-entities',
+            '/api/v1/public/metahub/my-project/tree-entity/hub',
+            '/api/v1/public/metahub/my-project/tree-entity/hub/objects',
+            '/api/v1/public/metahub/my-project/tree-entity/hub/object/items',
+            '/api/v1/public/metahub/my-project/tree-entity/hub/object/items/components',
+            '/api/v1/public/metahub/my-project/tree-entity/hub/object/items/records',
+            '/api/v1/public/metahub/my-project/tree-entity/hub/object/items/record/019e8381-8c57-7d73-9f15-a9c27237c703'
+        ]
+
+        for (const route of publicMetahubRoutes) {
+            expect(isWhitelistedApiPath(route, 'GET')).toBe(true)
+            expect(isWhitelistedApiPath(`${route}/private`, 'GET')).toBe(false)
+            expect(isWhitelistedApiPath(route, 'POST')).toBe(false)
+        }
+
+        expect(isWhitelistedApiPath('/api/v1/locales/admin', 'GET')).toBe(false)
+        expect(isWhitelistedApiPath('/api/v1/public/metahub/my-project/packages', 'GET')).toBe(false)
+        expect(isWhitelistedApiPath('/api/v1/public/metahub/My-Project', 'GET')).toBe(false)
+    })
+
     it('allows only a valid public Messenger attribution reference and short id', () => {
         const applicationId = '019e8381-8c57-7d73-9f15-a9c27237c703'
         const shortId = 'A'.repeat(22)
@@ -83,6 +113,21 @@ describe('public API route matching', () => {
         expect(isWhitelistedApiPath(`/api/v1/public/a/${applicationId}/runtime/admin`)).toBe(false)
         expect(isWhitelistedApiPath(`/api/v1/public/a/${applicationId}/runtime/attempts/${attemptId}/answers/extra`)).toBe(false)
         expect(isWhitelistedApiPath(`/api/v1/public/a/${applicationId}/links/invalid%2fsegment`)).toBe(false)
+    })
+
+    it('matches only the exact PlayCanvas Editor compatibility route family for route-local authentication', () => {
+        const base =
+            '/api/v1/metahub/019e8381-8c57-7d73-9f15-a9c27237c703/playcanvas/editor-compatible/projects/019e8381-8c57-7d73-9f15-a9c27237c704'
+        expect(isPlayCanvasEditorCompatibilityApiPath(`${base}/scenes/019e8381-8c57-7d73-9f15-a9c27237c705`)).toBe(true)
+        expect(isPlayCanvasEditorCompatibilityApiPath(`${base}/assets`)).toBe(true)
+        expect(isPlayCanvasEditorCompatibilityApiPath(`${base}/config?mode=full_boot`)).toBe(true)
+        expect(isPlayCanvasEditorCompatibilityApiPath(`${base}/scenes`)).toBe(true)
+        expect(isPlayCanvasEditorCompatibilityApiPath(`${base}/scenes/../packages`)).toBe(false)
+        expect(isPlayCanvasEditorCompatibilityApiPath(`${base}/../modules`)).toBe(false)
+        expect(isPlayCanvasEditorCompatibilityApiPath('/api/v1/metahub/019e8381-8c57-7d73-9f15-a9c27237c703/playcanvas/projects')).toBe(
+            false
+        )
+        expect(isWhitelistedApiPath(`${base}/scenes/019e8381-8c57-7d73-9f15-a9c27237c705`)).toBe(false)
     })
 
     it('allows signed PlayCanvas Editor artifact asset URLs without whitelisting neighboring package routes', () => {

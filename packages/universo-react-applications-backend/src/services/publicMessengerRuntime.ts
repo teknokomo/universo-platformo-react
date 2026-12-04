@@ -97,7 +97,7 @@ const projectMessengerConfig = (widget: MessengerEffectiveWidget, locale: 'en' |
     const configSchema = dashboardWidgetConfigSchemaByKey[widget.widgetKey]
     const parsed = configSchema.safeParse(widget.config)
     if (!parsed.success || !isRecord(parsed.data)) return unavailable()
-    const config = parsed.data
+    const config: Record<string, unknown> = parsed.data
 
     switch (widget.widgetKey) {
         case 'header':
@@ -130,7 +130,7 @@ const projectMessengerConfig = (widget: MessengerEffectiveWidget, locale: 'en' |
         case 'detailsTabs': {
             if (!Array.isArray(config.tabs)) return unavailable()
             return {
-                tabs: config.tabs.map((tab) => {
+                tabs: config.tabs.map((tab: unknown) => {
                     if (!isRecord(tab)) return unavailable()
                     return {
                         slotKey: tab.slotKey,
@@ -152,7 +152,7 @@ const projectMessengerConfig = (widget: MessengerEffectiveWidget, locale: 'en' |
                 ...(config.emptyParentMessage !== undefined
                     ? { emptyParentMessage: localizeConfigText(config.emptyParentMessage, locale) }
                     : {}),
-                panels: config.panels.map((panel) => {
+                panels: config.panels.map((panel: unknown) => {
                     if (!isRecord(panel)) return unavailable()
                     return {
                         slotKey: panel.slotKey,
@@ -165,7 +165,7 @@ const projectMessengerConfig = (widget: MessengerEffectiveWidget, locale: 'en' |
         case 'columnsContainer':
             if (!Array.isArray(config.columns)) return unavailable()
             return {
-                columns: config.columns.map((column) => {
+                columns: config.columns.map((column: unknown) => {
                     if (!isRecord(column)) return unavailable()
                     return { slotKey: column.slotKey, width: column.width }
                 })

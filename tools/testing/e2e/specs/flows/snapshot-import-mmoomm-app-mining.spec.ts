@@ -6,10 +6,15 @@ import {
     addApplicationMember,
     createAdminUser,
     createLoggedInApiContext,
+    fetchCsrfToken,
     createPublicationLinkedApplication,
+    createPublicationVersion,
     disposeApiContext,
     getApplication,
+    getFixedValue,
     getAssignableRoles,
+    listEntityInstances,
+    listFixedValues,
     syncApplicationSchema
 } from '../../support/backend/api-session.mjs'
 import { createBootstrapApiContext, disposeBootstrapApiContext } from '../../support/backend/bootstrap.mjs'
@@ -28,6 +33,7 @@ import {
     recordCreatedPublication
 } from '../../support/backend/run-manifest.mjs'
 import { importMmoommAppSnapshotThroughUi } from '../../support/mmoommAppSnapshotImport'
+import { apiSend, readCodenameText } from '../../support/mmoomm-app-export/shared'
 import {
     CHUNK_MASS_MAX_KG,
     CHUNK_MASS_MIN_KG,
@@ -38,8 +44,8 @@ import {
     MINING_STATE_POLL_MS,
     STARTING_BALANCE,
     STARTING_ORE_KG
-} from '../../support/mmoommAppGeneratorData'
-import { MMOOMM_MOVE_TO_TARGET_BUTTON_NAME } from '../../support/mmoommRuntimeProof.navigation'
+} from '../../support/mmoommRuntimeTestOracles'
+import { MMOOMM_MOVE_TO_TARGET_BUTTON_NAME, MMOOMM_STOP_BUTTON_NAME } from '../../support/mmoommRuntimeProof.navigation'
 import { MMOOMM_RUNTIME_EXPECT_TIMEOUT, openMmoommSpaceSection } from '../../support/mmoommRuntimeProof'
 import {
     assertEconomyDbState,
@@ -58,6 +64,7 @@ import {
     collectMiningScreenshots,
     expectMiningBeltVisible,
     expectMiningCapacityHint,
+    expectMiningAsteroidVisible,
     expectMiningCargoHud,
     expectMiningError,
     expectMiningTargetOutOfRange,
@@ -70,6 +77,7 @@ import {
     readMiningDbState,
     readMiningTargetOracles,
     selectAsteroidViaClick,
+    waitForBeltPoll,
     waitUntilMiningShipNear,
     type MiningDatabaseClient,
     type MiningFirePayload,
@@ -79,10 +87,70 @@ import {
 type LoggedInApiContext = Awaited<ReturnType<typeof createLoggedInApiContext>>
 
 const APP_RUNTIME_TIMEOUT = 180_000
+const E2E_MINING_COOLDOWN_MS = 20_000
 
-// Fixture economy constants (tools/testing/e2e/support/mmoommAppGeneratorData.ts):
+const switchRuntimeLocaleThroughControl = async (page: Page, locale: 'en' | 'ru'): Promise<void> => {
+    const html = page.locator('html')
+    const currentLocale = (await html.getAttribute('lang'))?.toLowerCase()
+    if (currentLocale?.startsWith(locale)) return
+    const isRussian = currentLocale?.startsWith('ru') === true
+    const labels = isRussian ? { en: 'Английский', ru: 'Русский' } : { en: 'English', ru: 'Russian' }
+    await page.getByTestId('runtime-language-switcher').click()
+    await page.getByRole('menu').getByRole('menuitem', { name: labels[locale], exact: true }).click()
+    await expect(html).toHaveAttribute('lang', locale)
+}
+
+// Runtime economy oracles (canonical shadow plan fixture):
 // ore sells at 10 CR/kg, fuel buys at 5 CR/L with an authored 0.8 kg per liter mass.
 const FUEL_MASS_PER_LITER = 0.8
+
+const configureImportedMiningCooldown = async (
+    api: LoggedInApiContext,
+    metahubId: string,
+    publicationId: string,
+    runId: string
+): Promise<void> => {
+    const sets = (await listEntityInstances(api, metahubId, { kind: 'set', limit: 200, offset: 0 })) as {
+        items?: Array<{ id?: string; codename?: unknown }>
+    }
+    const miningSet = sets.items?.find((item) => readCodenameText(item.codename) === 'MiningConstants')
+    if (typeof miningSet?.id !== 'string') throw new Error('Imported MiningConstants set is missing')
+
+    const fixedValues = (await listFixedValues(api, metahubId, miningSet.id, { limit: 100, offset: 0 })) as {
+        items?: Array<{ id?: string; codename?: unknown }>
+    }
+    const cooldown = fixedValues.items?.find((item) => readCodenameText(item.codename) === 'MiningCooldownMs')
+    if (typeof cooldown?.id !== 'string') throw new Error('Imported MiningCooldownMs constant is missing')
+
+    const current = (await getFixedValue(api, metahubId, miningSet.id, cooldown.id)) as {
+        value?: unknown
+        version?: unknown
+        validationRules?: Record<string, unknown>
+        uiConfig?: Record<string, unknown>
+    }
+    expect(Number(current.value), 'Canonical MMOOMM snapshot starts with the authored 350 ms cooldown').toBe(MINING_COOLDOWN_MS)
+
+    const update = await apiSend(
+        api,
+        'PATCH',
+        `/api/v1/metahub/${metahubId}/entities/set/instance/${miningSet.id}/fixed-value/${cooldown.id}`,
+        {
+            validationRules: current.validationRules ?? {},
+            uiConfig: current.uiConfig ?? {},
+            value: E2E_MINING_COOLDOWN_MS,
+            ...(typeof current.version === 'number' ? { expectedVersion: current.version } : {})
+        }
+    )
+    if (!update.ok) throw new Error(`Updating the E2E mining cooldown failed with HTTP ${update.status}`)
+
+    const updated = (await getFixedValue(api, metahubId, miningSet.id, cooldown.id)) as { value?: unknown }
+    expect(Number(updated.value), 'Edited MiningCooldownMs is persisted in the imported metahub').toBe(E2E_MINING_COOLDOWN_MS)
+
+    await createPublicationVersion(api, metahubId, publicationId, {
+        name: { en: `MMOOMM Mining E2E Cooldown ${runId}` },
+        namePrimaryLocale: 'en'
+    })
+}
 
 // Fixture belt geometry (seedAsteroidRowsThroughApi): five asteroids
 // AST-01..05 with fixed positions/scales/stocks. The ship spawns at
@@ -107,34 +175,45 @@ const BELT_CODES = Object.keys(BELT_FIXTURE)
 
 /** Viewport whose captures are committed into docs/.gitbook assets (M2). */
 const MINING_DOCS_VIEWPORT_NAME = 'desktop-1920'
-// Phase E matrix: the standard 1920x1080 desktop plus the two responsive risk
-// viewports from the plan's UI Contract (1280x800 laptop, 390x844 mobile).
+// Phase E matrix covers desktop, laptop, tablet, and mobile risk viewports.
 const MINING_SCREENSHOT_VIEWPORTS = [
     { name: 'desktop-1920', width: 1920, height: 1080 },
     { name: 'laptop-1280', width: 1280, height: 800 },
+    { name: 'tablet-768', width: 768, height: 1024 },
     { name: 'mobile-390', width: 390, height: 844 }
 ]
 
 type BrowserRegressionIssue = {
     source: 'console' | 'pageerror' | 'requestfailed'
     text: string
+    url?: string
 }
 
-const isIgnoredBrowserRegressionIssue = (issue: BrowserRegressionIssue) =>
-    issue.source === 'requestfailed' && issue.text.includes('net::ERR_ABORTED')
-// The negative matrix intentionally drives fire attempts into 409/422
-// rejections (cooldown, out-of-range, depleted, capacity, invalid payload) —
-// Chromium logs every non-2xx fetch as a console error. The rejections
-// themselves are asserted explicitly through fireViaUi/fireViaApi
-// expectedStatus, so the generic resource-load noise is not a regression.
+const isBrowserAdapterRequestUrl = (url: string): boolean => /\/runtime\/playcanvas-browser-adapter(?:\?|$)/.test(url)
+
+const isIgnoredBrowserRegressionIssue = (issue: BrowserRegressionIssue, loadedAdapterUrls: Set<string>) => {
+    if (issue.source !== 'requestfailed' || issue.text !== 'net::ERR_ABORTED') return false
+    const url = issue.url ?? ''
+    return (
+        /(?:\/runtime\/economy\/mining\/(?:fire|state)(?:\?|$)|\/matchmake\/|\/api\/v1\/public\/applications\/[^/]+\/runtime(?:\?|$)|\/api\/v1\/auth\/permissions(?:\?|$))/.test(
+            url
+        ) ||
+        (isBrowserAdapterRequestUrl(url) && loadedAdapterUrls.has(url))
+    )
+}
+// Only the deliberately asserted UI fire rejection is expected console noise.
+// Other 409s and unrelated aborted requests must still fail the journey.
 const isExpectedRejectionNoise = (issue: BrowserRegressionIssue) =>
-    issue.source === 'console' && issue.text.includes('Failed to load resource: the server responded with a status of 409 (Conflict)')
+    issue.source === 'console' &&
+    issue.text.includes('Failed to load resource: the server responded with a status of 409 (Conflict)') &&
+    /\/runtime\/economy\/mining\/fire(?:\?|$)/.test(issue.url ?? '')
 
 const watchBrowserRegressionIssues = (page: Page) => {
     const issues: BrowserRegressionIssue[] = []
+    const loadedBrowserAdapterUrls = new Set<string>()
     page.on('console', (message) => {
         if (message.type() === 'error') {
-            const issue = { source: 'console' as const, text: message.text() }
+            const issue = { source: 'console' as const, text: message.text(), url: message.location().url || undefined }
             if (!isExpectedRejectionNoise(issue)) {
                 issues.push(issue)
             }
@@ -143,13 +222,22 @@ const watchBrowserRegressionIssues = (page: Page) => {
     page.on('pageerror', (error) => {
         issues.push({ source: 'pageerror', text: error.message })
     })
+    page.on('response', (response) => {
+        if (!isBrowserAdapterRequestUrl(response.url()) || !response.ok()) return
+        if (!response.headers()['content-type']?.toLowerCase().startsWith('text/javascript')) return
+        loadedBrowserAdapterUrls.add(response.url())
+    })
     page.on('requestfailed', (request) => {
-        const issue = { source: 'requestfailed' as const, text: request.failure()?.errorText ?? 'Request failed' }
-        if (!isIgnoredBrowserRegressionIssue(issue)) {
+        const issue = {
+            source: 'requestfailed' as const,
+            text: request.failure()?.errorText ?? 'Request failed',
+            url: request.url()
+        }
+        if (!isIgnoredBrowserRegressionIssue(issue, loadedBrowserAdapterUrls)) {
             issues.push(issue)
         }
     })
-    return issues
+    return { issues, loadedBrowserAdapterUrls }
 }
 
 const resolveGlobalRoleIds = (roles: Array<{ id?: string; codename?: string }>, roleCodenames: string[]) => {
@@ -234,7 +322,7 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
         test.setTimeout(1_800_000)
         const label = 'MMOOMM app mining'
 
-        const issues = watchBrowserRegressionIssues(page)
+        const browserRegression = watchBrowserRegressionIssues(page)
 
         api = await createLoggedInApiContext({
             email: runManifest.testUser.email,
@@ -253,6 +341,7 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
             metahubId: imported.metahubId,
             schemaName: null
         })
+        await configureImportedMiningCooldown(api, imported.metahubId, imported.publicationId, runManifest.runId)
 
         const applicationName = `MMOOMM App Mining ${runManifest.runId}`
         const linked = await createPublicationLinkedApplication(api, imported.metahubId, imported.publicationId, {
@@ -278,8 +367,9 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
             .toBe('synced')
 
         // ── b. Open the published application: realtime canvas, mining HUD, belt of 5 ──
-        await page.goto(`/a/${applicationId}`)
+        await page.goto(`/a/${applicationId}?locale=en`)
         await openMmoommSpaceSection(page)
+        await expect(page.locator('html'), `${label} runtime locale`).toHaveAttribute('lang', 'en')
         const canvas = page.getByTestId('playcanvas-canvas')
         await expect(canvas, `${label} realtime canvas must connect`).toHaveAttribute('data-realtime-status', /^(connected|restored)$/, {
             timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
@@ -311,7 +401,7 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
             expect(Number.isInteger(asteroid.visualVariant), `${label} ${code} visual variant must be an integer`).toBe(true)
         }
         expect(beltState.payload?.constants.miningRadiusMeters, `${label} mining radius constant`).toBe(MINING_RADIUS_METERS)
-        expect(beltState.payload?.constants.miningCooldownMs, `${label} cooldown constant`).toBe(MINING_COOLDOWN_MS)
+        expect(beltState.payload?.constants.miningCooldownMs, `${label} configured cooldown constant`).toBe(E2E_MINING_COOLDOWN_MS)
         expect(beltState.payload?.constants.chunkMassMinKg, `${label} chunk mass floor constant`).toBe(CHUNK_MASS_MIN_KG)
         expect(beltState.payload?.constants.chunkMassMaxKg, `${label} chunk mass ceiling constant`).toBe(CHUNK_MASS_MAX_KG)
         expect(beltState.payload?.constants.chunkVisualLifetimeMs, `${label} chunk visual lifetime constant`).toBe(CHUNK_VISUAL_LIFETIME_MS)
@@ -358,9 +448,8 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
             // Clear the intent oracle first: 'move_to_object' persists from the
             // previous dock, so a swallowed click would pass the assertion and
             // then hang the 240 s arrival poll (PR #934 feedback round).
-            await canvas.evaluate((element) => {
-                delete (element as HTMLCanvasElement).dataset.lastIntentKind
-            })
+            await page.getByTestId('playcanvas-canvas-widget').getByRole('button', { name: MMOOMM_STOP_BUTTON_NAME }).click()
+            await expect(canvas).toHaveAttribute('data-last-intent-kind', 'stop')
             const processedSeqBefore = Number((await canvas.getAttribute('data-last-processed-input-seq')) ?? 0)
             await page.getByTestId('playcanvas-canvas-widget').getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME }).click()
             await expect(canvas).toHaveAttribute('data-last-intent-kind', 'move_to_object', { timeout: 15_000 })
@@ -381,6 +470,9 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
         }
         await flyToBeltVicinity(`${label} first approach`)
 
+        for (const code of BELT_CODES) {
+            await expectMiningAsteroidVisible(page, code, `${label} ${code} visibility`)
+        }
         await selectAsteroidViaClick(page, 'AST-01', `${label} targeting`)
         const beltTargetOracles = await readMiningTargetOracles(page)
         expect(beltTargetOracles.targetCode, `${label} canvas target oracle`).toBe('AST-01')
@@ -397,8 +489,22 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
         expect(hudBeforeFire.usedKg, `${label} HUD cargo before the first fire`).toBeCloseTo(STARTING_ORE_KG, 1)
         expect(hudBeforeFire.capacityKg, `${label} HUD capacity matches the fixture maximum`).toBeCloseTo(MAX_CARGO_MASS_KG, 1)
 
-        const firstFire = await fireViaUi(page, { label })
-        expect(firstFire.status, `${label} UI fire must execute`).toBe(200)
+        const cooldownCsrfToken = await fetchCsrfToken(api)
+
+        // First commit a successful shot directly through the API. The browser
+        // has not recorded a client cooldown, so the next real toolbar click
+        // must reach the server and receive its authoritative rejection.
+        const firstFire = await fireViaApi(api, applicationId, { asteroidCode: 'AST-01' }, undefined, cooldownCsrfToken)
+        expect(firstFire.status, `${label} initial server fire must execute`).toBe(200)
+
+        const cooldownProbe = await fireViaUi(page, { expectedStatus: 409, label: `${label} English cooldown rejection` })
+        expect(cooldownProbe.payload?.code, `${label} English toolbar fire must be rejected by the server cooldown`).toBe('MINING_COOLDOWN')
+        await expectMiningError(page, 'The mining laser is recharging.', `${label} English cooldown message`)
+        await testInfo.attach('mmoomm-mining-cooldown-probe', {
+            body: JSON.stringify({ status: cooldownProbe.status, code: cooldownProbe.payload?.code ?? null }),
+            contentType: 'application/json'
+        })
+
         const firstShot = readFirePayload(firstFire.payload)
         const first = readChunkShot(firstShot)
         expect(firstShot.asteroid?.code, `${label} fire response asteroid`).toBe('AST-01')
@@ -432,7 +538,7 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
                     asteroidRemainingByCode: { 'AST-01': firstRemainder },
                     asteroidStatusByCode: { 'AST-01': 'Active' }
                 },
-                label: `${label} first UI fire (user A)`
+                label: `${label} first server fire (user A)`
             })
         )
         await withE2eDatabaseClient(async (dbClient: EconomyDatabaseClient) =>
@@ -452,26 +558,14 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
             })
         )
 
-        // ── d. Per-user cooldown: a rapid second shot is rejected, a shot after
-        // the cooldown window lands and decrements the remainder ──
-        const cooldownProbe = await fireViaApi(api, applicationId, { asteroidCode: 'AST-01' })
-        expect([200, 409], `${label} rapid second fire must cool down or land after the window`).toContain(cooldownProbe.status)
-        if (cooldownProbe.status === 409) {
-            expect(cooldownProbe.payload?.code, `${label} rapid fire error code`).toBe('MINING_COOLDOWN')
-        } else {
-            const probeShot = readChunkShot(readFirePayload(cooldownProbe.payload))
-            minedAst01Kg += probeShot.totalKg
-            totalMinedKg += probeShot.totalKg
-            ast01Remaining = Number(readFirePayload(cooldownProbe.payload).asteroid?.remainingQuantityKg)
-        }
-        await testInfo.attach('mmoomm-mining-cooldown-probe', {
-            body: JSON.stringify({ status: cooldownProbe.status, code: cooldownProbe.payload?.code ?? null }),
-            contentType: 'application/json'
-        })
-
-        await delay(MINING_COOLDOWN_MS + 100)
-        const spacedFire = await fireViaApi(api, applicationId, { asteroidCode: 'AST-01' })
+        // ── d. Per-user cooldown: the English toolbar request above must be
+        // 409; after the configured window the same visible control succeeds. ──
+        await delay(E2E_MINING_COOLDOWN_MS + 100)
+        const spacedFire = await fireViaUi(page, { label: `${label} fire after cooldown` })
         expect(spacedFire.status, `${label} fire after the cooldown window must execute`).toBe(200)
+        const fireButton = page.getByTestId('mining-fire-button')
+        await expect(fireButton, `${label} successful UI fire starts the client cooldown`).toBeDisabled()
+        await expect(fireButton, `${label} client cooldown is accessible in English`).toHaveAttribute('aria-label', 'Laser is recharging')
         const spacedShot = readFirePayload(spacedFire.payload)
         const spaced = readChunkShot(spacedShot)
         const spacedRemainder = Number(spacedShot.asteroid?.remainingQuantityKg)
@@ -522,7 +616,7 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
         // Idempotency: same key replays the stored response, same key with a
         // different asteroid conflicts. The block sits right after the spaced
         // series (PR #934 relocation), so wait out the shot cooldown first.
-        await delay(MINING_COOLDOWN_MS + 100)
+        await delay(E2E_MINING_COOLDOWN_MS + 100)
         const miningIdempotencyKey = createEconomyIdempotencyKey()
         const firstKeyedFire = await fireViaApi(api, applicationId, { asteroidCode: 'AST-05' }, miningIdempotencyKey)
         expect(firstKeyedFire.status, `${label} keyed fire must execute`).toBe(200)
@@ -587,7 +681,12 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
         // below all happen from this point.
         await flyToBeltVicinity(`${label} return to the belt`)
 
-        await fireViaUi(page, { expectedStatus: 409, label: `${label} fire with a full hold` })
+        // The previous keyed shot may have happened shortly before this flight;
+        // wait for the configured server cooldown so this proves the capacity
+        // rejection instead of an unrelated recharge response.
+        await delay(E2E_MINING_COOLDOWN_MS + 100)
+        const fullCargoFire = await fireViaUi(page, { expectedStatus: 409, label: `${label} fire with a full hold` })
+        expect(fullCargoFire.payload?.code, `${label} full-hold fire must fail for cargo capacity`).toBe('ECONOMY_CAPACITY_EXCEEDED')
         await expectMiningCapacityHint(page, `${label} capacity hint`)
         // The sell trade is station-gated (market radius): dock first, then the
         // hint action opens the canonical economy dialog for the sell loop.
@@ -605,7 +704,7 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
         await closeEconomyDialog(page, `${label} economy dialog after the sell`)
 
         await flyToBeltVicinity(`${label} return for the resumed mining`)
-        await delay(MINING_COOLDOWN_MS + 100)
+        await delay(E2E_MINING_COOLDOWN_MS + 100)
         const resumeFire = await fireViaApi(api, applicationId, { asteroidCode: 'AST-01' })
         expect(resumeFire.status, `${label} mining must resume after freeing the hold`).toBe(200)
         const resumeShot = readFirePayload(resumeFire.payload)
@@ -634,7 +733,7 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
                 if (cooldownRetries > 3) {
                     expect(fire.status, `${label} AST-02 cooldown must clear after retries`).toBe(200)
                 }
-                await delay(MINING_COOLDOWN_MS + 100)
+                await delay(E2E_MINING_COOLDOWN_MS + 100)
                 continue
             }
             if (fire.status === 409 && fire.payload?.code === 'ECONOMY_CAPACITY_EXCEEDED') {
@@ -660,7 +759,7 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
             totalMinedKg += chunkShot.totalKg
             ast02Remaining = shotRemainder
             landed += 1
-            await delay(MINING_COOLDOWN_MS + 100)
+            await delay(E2E_MINING_COOLDOWN_MS + 100)
         }
         expect(
             new Set(ast02ShotMasses).size,
@@ -716,7 +815,7 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
             ast03MinedKg += chunkShot.totalKg
             totalMinedKg += chunkShot.totalKg
             ast03Remaining = shotRemainder
-            await delay(MINING_COOLDOWN_MS + 100)
+            await delay(E2E_MINING_COOLDOWN_MS + 100)
         }
         expect(depleted, `${label} AST-03 must deplete within the guard budget`).toBe(true)
         expect(Math.round(ast03Remaining * 10) / 10, `${label} depleted asteroid remainder must reach zero`).toBe(0)
@@ -800,7 +899,9 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
             const sessionB = await createLoggedInBrowserContext(browser, userBCredentials)
             try {
                 await sessionB.page.goto(`/a/${applicationId}`)
+                await switchRuntimeLocaleThroughControl(sessionB.page, 'ru')
                 await openMmoommSpaceSection(sessionB.page)
+                await expect(sessionB.page.locator('html'), `${userBLabel} runtime locale`).toHaveAttribute('lang', 'ru')
                 await expectMiningBeltVisible(sessionB.page, `${userBLabel} belt`)
 
                 // B observes the SAME belt store of record: A's depletion and
@@ -818,22 +919,57 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
                 // the belt vicinity before firing against the shared store.
                 await flyMiningShipToPoint(sessionB.page, BELT_VICINITY_POINT, `${userBLabel} fly to the belt vicinity`)
                 await waitUntilMiningShipNear(sessionB.page, BELT_VICINITY_POINT, `${userBLabel} belt vicinity arrival`)
-                const fireB = await fireViaApi(apiB, applicationId, { asteroidCode: 'AST-01' })
+                await expectMiningAsteroidVisible(sessionB.page, 'AST-01', `${userBLabel} AST-01 visibility`)
+                await selectAsteroidViaClick(sessionB.page, 'AST-01', `${userBLabel} targeting AST-01`)
+
+                // Prepare the Russian runtime and target before arming the
+                // server cooldown. This proves a real RU toolbar rejection
+                // without a locale reload or long flight inside the window.
+                const apiFireB = await fireViaApi(apiB, applicationId, { asteroidCode: 'AST-01' })
+                expect(apiFireB.status, `${userBLabel} initial server fire must execute`).toBe(200)
+                const apiShotB = readFirePayload(apiFireB.payload)
+                const apiChunkShotB = readChunkShot(apiShotB)
+                const cooldownProbeB = await fireViaUi(sessionB.page, {
+                    expectedStatus: 409,
+                    label: `${userBLabel} Russian cooldown rejection`
+                })
+                expect(cooldownProbeB.payload?.code, `${userBLabel} toolbar fire must be rejected by the server cooldown`).toBe(
+                    'MINING_COOLDOWN'
+                )
+                await expectMiningError(sessionB.page, 'Добычный лазер перезаряжается.', `${userBLabel} Russian cooldown message`)
+                await sessionB.page.screenshot({ animations: 'disabled' }).then((screenshot) =>
+                    testInfo.attach('mmoomm-mining-russian-cooldown-error', {
+                        body: screenshot,
+                        contentType: 'image/png'
+                    })
+                )
+                await delay(E2E_MINING_COOLDOWN_MS + 100)
+
+                const fireB = await fireViaUi(sessionB.page, { label: `${userBLabel} visible fire against shared belt` })
                 expect(fireB.status, `${userBLabel} fire must execute against the shared belt`).toBe(200)
                 const shotB = readFirePayload(fireB.payload)
                 const chunkShotB = readChunkShot(shotB)
+                const fireButtonB = sessionB.page.getByTestId('mining-fire-button')
+                await expect(fireButtonB, `${userBLabel} successful UI fire starts the client cooldown`).toBeDisabled()
+                await expect(fireButtonB, `${userBLabel} client cooldown is accessible in Russian`).toHaveAttribute(
+                    'aria-label',
+                    'Лазер перезаряжается'
+                )
                 expect(Number(shotB.wallet?.balance), `${userBLabel} wallet must stay the own granted one`).toBeCloseTo(STARTING_BALANCE, 6)
                 expect(Number(shotB.cargo?.usedKg), `${userBLabel} cargo must only carry the own grant + own chunks`).toBeCloseTo(
-                    STARTING_ORE_KG + chunkShotB.totalKg,
+                    STARTING_ORE_KG + apiChunkShotB.totalKg + chunkShotB.totalKg,
                     1
                 )
                 const remainderB = Number(shotB.asteroid?.remainingQuantityKg)
 
-                // Shared belt: user A's snapshot shows B's decrement.
+                // User A stays on the same loaded runtime. A may already be close
+                // to cargo capacity, so the live convergence proof reads the
+                // shared belt state instead of forcing another fire.
+                await waitForBeltPoll(page, applicationId, `${label} live convergence poll`)
                 const beltStateAFresh = await fetchMiningStateViaApi(api, applicationId)
                 expect(
                     readBeltAsteroid(beltStateAFresh.payload, 'AST-01').remainingQuantityKg,
-                    `${label} user A's belt must reflect user B's fire`
+                    `${label} user A must observe user B's committed remainder`
                 ).toBeCloseTo(remainderB, 1)
 
                 await withE2eDatabaseClient(async (dbClient: MiningDatabaseClient) =>
@@ -841,11 +977,11 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
                         schemaName,
                         userId: userBId,
                         expected: {
-                            mineOperations: 1,
-                            mineQuantitySum: chunkShotB.totalKg,
-                            mineQuantityByAsteroid: { 'AST-01': chunkShotB.totalKg },
-                            inventoryFacts: 2,
-                            inventoryQuantityByCode: { [oreCode]: STARTING_ORE_KG + chunkShotB.totalKg },
+                            mineOperations: 2,
+                            mineQuantitySum: apiChunkShotB.totalKg + chunkShotB.totalKg,
+                            mineQuantityByAsteroid: { 'AST-01': apiChunkShotB.totalKg + chunkShotB.totalKg },
+                            inventoryFacts: 3,
+                            inventoryQuantityByCode: { [oreCode]: STARTING_ORE_KG + apiChunkShotB.totalKg + chunkShotB.totalKg },
                             asteroidRemainingByCode: { 'AST-01': remainderB }
                         },
                         label: `${userBLabel} own Mine rows only`
@@ -857,11 +993,11 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
                         userId: userBId,
                         expected: {
                             walletRows: 1,
-                            operations: 2,
+                            operations: 3,
                             walletFacts: 1,
-                            inventoryFacts: 2,
+                            inventoryFacts: 3,
                             walletFactAmountSum: STARTING_BALANCE,
-                            inventoryQuantityByCode: { [oreCode]: STARTING_ORE_KG + chunkShotB.totalKg }
+                            inventoryQuantityByCode: { [oreCode]: STARTING_ORE_KG + apiChunkShotB.totalKg + chunkShotB.totalKg }
                         },
                         label: `${userBLabel} isolated wallet/cargo store`
                     })
@@ -935,10 +1071,12 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
         const manualAcceptance = {
             flightRegression:
                 'Covered by the existing snapshot-import-mmoomm-app-runtime.spec.ts flight/multi-ship matrix — intentionally not duplicated here.',
-            miningBeltPlacement: MINING_SCREENSHOT_VIEWPORTS.map(
-                (viewport) =>
-                    `${viewport.width}x${viewport.height}: belt canvas + mining HUD + fire toolbar screenshots attached (EN and RU), no page-level horizontal overflow`
-            ),
+            miningBeltPlacement: {
+                screenshotViewports: [MINING_DOCS_VIEWPORT_NAME],
+                overflowViewports: MINING_SCREENSHOT_VIEWPORTS.map((viewport) => `${viewport.width}x${viewport.height}`),
+                locales: ['en', 'ru'],
+                note: 'Stage screenshots are attached at desktop-1920; every listed viewport is asserted free of page-level horizontal overflow.'
+            },
             localesSpotCheck: ['en', 'ru'],
             exercisedErrorCodes: [
                 'MINING_INVALID_TARGET',
@@ -969,6 +1107,13 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
         })
 
         // Console hygiene across the whole journey (runtime-spec ignore list).
-        expect(issues, `${label} browser regression issues: ${JSON.stringify(issues.slice(0, 8))}`).toEqual([])
+        expect(
+            browserRegression.loadedBrowserAdapterUrls.size,
+            `${label} must load the immutable PlayCanvas browser adapter`
+        ).toBeGreaterThan(0)
+        expect(
+            browserRegression.issues,
+            `${label} browser regression issues: ${JSON.stringify(browserRegression.issues.slice(0, 8))}`
+        ).toEqual([])
     })
 })

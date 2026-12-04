@@ -140,7 +140,7 @@ export function useMarketingWidgetBindingDialog(props: MarketingWidgetBindingDia
     useEffect(() => {
         if (!open) {
             autoDuplicateIdentityRef.current = null
-            setDraftBindings({})
+            setDraftBindings((current) => (Object.keys(current).length === 0 ? current : {}))
             setHydratedIdentity('')
             setSaveError(false)
             setAttemptedSubmit(false)
@@ -158,7 +158,7 @@ export function useMarketingWidgetBindingDialog(props: MarketingWidgetBindingDia
             setDraftBindings(bindings)
             setHydratedIdentity(identity)
         }
-    }, [bindingQuery.data, hydratedIdentity, identity, initialBindingSlotKey, open, placementId, slotSignature, slots])
+    }, [bindingQuery.data, hydratedIdentity, identity, initialBindingSlotKey, open, placementId, slotSignature])
 
     useEffect(() => {
         setActiveSlotKey(initialBindingSlotKey)

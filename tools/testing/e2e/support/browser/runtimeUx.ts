@@ -32,6 +32,7 @@ export type RuntimeUxViewport = {
 export type RuntimeUxViewportMatrixOptions = {
     viewports?: RuntimeUxViewport[]
     beforeEachViewport?: (viewport: RuntimeUxViewport) => Promise<void>
+    afterEachViewport?: (viewport: RuntimeUxViewport) => Promise<void>
     restoreViewport?: boolean
 }
 
@@ -359,9 +360,9 @@ export async function expectSemanticFieldControls(dialog: Locator, contract: Sem
 export async function expectLocalizedValidation(
     surface: Locator,
     locale: 'en' | 'ru',
-    options: { label?: string; forbiddenPatterns?: RegExp[] } = {}
+    options: { label?: string; forbiddenPatterns?: RegExp[]; requireMessage?: boolean } = {}
 ): Promise<void> {
-    const { label = 'Localized validation surface', forbiddenPatterns = [] } = options
+    const { label = 'Localized validation surface', forbiddenPatterns = [], requireMessage = false } = options
     const text = await readVisibleText(surface)
     const defaultForbidden =
         locale === 'ru'
@@ -381,6 +382,9 @@ export async function expectLocalizedValidation(
                 .map((node) => node.textContent?.trim() ?? '')
                 .filter(Boolean)
         )
+    if (requireMessage) {
+        expect(messages, `${label} must render at least one visible validation message`).not.toEqual([])
+    }
     for (const message of messages) {
         if (locale === 'ru' && (!CYRILLIC_TEXT_PATTERN.test(message) || matchesPattern(ENGLISH_VALIDATION_FALLBACK_PATTERN, message))) {
             matches.push(ENGLISH_VALIDATION_FALLBACK_PATTERN)
@@ -768,7 +772,7 @@ export async function expectRuntimeUxViewportMatrix(
     label: string,
     options: RuntimeUxViewportMatrixOptions = {}
 ): Promise<void> {
-    const { viewports = RUNTIME_UX_VIEWPORT_MATRIX, beforeEachViewport, restoreViewport = true } = options
+    const { viewports = RUNTIME_UX_VIEWPORT_MATRIX, beforeEachViewport, afterEachViewport, restoreViewport = true } = options
     const originalViewport = page.viewportSize()
 
     try {
@@ -777,6 +781,7 @@ export async function expectRuntimeUxViewportMatrix(
             await waitForLayoutFrame(page)
             await beforeEachViewport?.(viewport)
             await expectNoPageHorizontalOverflow(page, `${label} at ${viewport.name} ${viewport.width}x${viewport.height}`)
+            await afterEachViewport?.(viewport)
         }
     } finally {
         if (restoreViewport && originalViewport) {
@@ -784,6 +789,24 @@ export async function expectRuntimeUxViewportMatrix(
             await waitForLayoutFrame(page)
         }
     }
+}
+
+export type RuntimeBoundingBox = { x: number; y: number; width: number; height: number }
+
+export const runtimeBoundingBoxesOverlap = (left: RuntimeBoundingBox, right: RuntimeBoundingBox): boolean => {
+    const overlapWidth = Math.min(left.x + left.width, right.x + right.width) - Math.max(left.x, right.x)
+    const overlapHeight = Math.min(left.y + left.height, right.y + right.height) - Math.max(left.y, right.y)
+    return overlapWidth > 1 && overlapHeight > 1
+}
+
+export async function expectLocatorsDoNotOverlap(first: Locator, second: Locator, label: string): Promise<void> {
+    await expect(first, `${label}: first element`).toBeVisible()
+    await expect(second, `${label}: second element`).toBeVisible()
+    const [firstBox, secondBox] = await Promise.all([first.boundingBox(), second.boundingBox()])
+    expect(firstBox, `${label}: first bounding box`).not.toBeNull()
+    expect(secondBox, `${label}: second bounding box`).not.toBeNull()
+    if (!firstBox || !secondBox) return
+    expect(runtimeBoundingBoxesOverlap(firstBox, secondBox), `${label}: elements must not overlap`).toBe(false)
 }
 
 export async function expectElementFitsViewport(page: Page, testId: string, label: string): Promise<void> {

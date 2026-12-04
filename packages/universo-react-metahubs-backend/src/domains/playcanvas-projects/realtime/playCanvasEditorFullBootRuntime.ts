@@ -7,6 +7,7 @@ import type { DbExecutor } from '../../../utils'
 import { ensureMetahubAccess } from '../../shared/guards'
 import { MetahubSchemaService } from '../../metahubs/services/MetahubSchemaService'
 import { PlayCanvasProjectsService } from '../services/PlayCanvasProjectsService'
+import { createInFlightEditorAssetDocumentIndexLoader } from './inFlightEditorAssetDocumentIndex'
 
 export interface PlayCanvasEditorFullBootRuntimeDeps {
     server: HttpServer
@@ -25,8 +26,10 @@ const createAuthorizedService = async (
 
 export const attachMetahubPlayCanvasEditorFullBootRuntime = (
     deps: PlayCanvasEditorFullBootRuntimeDeps
-): PlayCanvasEditorRealtimeRuntimeHandle =>
-    attachPlayCanvasEditorFullBootRuntime({
+): PlayCanvasEditorRealtimeRuntimeHandle => {
+    const loadInFlightAssetDocumentIndex = createInFlightEditorAssetDocumentIndexLoader()
+
+    return attachPlayCanvasEditorFullBootRuntime({
         server: deps.server,
         tokenService: deps.tokenService,
         authorize: async (claims) => {
@@ -36,9 +39,17 @@ export const attachMetahubPlayCanvasEditorFullBootRuntime = (
             await createAuthorizedService(deps, { userId: claims.userId, metahubId: claims.metahubId })
         },
         documentPort: {
+            withSceneDocumentReadLock: async (input, work) => {
+                const service = await createAuthorizedService(deps, input)
+                return service.withEditorRealtimeSceneReadLock(input.metahubId, input.projectId, work)
+            },
             loadDocument: async (input) => {
                 const service = await createAuthorizedService(deps, input)
                 return service.loadEditorRealtimeDocument(input)
+            },
+            loadAssetDocuments: async (input) => {
+                const service = await createAuthorizedService(deps, input)
+                return service.loadEditorRealtimeAssetDocuments(input)
             },
             persistDocument: async (input) => {
                 const service = await createAuthorizedService(deps, input)
@@ -53,6 +64,31 @@ export const attachMetahubPlayCanvasEditorFullBootRuntime = (
                 return service.listEditorCompatibilityAssetDocuments(input.metahubId, input.projectId, input.userId, {
                     sceneId: input.sceneId
                 })
+            },
+            listExistingAssetDocumentIds: async (input) => {
+                const service = await createAuthorizedService(deps, input)
+                return service.listExistingEditorAssetDocumentIds(input.metahubId, input.projectId, input.userId, input.documentIds, {
+                    sceneId: input.sceneId,
+                    resolveCompatibilityAssetDocumentIds: async () =>
+                        loadInFlightAssetDocumentIndex(
+                            {
+                                metahubId: input.metahubId,
+                                projectId: input.projectId,
+                                sceneId: input.sceneId ?? null,
+                                userId: input.userId
+                            },
+                            async () => {
+                                const assets = await service.listEditorCompatibilityAssetDocuments(
+                                    input.metahubId,
+                                    input.projectId,
+                                    input.userId,
+                                    { sceneId: input.sceneId }
+                                )
+                                return assets.map(({ id }) => id)
+                            }
+                        )
+                })
             }
         }
     })
+}

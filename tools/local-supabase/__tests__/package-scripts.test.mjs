@@ -42,13 +42,17 @@ describe('local Supabase package scripts', () => {
 
         expect(allcleanScript).toContain('pnpm supabase:local:start:minimal')
         expect(allcleanScript).toContain('pnpm doctor:local-supabase')
+        expect(allcleanScript).toContain('pnpm clean:all')
+        expect(allcleanScript).toContain('pnpm install')
+        expect(allcleanScript).toContain('pnpm build')
         expect(allcleanScript).toContain('_FORCE_DATABASE_RESET=true')
-        expect(allcleanScript).toContain('UNIVERSO_FRONTEND_ENV_FILE=packages/universo-react-core-frontend/.env.local-supabase')
+        expect(allcleanScript).toContain('UNIVERSO_ENV_FILE=.env.local-supabase')
+        expect(allcleanScript).not.toContain('startMmoommLocalSupabase')
         expect(allcleanScript).not.toContain(legacyCoreFrontendBasePath)
-        expect(allcleanScript.indexOf('pnpm supabase:local:start:minimal')).toBeLessThan(
-            allcleanScript.indexOf('pnpm doctor:local-supabase')
+
+        expect(rootPackageJson.scripts['start:mmoomm:allclean:local-supabase:minimal']).toBe(
+            'node tools/startMmoommLocalSupabase.mjs --clean --reset-database'
         )
-        expect(allcleanScript.indexOf('pnpm doctor:local-supabase')).toBeLessThan(allcleanScript.indexOf('pnpm clean:all'))
     })
 
     it('keeps local E2E commands behind the E2E profile doctor', () => {
@@ -65,6 +69,14 @@ describe('local Supabase package scripts', () => {
         expect(buildScript).not.toContain(legacyCoreFrontendBasePath)
         expect(smokeScript).not.toContain(legacyCoreFrontendBasePath)
         expect(buildScript.indexOf('pnpm supabase:e2e:start:minimal')).toBeLessThan(buildScript.indexOf('pnpm env:e2e:local-supabase'))
+    })
+
+    it('limits the MMOOMM runtime shortcut to the runtime browser spec', () => {
+        const script = rootPackageJson.scripts['test:e2e:mmoomm-app-runtime:local-supabase']
+
+        expect(script).toContain('tools/testing/e2e/specs/flows/snapshot-import-mmoomm-app-runtime.spec.ts')
+        expect(script).toContain('--project chromium')
+        expect(script).not.toContain('--grep imported MMOOMM app snapshot')
     })
 
     it('starts Supabase through the localhost-bound Docker network', () => {

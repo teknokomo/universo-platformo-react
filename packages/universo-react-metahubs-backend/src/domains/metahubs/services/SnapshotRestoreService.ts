@@ -68,6 +68,10 @@ import {
     type StalePlayCanvasProjectFileCandidate
 } from '../../playcanvas-projects/services/PlayCanvasProjectSnapshotService'
 import {
+    projectPlayCanvasRuntimeManifestsInSnapshot,
+    type PlayCanvasRuntimeManifestMetadataNormalizer
+} from '../../playcanvas-projects/services/playCanvasRuntimeManifestMetadata'
+import {
     createSnapshotRestoreExecutor,
     ensureSnapshotRestoreObjectSystemComponentsSeed,
     normalizeSnapshotRestoreDatabase,
@@ -216,30 +220,46 @@ export class SnapshotRestoreService {
     private readonly playCanvasProjectFileService: PlayCanvasProjectFileService
     private readonly playCanvasProjectSnapshotService: PlayCanvasProjectSnapshotService
     private readonly createScopedPlayCanvasProjectSnapshotService: (executor: DbExecutor) => PlayCanvasProjectSnapshotService
+    private readonly normalizeRuntimeManifestMetadata?: PlayCanvasRuntimeManifestMetadataNormalizer
 
     constructor(
         database: SnapshotRestoreDatabaseInput,
         schemaName: string,
         moduleSourceFileService = new ModuleSourceFileService(),
         playCanvasProjectFileService = new PlayCanvasProjectFileService(),
-        playCanvasProjectSnapshotService?: PlayCanvasProjectSnapshotService
+        playCanvasProjectSnapshotService?: PlayCanvasProjectSnapshotService,
+        normalizeRuntimeManifestMetadata?: PlayCanvasRuntimeManifestMetadataNormalizer
     ) {
         this.database = normalizeSnapshotRestoreDatabase(database)
         this.schemaName = schemaName
         this.moduleSourceFileService = moduleSourceFileService
         this.playCanvasProjectFileService = playCanvasProjectFileService
+        this.normalizeRuntimeManifestMetadata = normalizeRuntimeManifestMetadata
         const schemaService = {
             ensureSchema: async () => schemaName
         } as unknown as MetahubSchemaService
         this.playCanvasProjectSnapshotService =
             playCanvasProjectSnapshotService ??
-            new PlayCanvasProjectSnapshotService(this.database.executor, schemaService, playCanvasProjectFileService)
+            new PlayCanvasProjectSnapshotService(
+                this.database.executor,
+                schemaService,
+                playCanvasProjectFileService,
+                normalizeRuntimeManifestMetadata
+            )
         this.createScopedPlayCanvasProjectSnapshotService = playCanvasProjectSnapshotService
             ? () => this.playCanvasProjectSnapshotService
-            : (executor) => new PlayCanvasProjectSnapshotService(executor, schemaService, playCanvasProjectFileService)
+            : (executor) =>
+                  new PlayCanvasProjectSnapshotService(
+                      executor,
+                      schemaService,
+                      playCanvasProjectFileService,
+                      normalizeRuntimeManifestMetadata
+                  )
     }
 
     async restoreFromSnapshot(metahubId: string, snapshot: MetahubSnapshot, userId: string): Promise<void> {
+        snapshot = projectPlayCanvasRuntimeManifestsInSnapshot(snapshot, this.normalizeRuntimeManifestMetadata).snapshot
+
         // Validate template-specific layout data before any destructive table
         // replacement. Dashboard snapshots keep their existing restore rules.
         validateSnapshotLayoutIdentities(snapshot)
@@ -264,6 +284,7 @@ export class SnapshotRestoreService {
             await this.database.transaction(async (trx) => {
                 await withSnapshotRestoreAdvisoryLock(trx, lifecycleLockKey, async (transactionExecutor) => {
                     const scopedPlayCanvasProjectSnapshotService = this.createScopedPlayCanvasProjectSnapshotService(transactionExecutor)
+                    await this.recoverSnapshotRestorePlayCanvasFiles(metahubId, transactionExecutor, scopedPlayCanvasProjectSnapshotService)
                     stalePlayCanvasFileCandidates = shouldRestorePlayCanvasProjects
                         ? await scopedPlayCanvasProjectSnapshotService.collectStoredLocalFileCandidates(metahubId, this.schemaName)
                         : new Map<string, StalePlayCanvasProjectFileCandidate>()
@@ -324,7 +345,7 @@ export class SnapshotRestoreService {
             })
         } catch (error) {
             try {
-                await withAdvisoryLock(this.database.executor, lifecycleLockKey, async () => {
+                await withAdvisoryLock(this.database.executor, lifecycleLockKey, async (cleanupExecutor) => {
                     for (const backup of restoredModuleSourceBackups.reverse()) {
                         try {
                             if (!(await this.isCurrentRestoredModuleSource(metahubId, backup))) {
@@ -355,40 +376,12 @@ export class SnapshotRestoreService {
                             })
                         }
                     }
-                    for (const backup of restoredPlayCanvasFileBackups.reverse()) {
-                        try {
-                            if (!(await this.isCurrentRestoredPlayCanvasFile(metahubId, backup))) {
-                                continue
-                            }
-                            if (backup.previousContent === null) {
-                                await this.playCanvasProjectFileService.delete(
-                                    { metahubId, branchSlug: this.schemaName },
-                                    backup.sourcePath,
-                                    {
-                                        expectedCurrentChecksum: backup.writtenChecksum
-                                    }
-                                )
-                            } else {
-                                const current = await this.playCanvasProjectFileService.stat(
-                                    { metahubId, branchSlug: this.schemaName },
-                                    backup.sourcePath
-                                )
-                                if (!current.exists || current.checksum !== backup.writtenChecksum) continue
-                                await this.playCanvasProjectFileService.write(
-                                    { metahubId, branchSlug: this.schemaName },
-                                    backup.sourcePath,
-                                    backup.previousContent,
-                                    { expectedCurrentChecksum: backup.writtenChecksum, mime: backup.mime }
-                                )
-                            }
-                        } catch (rollbackError) {
-                            log.warn('Failed to roll back PlayCanvas project file during snapshot restore rollback', {
-                                code: 'SNAPSHOT_RESTORE_PLAYCANVAS_FILE_ROLLBACK_FAILED',
-                                errorCode: getSafeErrorCode(rollbackError),
-                                resource: 'playcanvas-project-file'
-                            })
-                        }
-                    }
+                    await this.recoverSnapshotRestorePlayCanvasFiles(
+                        metahubId,
+                        cleanupExecutor,
+                        this.createScopedPlayCanvasProjectSnapshotService(cleanupExecutor),
+                        restoredPlayCanvasFileBackups
+                    )
                 })
             } catch (rollbackLockError) {
                 log.warn('Failed to acquire PlayCanvas lifecycle lock for snapshot restore rollback', {
@@ -400,8 +393,19 @@ export class SnapshotRestoreService {
             throw error
         }
 
-        if (staleModuleSourceCandidates.size > 0 || stalePlayCanvasFileCandidates.size > 0 || restoredPlayCanvasFileBackups.length > 0) {
+        if (
+            shouldRestorePlayCanvasProjects ||
+            staleModuleSourceCandidates.size > 0 ||
+            stalePlayCanvasFileCandidates.size > 0 ||
+            restoredPlayCanvasFileBackups.length > 0
+        ) {
             await withAdvisoryLock(this.database.executor, lifecycleLockKey, async (cleanupExecutor) => {
+                await this.recoverSnapshotRestorePlayCanvasFiles(
+                    metahubId,
+                    cleanupExecutor,
+                    this.createScopedPlayCanvasProjectSnapshotService(cleanupExecutor),
+                    restoredPlayCanvasFileBackups
+                )
                 if (staleModuleSourceCandidates.size > 0) {
                     await this.deleteStaleModuleSourceFiles(metahubId, staleModuleSourceCandidates, cleanupExecutor)
                 }
@@ -466,16 +470,20 @@ export class SnapshotRestoreService {
         return this.isCurrentSourceChecksum(metahubId, backup.sourcePath, backup.writtenChecksum)
     }
 
-    private async isCurrentRestoredPlayCanvasFile(metahubId: string, backup: RestoredPlayCanvasProjectFileBackup): Promise<boolean> {
-        try {
-            const current = await this.playCanvasProjectFileService.read({ metahubId, branchSlug: this.schemaName }, backup.sourcePath)
-            return current.checksum === backup.writtenChecksum
-        } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-                return false
-            }
-            throw error
-        }
+    private async recoverSnapshotRestorePlayCanvasFiles(
+        metahubId: string,
+        executor: DbExecutor,
+        snapshotService: PlayCanvasProjectSnapshotService,
+        restoredFiles: readonly RestoredPlayCanvasProjectFileBackup[] = []
+    ): Promise<void> {
+        await this.playCanvasProjectFileService.recoverSnapshotRestoreWrites(
+            { metahubId, branchSlug: this.schemaName },
+            async (sourcePath) => {
+                const references = await snapshotService.collectCurrentLocalFileReferences(this.schemaName, [sourcePath], executor)
+                return references.get(sourcePath) ?? []
+            },
+            restoredFiles.map((file) => file.recoveryOperationId)
+        )
     }
 
     private async deleteStalePlayCanvasProjectFiles(

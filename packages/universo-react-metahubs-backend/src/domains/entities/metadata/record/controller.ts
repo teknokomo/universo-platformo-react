@@ -12,14 +12,14 @@ import { prepareRecordCopy } from '../../../metahubs/services/recordCopy'
 
 const createRecordSchema = z
     .object({
-        data: z.record(z.unknown()),
+        data: z.record(z.string(), z.unknown()),
         sortOrder: z.number().int().optional()
     })
     .strict()
 
 const updateRecordSchema = z
     .object({
-        data: z.record(z.unknown()).optional(),
+        data: z.record(z.string(), z.unknown()).optional(),
         sortOrder: z.number().int().optional(),
         expectedVersion: z.number().int().positive().optional()
     })

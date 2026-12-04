@@ -9,6 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const srcDir = path.resolve(__dirname, 'src')
 const utilsOptimisticCrudSrcFile = path.resolve(__dirname, '../universo-react-utils/src/optimisticCrud.ts')
 const modulesEngineSrcFile = path.resolve(__dirname, '../universo-react-modules-engine/src/index.ts')
+const playcanvasHostSrcFile = path.resolve(__dirname, '../universo-react-playcanvas-host/src/index.ts')
 const tsconfigAliases = loadTsconfigAliases(path.resolve(__dirname, 'tsconfig.json'), __dirname)
 const coverageEnabled = process.env.VITEST_COVERAGE !== 'false'
 const enforceCoverageThresholds = process.env.VITEST_ENFORCE_COVERAGE === 'true'
@@ -21,12 +22,17 @@ export default mergeConfig(
             alias: {
                 '@universo-react/utils/optimistic-crud': utilsOptimisticCrudSrcFile,
                 '@universo-react/modules-engine': modulesEngineSrcFile,
+                '@universo-react/playcanvas-host': playcanvasHostSrcFile,
                 ...tsconfigAliases,
                 '@': srcDir
             }
         },
         test: {
             globals: true,
+            // The MUI workspace suites are CPU- and memory-heavy. Parallel files
+            // starve happy-dom and turn otherwise valid interactions into timeouts.
+            fileParallelism: false,
+            maxWorkers: 1,
             include: ['src/**/*.{test,spec}.{ts,tsx}'],
             exclude: ['dist/**', 'node_modules/**'],
             coverage: {

@@ -2,12 +2,14 @@ import type { Request, Response, NextFunction } from 'express'
 import type { Knex } from 'knex'
 import {
     convertPgBindings,
+    createKnexExecutor,
     createRlsExecutor,
     releaseKnexConnection,
     runInRlsOperationScope,
     type RlsOperationScope
 } from '@universo-react/database'
 import { buildSetLocalStatementTimeoutSql } from '@universo-react/utils/database'
+import type { DbTransactionOutcome } from '@universo-react/utils/database'
 import {
     createDbSession,
     createRequestDbContext,
@@ -30,6 +32,15 @@ const REQUEST_STATEMENT_TIMEOUT_MS = 30_000
 const isRetryableRlsSetupError = (error: unknown): boolean => {
     const message = error instanceof Error ? error.message : String(error)
     return message.includes('current transaction is aborted') || message.includes('savepoint')
+}
+
+function combineCleanupErrors(message: string, errors: unknown[]): unknown {
+    if (errors.length === 1) return errors[0]
+    const combined = new Error(message) as Error & { failures: unknown[] }
+    combined.name = 'AggregateError'
+    combined.failures = errors
+    if (errors[0] instanceof Error) (combined as Error & { cause?: unknown }).cause = errors[0]
+    return combined
 }
 
 const logRlsDebug = (message: string, payload?: unknown): void => {
@@ -75,7 +86,7 @@ export function createEnsureAuthWithRls(options: EnsureAuthWithRlsOptions) {
         const requestPath = (req.originalUrl || req.url || req.path).split('?')[0]
 
         // Public endpoints must remain accessible without authentication.
-        if (isWhitelistedApiPath(requestPath)) {
+        if (isWhitelistedApiPath(requestPath, req.method)) {
             logRlsDebug('[RLS] Whitelisted request - skipping auth/RLS', { method: req.method })
             next()
             return
@@ -125,6 +136,7 @@ export function createEnsureAuthWithRls(options: EnsureAuthWithRlsOptions) {
             let setupInProgress = true
             let requestContextReady = false
             let requestOperationScope: RlsOperationScope | undefined
+            let requestTransactionOutcome: DbTransactionOutcome | undefined
             let pendingCleanupMode: 'commit' | 'rollback' | null = null
             let responseFinished = false
             let cleanupPromise: Promise<void> | null = null
@@ -178,6 +190,7 @@ export function createEnsureAuthWithRls(options: EnsureAuthWithRlsOptions) {
                     let finalizationFailed = false
                     let finalizationError: unknown
                     let discardConnection = false
+                    let outerOutcome = requestTransactionOutcome ?? { status: 'unknown' as const }
 
                     if (connection) {
                         try {
@@ -189,15 +202,21 @@ export function createEnsureAuthWithRls(options: EnsureAuthWithRlsOptions) {
                                 if (finalizationMode === 'commit') {
                                     logRlsDebug('[RLS] Committing request transaction', { method: req.method })
                                     await knex.raw('COMMIT').connection(connection)
+                                    outerOutcome = { status: 'committed' }
                                 } else {
                                     logRlsDebug('[RLS] Rolling back request transaction', { method: req.method })
                                     await knex.raw('ROLLBACK').connection(connection)
+                                    outerOutcome = {
+                                        status: 'rolled_back',
+                                        ...(requestTransactionAborted ? { error: requestTransactionFailure } : {})
+                                    }
                                 }
                                 transactionFinalized = true
                             }
                         } catch (transactionError) {
                             finalizationFailed = true
                             finalizationError = transactionError
+                            outerOutcome = { status: 'unknown', error: transactionError }
                             if (finalizationMode === 'commit') {
                                 console.warn('[RLS] COMMIT failed, attempting ROLLBACK', {
                                     method: req.method,
@@ -207,6 +226,14 @@ export function createEnsureAuthWithRls(options: EnsureAuthWithRlsOptions) {
                                     await knex.raw('ROLLBACK').connection(connection)
                                     transactionFinalized = true
                                 } catch (rollbackError) {
+                                    outerOutcome = {
+                                        status: 'unknown',
+                                        error: combineCleanupErrors('COMMIT and fallback ROLLBACK failed', [
+                                            transactionError,
+                                            rollbackError
+                                        ])
+                                    }
+                                    finalizationError = outerOutcome.error
                                     // The failed COMMIT and failed fallback ROLLBACK leave transaction
                                     // state unknown, so this connection must never re-enter the pool.
                                     discardConnection = true
@@ -227,12 +254,46 @@ export function createEnsureAuthWithRls(options: EnsureAuthWithRlsOptions) {
                             logRlsDebug('[RLS] Releasing pinned connection', { method: req.method })
                             await releasePinnedConnection(connection, discardConnection)
                         } catch (err) {
-                            console.error('[RLS] Error releasing connection', {
-                                method: req.method,
-                                errorType: err instanceof Error ? err.name : typeof err
-                            })
+                            if (outerOutcome.status === 'committed') {
+                                // COMMIT already succeeded. A pool release failure must not
+                                // turn a completed mutation into an HTTP 500 and invite a
+                                // client retry that can duplicate the committed operation.
+                                console.error('[RLS] Error releasing connection after confirmed commit', {
+                                    method: req.method,
+                                    errorType: err instanceof Error ? err.name : typeof err
+                                })
+                            } else {
+                                const priorFinalizationError = finalizationError
+                                finalizationFailed = true
+                                finalizationError = combineCleanupErrors('Transaction connection release failed', [
+                                    ...(priorFinalizationError !== undefined ? [priorFinalizationError] : []),
+                                    err
+                                ])
+                                console.error('[RLS] Error releasing connection', {
+                                    method: req.method,
+                                    errorType: err instanceof Error ? err.name : typeof err
+                                })
+                            }
                         }
                         connection = null
+                    }
+
+                    requestTransactionOutcome = outerOutcome
+                    if (requestOperationScope) {
+                        try {
+                            await requestOperationScope.finalizeTransactionOutcome({
+                                ...outerOutcome,
+                                ...(requestOperationScope.hasTransactionOutcomeHooks()
+                                    ? { recoveryExecutor: createKnexExecutor(knex) }
+                                    : {})
+                            })
+                        } catch (hookError) {
+                            finalizationFailed = true
+                            finalizationError = combineCleanupErrors('Request transaction outcome hooks failed', [
+                                ...(finalizationError !== undefined ? [finalizationError] : []),
+                                hookError
+                            ])
+                        }
                     }
                     delete (req as RequestWithDbContext).dbContext
                     if (finalizationFailed) throw finalizationError ?? new Error('RLS request transaction finalization failed')
@@ -403,6 +464,7 @@ export function createEnsureAuthWithRls(options: EnsureAuthWithRlsOptions) {
                         /* best-effort */
                     }
                     transactionFinalized = rollbackSucceeded
+                    requestTransactionOutcome = rollbackSucceeded ? { status: 'rolled_back', error } : { status: 'unknown', error }
                     try {
                         await releasePinnedConnection(connection, !rollbackSucceeded)
                     } catch {

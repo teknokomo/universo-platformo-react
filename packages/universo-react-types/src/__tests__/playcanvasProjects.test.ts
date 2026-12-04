@@ -4,8 +4,6 @@ import {
     PLAYCANVAS_EDITOR_PACKAGE_NAME,
     PLAYCANVAS_PROJECT_FILE_BASE64_MAX_CHARS,
     PLAYCANVAS_PROJECT_FILE_ROOT,
-    MMOOMM_VISUAL_LAB_MAX_LOW_POLY_BANDS,
-    normalizeMmoommRuntimeMetadata,
     playCanvasProjectMetadataSchema,
     playCanvasProjectParsedAttributesSchema,
     playCanvasProjectPayloadSchema,
@@ -145,101 +143,6 @@ describe('PlayCanvas project contracts', () => {
         expect(isPortablePlayCanvasScriptDataUrl('data:text/javascript;base64,ZXhwb3J0IGNvbnN0IHg9MQ==')).toBe(true)
         expect(isPortablePlayCanvasScriptDataUrl('data:application/javascript;base64,ZXhwb3J0IGNvbnN0IHg9MQ==')).toBe(false)
         expect(isPortablePlayCanvasScriptDataUrl('data:application/json;base64,eyJ4IjoxfQ==')).toBe(false)
-    })
-
-    it('normalizes MMOOMM visual lab runtime metadata and strips authoring-only fields', () => {
-        const parsed = normalizeMmoommRuntimeMetadata({
-            visualLab: {
-                projectRole: 'visual-linkup-lab',
-                variantCount: 1,
-                objectTypes: ['ship'],
-                internalEditorPath: 'playcanvas-projects/private/scene.json',
-                objects: [
-                    {
-                        id: 'ship-core',
-                        name: 'Linkup Lab 01 ship Core',
-                        variant: 'white-link-halo',
-                        family: 'softWhiteLinkup',
-                        objectType: 'ship',
-                        primitive: 'box',
-                        position: { x: 0, y: 0, z: 0 },
-                        scale: { x: 5, y: 1.5, z: 1.2 },
-                        coreOpacity: 0.55,
-                        glowColor: { r: 0.15, g: 0.85, b: 1 },
-                        glowOpacity: 0.16,
-                        shellScale: 1.1,
-                        lowPolyBands: MMOOMM_VISUAL_LAB_MAX_LOW_POLY_BANDS,
-                        storageRoot: 'playcanvas-projects/private'
-                    }
-                ]
-            }
-        })
-
-        expect(parsed?.visualLab?.objects[0].lowPolyBands).toBe(MMOOMM_VISUAL_LAB_MAX_LOW_POLY_BANDS)
-        expect(parsed?.visualLab).not.toHaveProperty('internalEditorPath')
-        expect(parsed?.visualLab?.objects[0]).not.toHaveProperty('storageRoot')
-    })
-
-    it('keeps the authored camera role in MMOOMM runtime scene metadata', () => {
-        const parsed = normalizeMmoommRuntimeMetadata({
-            scene: {
-                controlledObjectId: 'ship',
-                targetObjectId: 'station',
-                objects: [
-                    {
-                        id: 'ship',
-                        position: { x: 0, y: 0, z: 0 },
-                        scale: { x: 12, y: 4, z: 4 },
-                        selectable: true
-                    },
-                    {
-                        id: 'station',
-                        position: { x: 72, y: 0, z: -48 },
-                        scale: { x: 48, y: 16, z: 16 },
-                        selectable: true,
-                        guard: true
-                    },
-                    {
-                        id: 'camera',
-                        role: 'camera',
-                        position: { x: 0, y: 28, z: 48 },
-                        scale: { x: 1, y: 1, z: 1 },
-                        selectable: false
-                    }
-                ]
-            }
-        })
-
-        expect(parsed?.scene?.objects?.find((object) => object.id === 'camera')).toMatchObject({ role: 'camera' })
-    })
-
-    it('rejects unbounded MMOOMM visual lab geometry metadata', () => {
-        const parsed = normalizeMmoommRuntimeMetadata({
-            visualLab: {
-                projectRole: 'visual-linkup-lab',
-                variantCount: 1,
-                objectTypes: ['rockAsteroid'],
-                objects: [
-                    {
-                        id: 'rock-core',
-                        name: 'Linkup Lab 01 rockAsteroid Core',
-                        variant: 'lowpoly-radar',
-                        family: 'lowPolyRetrowave',
-                        objectType: 'rockAsteroid',
-                        primitive: 'sphere',
-                        position: { x: 0, y: 0, z: 0 },
-                        scale: { x: 2, y: 2, z: 2 },
-                        coreOpacity: 0.5,
-                        glowColor: { r: 1, g: 0.58, b: 0.18 },
-                        glowOpacity: 0.14,
-                        shellScale: 1.12,
-                        lowPolyBands: MMOOMM_VISUAL_LAB_MAX_LOW_POLY_BANDS + 1
-                    }
-                ]
-            }
-        })
-
-        expect(parsed).toBeNull()
     })
 
     it('keeps package config as pointer-only metadata', () => {

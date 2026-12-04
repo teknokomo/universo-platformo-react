@@ -9,7 +9,7 @@ const createEventBindingSchema = z
         actionId: z.string().min(1),
         priority: z.number().int().optional(),
         isActive: z.boolean().optional(),
-        config: z.record(z.unknown()).optional()
+        config: z.record(z.string(), z.unknown()).optional()
     })
     .strict()
 
@@ -19,7 +19,7 @@ const updateEventBindingSchema = z
         actionId: z.string().min(1).optional(),
         priority: z.number().int().optional(),
         isActive: z.boolean().optional(),
-        config: z.record(z.unknown()).optional(),
+        config: z.record(z.string(), z.unknown()).optional(),
         expectedVersion: z.number().int().positive().optional()
     })
     .strict()

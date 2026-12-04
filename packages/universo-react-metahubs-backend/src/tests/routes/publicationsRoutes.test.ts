@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from 'express'
 import type { RateLimitRequestHandler } from 'express-rate-limit'
-import { buildSnapshotEnvelope } from '@universo-react/utils'
+import { buildSnapshotEnvelope, computeSnapshotHash } from '@universo-react/utils'
 
 const express = require('express') as typeof import('express')
 const request = require('supertest') as typeof import('supertest')
@@ -230,11 +230,11 @@ const makeSnapshotEnvelope = () =>
         snapshot: {
             version: 1,
             versionEnvelope: { structureVersion: '0.1.0', templateVersion: null, snapshotFormatVersion: 1 },
-            metahubId: '00000000-0000-0000-0000-000000000001',
+            metahubId: '018f8a78-7b8f-7c1d-a111-222233334441',
             entities: {}
         },
         metahub: {
-            id: '00000000-0000-0000-0000-000000000001',
+            id: '018f8a78-7b8f-7c1d-a111-222233334441',
             name: { en: 'Imported metahub' },
             codename: { en: 'imported-metahub' }
         }
@@ -258,12 +258,19 @@ describe('Publications Routes', () => {
         isReleased: jest.Mock
     }
 
-    const buildApp = () => {
+    const buildApp = (normalizeRuntimeManifestMetadata?: (metadata: unknown) => Record<string, unknown> | undefined) => {
         const app = express()
         app.use(express.json())
         app.use(
             '/',
-            createPublicationsRoutes(ensureAuth, () => mockExec as any, mockRateLimiter, mockRateLimiter)
+            createPublicationsRoutes(
+                ensureAuth,
+                () => mockExec as any,
+                mockRateLimiter,
+                mockRateLimiter,
+                mockRateLimiter,
+                normalizeRuntimeManifestMetadata
+            )
         )
         app.use(createResponseErrorHandler)
         return app
@@ -892,7 +899,7 @@ describe('Publications Routes', () => {
                 snapshot: {
                     version: 1,
                     versionEnvelope: { structureVersion: '0.1.0', templateVersion: null, snapshotFormatVersion: 1 },
-                    metahubId: '00000000-0000-0000-0000-000000000001',
+                    metahubId: '018f8a78-7b8f-7c1d-a111-222233334441',
                     entities: {
                         interpretation: {
                             codename: 'Interpretation',
@@ -906,7 +913,7 @@ describe('Publications Routes', () => {
                     layoutZoneWidgets: [{ widgetKey: 'interpretationNetworkWorkspace' }]
                 },
                 metahub: {
-                    id: '00000000-0000-0000-0000-000000000001',
+                    id: '018f8a78-7b8f-7c1d-a111-222233334441',
                     name: { en: 'Imported metahub' },
                     codename: { en: 'imported-metahub' }
                 }
@@ -928,7 +935,7 @@ describe('Publications Routes', () => {
                 snapshot: {
                     version: 1,
                     versionEnvelope: { structureVersion: '0.1.0', templateVersion: null, snapshotFormatVersion: 1 },
-                    metahubId: '00000000-0000-0000-0000-000000000001',
+                    metahubId: '018f8a78-7b8f-7c1d-a111-222233334441',
                     entities: {},
                     layouts: [
                         {
@@ -956,7 +963,7 @@ describe('Publications Routes', () => {
                     ]
                 },
                 metahub: {
-                    id: '00000000-0000-0000-0000-000000000001',
+                    id: '018f8a78-7b8f-7c1d-a111-222233334441',
                     name: { en: 'Imported metahub' },
                     codename: { en: 'imported-metahub' }
                 }
@@ -1019,9 +1026,82 @@ describe('Publications Routes', () => {
                     versionNumber: 3
                 },
                 importedFrom: {
-                    sourceMetahubId: '00000000-0000-0000-0000-000000000001'
+                    sourceMetahubId: '018f8a78-7b8f-7c1d-a111-222233334441'
                 }
             })
+        })
+
+        it('projects imported Product metadata before persisting and recomputes the stored snapshot hash', async () => {
+            mockFindPublicationById.mockResolvedValue({
+                id: 'publication-1',
+                metahubId: 'metahub-1',
+                name: { en: 'Publication' },
+                description: null,
+                schemaName: 'mhb_test'
+            })
+            mockCreatePublicationVersion.mockResolvedValue({
+                id: 'version-3',
+                publicationId: 'publication-1',
+                versionNumber: 3,
+                isActive: true
+            })
+            const secret = 'must-not-be-persisted'
+            const normalizeRuntimeManifestMetadata = (metadata: unknown) => {
+                if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return undefined
+                const value = metadata as Record<string, unknown>
+                const mmoomm = value.mmoomm as Record<string, unknown> | undefined
+                const scene = mmoomm?.scene as Record<string, unknown> | undefined
+                return {
+                    generatedFrom: value.generatedFrom,
+                    sourceProjectChecksum: value.sourceProjectChecksum,
+                    ...(scene?.controlledObjectId ? { mmoomm: { scene: { controlledObjectId: scene.controlledObjectId } } } : {})
+                }
+            }
+            const envelope = buildSnapshotEnvelope({
+                snapshot: {
+                    version: 1,
+                    versionEnvelope: { structureVersion: '0.1.0', templateVersion: null, snapshotFormatVersion: 1 },
+                    metahubId: '018f8a78-7b8f-7c1d-a111-222233334441',
+                    entities: {},
+                    playcanvasRuntimeManifests: [
+                        {
+                            schemaVersion: '1',
+                            projectId: 'project-1',
+                            sceneId: 'scene-1',
+                            assets: [],
+                            scripts: [],
+                            metadata: {
+                                generatedFrom: 'playcanvasProjectStorageModel',
+                                sourceProjectChecksum: 'a'.repeat(64),
+                                mmoomm: { scene: { controlledObjectId: 'ship-1', accessToken: secret } },
+                                arbitrary: secret
+                            },
+                            checksum: 'c'.repeat(64)
+                        }
+                    ]
+                },
+                metahub: {
+                    id: '018f8a78-7b8f-7c1d-a111-222233334441',
+                    name: { en: 'Imported metahub' },
+                    codename: { en: 'imported-metahub' }
+                }
+            })
+
+            const app = buildApp(normalizeRuntimeManifestMetadata)
+            await request(app).post('/metahub/metahub-1/publication/publication-1/versions/import').send(envelope).expect(201)
+
+            const stored = mockCreatePublicationVersion.mock.calls[0][1] as {
+                snapshotJson: Record<string, any>
+                snapshotHash: string
+            }
+            expect(stored.snapshotJson.playcanvasRuntimeManifests[0].metadata).toEqual({
+                generatedFrom: 'playcanvasProjectStorageModel',
+                sourceProjectChecksum: 'a'.repeat(64),
+                mmoomm: { scene: { controlledObjectId: 'ship-1' } }
+            })
+            expect(stored.snapshotHash).toBe(computeSnapshotHash(stored.snapshotJson))
+            expect(stored.snapshotHash).not.toBe(envelope.snapshotHash)
+            expect(JSON.stringify(stored.snapshotJson)).not.toContain(secret)
         })
     })
 })

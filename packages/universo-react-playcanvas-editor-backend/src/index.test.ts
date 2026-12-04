@@ -38,7 +38,8 @@ import {
     MAX_REALTIME_HANDSHAKE_BUFFER_MESSAGES,
     MAX_REALTIME_RELAY_PENDING_BYTES,
     MAX_REALTIME_RELAY_PENDING_MESSAGES,
-    assertPlayCanvasEditorRealtimeWorkerTopology
+    assertPlayCanvasEditorRealtimeWorkerTopology,
+    type PlayCanvasEditorRealtimeDocumentPort
 } from './realtime/index'
 
 const uuid = '019e9146-fd1b-7d1d-a858-d1e96485d901'
@@ -626,19 +627,93 @@ describe('PlayCanvas Editor compatibility backend routes', () => {
         await expect(listResponse.json()).resolves.toMatchObject({ items: [{ id: sceneId }] })
 
         const requestId = '019e9147-27e7-7ad4-b4e4-02174d3bcfad'
+        const codename = localized('flight_deck')
+        const displayName = localized('Flight Deck')
+        displayName.locales.ru = { ...displayName.locales.en, content: 'Полётная палуба' }
         const saveResponse = await fetch(`${baseUrl}/metahub/metahub-1/playcanvas/editor-compatible/projects/${uuid}/scenes/${sceneId}`, {
             method: 'PUT',
             headers: { 'x-playcanvas-editor-token': token, 'content-type': 'application/json', 'x-csrf-token': 'test-csrf' },
             body: JSON.stringify({
                 requestId,
                 expectedCurrentChecksum: 'a'.repeat(64),
-                payload: { schemaVersion: '1', entities: [{ id: 'entity-1', name: 'Entity' }] }
+                payload: { schemaVersion: '1', entities: [{ id: 'entity-1', name: 'Entity' }] },
+                codename,
+                displayName
             })
         })
 
         expect(saveResponse.status).toBe(200)
         await expect(saveResponse.json()).resolves.toMatchObject({ ok: true, requestId, item: { checksum: 'a'.repeat(64) } })
-        expect(saveScene).toHaveBeenCalledWith(expect.objectContaining({ requestId, sceneId, expectedCurrentChecksum: 'a'.repeat(64) }))
+        expect(saveScene).toHaveBeenCalledWith(
+            expect.objectContaining({ requestId, sceneId, expectedCurrentChecksum: 'a'.repeat(64), codename, displayName })
+        )
+    })
+
+    it('returns the Editor saveConflict response for a stale scene checksum', async () => {
+        const { baseUrl, saveScene } = await createTestServer()
+        const requestId = '019e9147-27e7-7ad4-b4e4-02174d3bcfad'
+        saveScene.mockRejectedValueOnce(
+            Object.assign(new Error('PlayCanvas Editor scene changed since it was loaded'), {
+                statusCode: 409,
+                details: { messageCode: 'playcanvas.editorCompatibility.sceneSaveConflict' }
+            })
+        )
+
+        const response = await fetch(`${baseUrl}/metahub/metahub-1/playcanvas/editor-compatible/projects/${uuid}/scenes/${sceneId}`, {
+            method: 'PUT',
+            headers: { 'x-playcanvas-editor-token': createTokenHeader(), 'content-type': 'application/json', 'x-csrf-token': 'test-csrf' },
+            body: JSON.stringify({
+                requestId,
+                expectedCurrentChecksum: 'a'.repeat(64),
+                payload: { schemaVersion: '1', entities: [] }
+            })
+        })
+
+        expect(response.status).toBe(409)
+        await expect(response.json()).resolves.toEqual({
+            ok: false,
+            requestId,
+            code: 'saveConflict',
+            status: 409,
+            projectId: uuid,
+            sceneId
+        })
+        expect(requestId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i)
+    })
+
+    it('rejects scene saves that omit the current checksum precondition', async () => {
+        const { baseUrl, saveScene } = await createTestServer()
+        const response = await fetch(`${baseUrl}/metahub/metahub-1/playcanvas/editor-compatible/projects/${uuid}/scenes/${sceneId}`, {
+            method: 'PUT',
+            headers: { 'x-playcanvas-editor-token': createTokenHeader(), 'content-type': 'application/json', 'x-csrf-token': 'test-csrf' },
+            body: JSON.stringify({
+                requestId: '019e9147-27e7-7ad4-b4e4-02174d3bcfad',
+                payload: { schemaVersion: '1', entities: [] }
+            })
+        })
+
+        expect(response.status).toBe(400)
+        await expect(response.json()).resolves.toMatchObject({ code: 'playcanvasEditor.compatibility.invalidRequest' })
+        expect(saveScene).not.toHaveBeenCalled()
+    })
+
+    it('rejects malformed scene metadata before calling the injected port', async () => {
+        const { baseUrl, saveScene } = await createTestServer()
+        const token = createTokenHeader()
+        const response = await fetch(`${baseUrl}/metahub/metahub-1/playcanvas/editor-compatible/projects/${uuid}/scenes/${sceneId}`, {
+            method: 'PUT',
+            headers: { 'x-playcanvas-editor-token': token, 'content-type': 'application/json', 'x-csrf-token': 'test-csrf' },
+            body: JSON.stringify({
+                requestId: '019e9147-27e7-7ad4-b4e4-02174d3bcfae',
+                expectedCurrentChecksum: null,
+                payload: { schemaVersion: '1', entities: [] },
+                displayName: { en: 'Flight Deck', ru: 'Полётная палуба' }
+            })
+        })
+
+        expect(response.status).toBe(400)
+        await expect(response.json()).resolves.toMatchObject({ code: 'playcanvasEditor.compatibility.invalidRequest' })
+        expect(saveScene).not.toHaveBeenCalled()
     })
 
     it('accepts same-origin compatibility REST tokens when browser GET requests omit Origin and Referer', async () => {
@@ -1251,6 +1326,7 @@ describe('PlayCanvas Editor compatibility backend routes', () => {
             headers: { 'x-playcanvas-editor-token': createTokenHeader(), 'content-type': 'application/json' },
             body: JSON.stringify({
                 requestId: '019e9147-27e7-7ad4-b4e4-02174d3bcfad',
+                expectedCurrentChecksum: null,
                 payload: { schemaVersion: '1', entities: [] }
             })
         })
@@ -1304,6 +1380,7 @@ describe('PlayCanvas Editor compatibility backend routes', () => {
             headers: { 'x-playcanvas-editor-token': wrongProjectToken, 'content-type': 'application/json', 'x-csrf-token': 'test-csrf' },
             body: JSON.stringify({
                 requestId: '019e9147-27e7-7ad4-b4e4-02174d3bcfad',
+                expectedCurrentChecksum: null,
                 payload: { schemaVersion: '1', entities: [] }
             })
         })
@@ -2448,7 +2525,15 @@ describe('PlayCanvas Editor full-boot runtime', () => {
         const app = express()
         const server = http.createServer(app)
         servers.push(server)
-        const materialDocumentId = 123456
+        const assetProjectId = '019e9148-9999-7000-8000-000000000099'
+        const assetNumericIds = createPlayCanvasEditorNumericIds({
+            metahubId: 'metahub-1',
+            projectId: assetProjectId,
+            sceneId,
+            userId: 'user-1'
+        })
+        const materialDocumentIds = Array.from({ length: 144 }, (_, index) => 123456 + index)
+        const materialDocumentId = materialDocumentIds[0]!
         const materialData = {
             item_id: materialDocumentId,
             name: 'Visual Linkup Core Material',
@@ -2467,29 +2552,53 @@ describe('PlayCanvas Editor full-boot runtime', () => {
             meta: null,
             preload: true,
             source: false,
-            branch_id: numericIds.sceneId,
-            project: numericIds.projectId
+            branch_id: assetNumericIds.sceneId,
+            project: assetNumericIds.projectId
         }
+        const loadDocument = vi.fn(
+            async ({ collection, documentId }: Parameters<PlayCanvasEditorRealtimeDocumentPort['loadDocument']>[0]) => ({
+                collection,
+                id: documentId,
+                data: collection === 'assets' && documentId === String(materialDocumentId) ? materialData : {},
+                version: 0
+            })
+        )
+        const loadAssetDocuments = vi.fn(async ({ documentIds }: { documentIds: readonly string[] }) =>
+            documentIds.map((documentId) => ({
+                collection: 'assets' as const,
+                id: documentId,
+                data: { ...materialData, item_id: Number(documentId) },
+                version: 0
+            }))
+        )
+        const listAssetDocuments = vi.fn(async () =>
+            materialDocumentIds.map((id) => ({
+                id,
+                branchId: assetNumericIds.sceneId,
+                source: false,
+                status: 'complete',
+                type: 'material',
+                sourceAssetId: '0',
+                createdAt: null
+            }))
+        )
         const handle = attachPlayCanvasEditorFullBootRuntime({
             server,
             tokenService,
             documentPort: {
-                loadDocument: async ({ collection, documentId }) => ({
-                    collection,
-                    id: documentId,
-                    data: collection === 'assets' && documentId === String(materialDocumentId) ? materialData : {},
-                    version: 0
-                }),
+                loadDocument,
+                loadAssetDocuments,
+                listAssetDocuments,
                 persistDocument: async () => undefined
             }
         })
         await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
         const address = server.address()
         if (!address || typeof address === 'string') throw new Error('Test server did not bind to a TCP port')
-        const token = createFullBootToken({ assetDocumentIds: [materialDocumentId] })
+        const token = createFullBootToken({ projectId: assetProjectId, assetDocumentIds: materialDocumentIds })
         const config = createPlayCanvasEditorFullBootConfig({
             metahubId: 'metahub-1',
-            projectId: uuid,
+            projectId: assetProjectId,
             sceneId,
             userId: 'user-1',
             projectName: 'PlayCanvas Project',
@@ -2508,6 +2617,12 @@ describe('PlayCanvas Editor full-boot runtime', () => {
             await waitForEvent<void>(doc, 'load')
 
             expect(doc.data).toMatchObject(materialData)
+            expect(loadAssetDocuments).toHaveBeenCalled()
+            for (const [input] of loadAssetDocuments.mock.calls) {
+                expect(input.documentIds).toEqual(materialDocumentIds.map(String))
+            }
+            expect(loadDocument.mock.calls.filter(([input]) => input.collection === 'assets')).toHaveLength(0)
+            expect(listAssetDocuments).toHaveBeenCalled()
             connection.close()
         } finally {
             realtime.close()

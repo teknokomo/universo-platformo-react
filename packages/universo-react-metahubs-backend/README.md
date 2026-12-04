@@ -7,6 +7,10 @@ Backend package for metahub design-time resources, publication metadata, templat
 This package owns the design-time side of the platform: metahubs, branches, direct-standard metadata kinds through entity-owned routes, field definitions, fixed values, records, layouts, settings, templates, publications, and migration-control routes.
 It combines SQL-first domain services with isolated DDL boundaries, template seeding, publication export flows, and metahub-specific runtime schema coordination.
 
+## MMOOMM Extraction Boundary
+
+This package remains the owner of PlayCanvas scene/script/sourcefile persistence, atomic binding reconciliation, snapshot enveloping and publication. MMOOMM owns product authoring sources, the declarative generator plan, and MMOOMM runtime scene metadata derivation. A verified adapter may project metadata from neutral entity summaries that contain no components or script bindings; without that optional projector, scene metadata remains opaque and unchanged. Scene JSON remains the only script-binding authority.
+
 ## Architecture
 
 -   Domain routes and services use `DbExecutor` or `SqlQueryable` instead of raw Knex builders.

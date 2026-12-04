@@ -75,6 +75,17 @@ const isAllowedEditorPackageFile = (relativeFile) => {
 const isAllowedEditorPackageMetadataReference = (relativeFile, blocked) =>
     blocked === '@universo-react/playcanvas-editor-frontend' && ALLOWED_EDITOR_PACKAGE_METADATA_FILES.has(relativeFile)
 
+// Project fixture metadata legitimately stores the editor package name as a
+// value. Only that assignment form is metadata; imports, requires, re-exports
+// and dependency fields still fail the boundary check.
+const isPackageNameMetadataValue = (content, index, blocked) => {
+    if (blocked !== '@universo-react/playcanvas-editor-frontend') return false
+    const lineStart = content.lastIndexOf('\n', index) + 1
+    const lineEnd = content.indexOf('\n', index)
+    const line = content.slice(lineStart, lineEnd === -1 ? content.length : lineEnd)
+    return /(?:^|[\s,{])["']?packageName["']?\s*:\s*["']@universo-react\/playcanvas-editor-frontend["']/u.test(line)
+}
+
 const violations = []
 
 if (!existsSync(PACKAGES_DIR)) {
@@ -118,7 +129,11 @@ for await (const file of walk(PACKAGES_DIR)) {
     for (const blocked of BLOCKED_REFERENCES) {
         let index = content.indexOf(blocked)
         while (index !== -1) {
-            if (!isAllowedEditorPackageFile(relativeFile) && !isAllowedEditorPackageMetadataReference(relativeFile, blocked)) {
+            if (
+                !isAllowedEditorPackageFile(relativeFile) &&
+                !isAllowedEditorPackageMetadataReference(relativeFile, blocked) &&
+                !isPackageNameMetadataValue(content, index, blocked)
+            ) {
                 violations.push(`${relativeFile}:${lineNumberFor(content, index)}: blocked PlayCanvas Editor boundary reference ${blocked}`)
             }
             index = content.indexOf(blocked, index + blocked.length)

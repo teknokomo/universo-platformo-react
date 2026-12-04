@@ -27,6 +27,13 @@ jest.mock('../../persistence', () => ({
 
 import { SnapshotRestoreService } from '../../domains/metahubs/services/SnapshotRestoreService'
 import { computeModuleSourceChecksum } from '../../domains/modules/services/ModuleSourceFileService'
+import {
+    computePlayCanvasProjectFileChecksum,
+    PlayCanvasProjectFileService
+} from '../../domains/playcanvas-projects/services/PlayCanvasProjectFileService'
+import fs from 'fs/promises'
+import os from 'os'
+import path from 'path'
 import type { MetahubSnapshot } from '../../domains/publications/services/SnapshotSerializer'
 import { createLocalizedContent, updateLocalizedContentLocale } from '@universo-react/utils'
 import {
@@ -141,12 +148,25 @@ function createMockKnex(
         }
     })
 
+    const poolTransactionRawCalls: Array<{ sql: string; params: unknown[] }> = []
+    const knexRaw = jest.fn((sql: string, params?: unknown[]) => {
+        poolTransactionRawCalls.push({ sql, params: params ?? [] })
+        const query = Promise.resolve({ rows: [] }) as Promise<{ rows: unknown[] }> & {
+            connection: jest.Mock<Promise<{ rows: unknown[] }>, [unknown]>
+        }
+        query.connection = jest.fn(async () => ({ rows: [] }))
+        return query
+    })
     const knex = {
-        raw: jest.fn(async () => ({ rows: [] })),
-        transaction: trxFn
+        raw: knexRaw,
+        transaction: trxFn,
+        client: {
+            acquireConnection: jest.fn(async () => ({})),
+            releaseConnection: jest.fn(async () => undefined)
+        }
     }
 
-    return { knex, mockBuilder, insertedRows, deletedTables, transactionRawCalls, trxFn }
+    return { knex, mockBuilder, insertedRows, deletedTables, transactionRawCalls, trxFn, poolTransactionRawCalls }
 }
 
 describe('SnapshotRestoreService', () => {
@@ -288,6 +308,30 @@ describe('SnapshotRestoreService', () => {
         const locales = (codename as { locales?: Record<string, { content?: string }> } | undefined)?.locales
         return locales?.en?.content ?? ''
     }
+
+    it('rejects unsupported product metadata before starting destructive snapshot restore work', async () => {
+        const { knex, trxFn } = createMockKnex()
+        const service = new SnapshotRestoreService(knex as any, 'mhb_a1b2c3d4e5f67890abcdef1234567890_b1')
+        const snapshot = makeMinimalSnapshot()
+        ;(snapshot as unknown as { playcanvasProjects: unknown }).playcanvasProjects = {
+            runtimeManifests: [
+                {
+                    projectId: 'project-1',
+                    checksum: 'a'.repeat(64),
+                    metadata: {
+                        generatedFrom: 'playcanvasProjectStorageModel',
+                        sourceProjectChecksum: 'b'.repeat(64),
+                        mmoomm: { secret: 'must-not-be-persisted' }
+                    }
+                }
+            ]
+        }
+
+        await expect(service.restoreFromSnapshot('metahub-1', snapshot, 'user-1')).rejects.toMatchObject({
+            details: expect.objectContaining({ messageCode: 'playcanvas.runtime.metadataProjectionInvalid' })
+        })
+        expect(trxFn).not.toHaveBeenCalled()
+    })
 
     it('creates entities and components from a minimal snapshot', async () => {
         const { knex, insertedRows } = createMockKnex()
@@ -495,7 +539,17 @@ describe('SnapshotRestoreService', () => {
 
     it('remaps PlayCanvas runtime manifest bindings inside restored layout widget configs', async () => {
         const { knex, insertedRows } = createMockKnex()
-        const service = new SnapshotRestoreService(knex as any, 'mhb_a1b2c3d4e5f67890abcdef1234567890_b1')
+        const service = new SnapshotRestoreService(
+            knex as any,
+            'mhb_a1b2c3d4e5f67890abcdef1234567890_b1',
+            undefined,
+            undefined,
+            undefined,
+            (metadata) =>
+                metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+                    ? { mmoomm: (metadata as Record<string, unknown>).mmoomm }
+                    : undefined
+        )
         const sourceProjectId = '019e8afa-0000-7000-8000-000000000001'
         const sourceSceneId = '019e8afa-0000-7000-8000-000000000002'
         const sourceChecksum = 'a'.repeat(64)
@@ -696,7 +750,13 @@ describe('SnapshotRestoreService', () => {
             ),
             read: jest.fn().mockRejectedValue(missingFileError),
             write: jest.fn().mockResolvedValue({ checksum: sceneHash }),
-            delete: jest.fn()
+            delete: jest.fn(),
+            writeSnapshotRestoreFile: jest.fn().mockResolvedValue({
+                file: { checksum: sceneHash },
+                recoveryOperationId: '019e8afa-0000-7000-8000-000000000099',
+                previousContent: null
+            }),
+            recoverSnapshotRestoreWrites: jest.fn().mockResolvedValue(0)
         }
         const { knex, insertedRows } = createMockKnex()
         const service = new SnapshotRestoreService(
@@ -728,11 +788,12 @@ describe('SnapshotRestoreService', () => {
         })
         expect(restoredScene?.payload_file?.path).toBe(`playcanvas-projects/${restoredProjectId}/scenes/${restoredSceneId}.json`)
         expect(restoredScene?.payload_file?.snapshotContentBase64).toBeUndefined()
-        expect(playCanvasProjectFileService.write).toHaveBeenCalledWith(
+        expect(playCanvasProjectFileService.writeSnapshotRestoreFile).toHaveBeenCalledWith(
             { metahubId: 'metahub-1', branchSlug: 'mhb_a1b2c3d4e5f67890abcdef1234567890_b1' },
             `playcanvas-projects/${restoredProjectId}/scenes/${restoredSceneId}.json`,
             sceneContent,
-            { expectedChecksum: sceneHash, expectedCurrentChecksum: null, mime: 'application/json' }
+            { expectedChecksum: sceneHash, mime: 'application/json' },
+            []
         )
     })
 
@@ -2423,7 +2484,8 @@ describe('SnapshotRestoreService', () => {
         const playCanvasProjectFileService = {
             read: jest.fn(),
             write: jest.fn(),
-            delete: jest.fn()
+            delete: jest.fn(),
+            recoverSnapshotRestoreWrites: jest.fn().mockResolvedValue(0)
         }
         const playCanvasProjectSnapshotService = {
             collectStoredLocalFileCandidates: jest.fn(async () => new Map([['playcanvas-projects/project-1/scenes/scene-1.json', {}]])),
@@ -2469,9 +2531,10 @@ describe('SnapshotRestoreService', () => {
         }
         const playCanvasProjectFileService = {
             read: jest.fn().mockResolvedValue({ checksum: 'stale-checksum' }),
-            delete: jest.fn().mockResolvedValue(undefined)
+            delete: jest.fn().mockResolvedValue(undefined),
+            recoverSnapshotRestoreWrites: jest.fn().mockResolvedValue(0)
         }
-        const { knex, transactionRawCalls, trxFn } = createMockKnex()
+        const { knex, transactionRawCalls, trxFn, poolTransactionRawCalls } = createMockKnex()
         const service = new SnapshotRestoreService(
             knex as any,
             'mhb_a1b2c3d4e5f67890abcdef1234567890_b1',
@@ -2482,7 +2545,7 @@ describe('SnapshotRestoreService', () => {
 
         await service.restoreFromSnapshot('metahub-1', snapshot, 'user-1')
 
-        expect(trxFn).toHaveBeenCalledTimes(2)
+        expect(trxFn).toHaveBeenCalledTimes(1)
         expect(transactionRawCalls[0]).toEqual(
             expect.arrayContaining([
                 expect.objectContaining({
@@ -2491,14 +2554,15 @@ describe('SnapshotRestoreService', () => {
                 })
             ])
         )
-        expect(transactionRawCalls[1]).toEqual(
-            expect.arrayContaining([
-                expect.objectContaining({
-                    sql: 'SELECT pg_advisory_xact_lock(hashtextextended(?::text, 0))',
-                    params: ['playcanvas:metahub-lifecycle:9:metahub-1']
-                })
-            ])
+        const poolLockCallIndex = poolTransactionRawCalls.findIndex(
+            (call) =>
+                call.sql === 'SELECT pg_advisory_xact_lock(hashtextextended(?::text, 0))' &&
+                call.params[0] === 'playcanvas:metahub-lifecycle:9:metahub-1'
         )
+        expect(poolLockCallIndex).toBeGreaterThanOrEqual(0)
+        expect(poolTransactionRawCalls[0]?.sql).toBe('BEGIN')
+        expect(poolTransactionRawCalls.at(-1)?.sql).toBe('COMMIT')
+        expect(poolLockCallIndex).toBeLessThan(poolTransactionRawCalls.length - 1)
         expect(playCanvasProjectSnapshotService.collectStoredLocalFileCandidates).toHaveBeenCalledTimes(2)
         expect(playCanvasProjectFileService.delete).toHaveBeenCalledWith(
             { metahubId: 'metahub-1', branchSlug: 'mhb_a1b2c3d4e5f67890abcdef1234567890_b1' },
@@ -2506,6 +2570,131 @@ describe('SnapshotRestoreService', () => {
             { expectedCurrentChecksum: 'stale-checksum' }
         )
     })
+
+    it.each(['committed', 'rolled back'] as const)(
+        'recovers a journaled PlayCanvas write after Knex reports an error with a %s database outcome',
+        async (databaseOutcome) => {
+            const root = await fs.mkdtemp(path.join(os.tmpdir(), `upl-snapshot-${databaseOutcome.replace(' ', '-')}-then-throw-`))
+            const scope = { metahubId: 'metahub-1', branchSlug: 'mhb_a1b2c3d4e5f67890abcdef1234567890_b1' }
+            const sourcePath = 'playcanvas-projects/project-1/scenes/scene-1.json'
+            const intended = '{"committed":true}'
+            const writtenChecksum = computePlayCanvasProjectFileChecksum(intended)
+            const fileService = new PlayCanvasProjectFileService(root)
+            const durableReferences: Array<{ state: 'ready'; checksum: string }> = []
+            let lifecycleLockHeld = false
+            let recoveryOperationId: string | undefined
+
+            try {
+                const snapshotService = {
+                    collectStoredLocalFileCandidates: jest.fn().mockResolvedValue(new Map()),
+                    collectCurrentLocalFileReferences: jest.fn(async (_schemaName: string, paths: string[]) => {
+                        if (!lifecycleLockHeld) throw new Error('durable references queried outside lifecycle lock')
+                        return new Map(paths.map((path) => [path, durableReferences]))
+                    }),
+                    restoreSnapshot: jest.fn(async (params: { restoredFileBackups: unknown[] }) => {
+                        const result = await fileService.writeSnapshotRestoreFile(
+                            scope,
+                            sourcePath,
+                            intended,
+                            { expectedChecksum: writtenChecksum },
+                            []
+                        )
+                        recoveryOperationId = result.recoveryOperationId
+                        params.restoredFileBackups.push({
+                            sourcePath,
+                            previousContent: result.previousContent,
+                            writtenChecksum,
+                            mime: 'application/json',
+                            recoveryOperationId: result.recoveryOperationId
+                        })
+                        return {
+                            projectIdMap: new Map(),
+                            sceneIdMap: new Map(),
+                            runtimeManifestChecksumMap: new Map()
+                        }
+                    })
+                }
+                const mockKnex = createMockKnex()
+                const executor = {
+                    query: jest.fn(async () => []),
+                    transaction: jest.fn(async (callback: (tx: unknown) => Promise<unknown>) => {
+                        const tx = {
+                            query: jest.fn(async () => {
+                                lifecycleLockHeld = true
+                                return []
+                            })
+                        }
+                        try {
+                            return await callback(tx)
+                        } finally {
+                            lifecycleLockHeld = false
+                        }
+                    }),
+                    isReleased: () => false
+                }
+                const database = {
+                    executor,
+                    transaction: async (callback: (trx: unknown) => Promise<unknown>) => {
+                        await mockKnex.knex.transaction(callback as any)
+                        if (databaseOutcome === 'committed') {
+                            // Model a durable commit followed by a lost commit response.
+                            durableReferences.push({ state: 'ready', checksum: writtenChecksum })
+                        }
+                        throw new Error(databaseOutcome === 'committed' ? 'commit response was lost' : 'transaction rolled back')
+                    }
+                }
+                const service = new SnapshotRestoreService(
+                    database as any,
+                    scope.branchSlug,
+                    undefined as any,
+                    fileService,
+                    snapshotService as any
+                )
+                const snapshot = makeMinimalSnapshot({
+                    playcanvasProjects: {
+                        schemaVersion: PLAYCANVAS_PROJECT_SNAPSHOT_SCHEMA_VERSION,
+                        projects: [],
+                        scenes: [],
+                        assets: [],
+                        scriptAssets: [],
+                        sceneScriptBindings: [],
+                        generatedArtifacts: []
+                    }
+                })
+
+                await expect(service.restoreFromSnapshot(scope.metahubId, snapshot, 'user-1')).rejects.toThrow(
+                    databaseOutcome === 'committed' ? 'commit response was lost' : 'transaction rolled back'
+                )
+
+                expect(recoveryOperationId).toBeDefined()
+                if (databaseOutcome === 'committed') {
+                    await expect(fileService.read(scope, sourcePath)).resolves.toMatchObject({
+                        checksum: writtenChecksum,
+                        content: Buffer.from(intended)
+                    })
+                } else {
+                    await expect(fileService.stat(scope, sourcePath)).resolves.toMatchObject({ exists: false, checksum: null })
+                }
+                await expect(
+                    fs.stat(
+                        path.join(
+                            fileService.branchRoot(scope),
+                            '.trash',
+                            'playcanvas-project-file-restores',
+                            `${recoveryOperationId}.json`
+                        )
+                    )
+                ).rejects.toMatchObject({ code: 'ENOENT' })
+                expect(snapshotService.collectCurrentLocalFileReferences).toHaveBeenCalledWith(
+                    scope.branchSlug,
+                    [sourcePath],
+                    expect.anything()
+                )
+            } finally {
+                await fs.rm(root, { recursive: true, force: true })
+            }
+        }
+    )
 
     it('deletes stale file-backed module source files after a successful snapshot restore', async () => {
         const snapshot = makeMinimalSnapshot({ modules: [] } as unknown as Partial<MetahubSnapshot>)

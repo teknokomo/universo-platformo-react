@@ -39,7 +39,7 @@ const profiles = {
         contractFunction: 'assertSelfHostedAppEnvelopeContract'
     },
     mmoomm: {
-        filename: 'metahubs-mmoomm-app-snapshot.json',
+        filename: 'metahubs-mmoomm-shadow-snapshot.json',
         contractModule: 'mmoommAppFixtureContract.ts',
         contractFunction: 'assertMmoommAppFixtureEnvelopeContract'
     },

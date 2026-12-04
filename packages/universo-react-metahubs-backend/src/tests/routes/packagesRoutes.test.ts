@@ -508,6 +508,10 @@ describe('Packages Routes', () => {
 
         expect(response.body.items[0].authoringSurface.kind).toBe('playcanvasEditor')
         expect(response.body.items[0].authoringSurface.artifact).toBeUndefined()
+        expect(response.body.items[0].source.repositoryUrl).toBeUndefined()
+        expect(response.body.items[0].source.revision).toBeUndefined()
+        expect(response.body.items[0].source.integrity).toBeUndefined()
+        expect(response.body.items[0].source.artifactPath).toBeUndefined()
         expect(JSON.stringify(response.body)).not.toContain('dist/editor')
         expect(JSON.stringify(response.body)).not.toContain('universo-artifact-manifest.json')
     })

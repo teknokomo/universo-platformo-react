@@ -374,7 +374,7 @@ export async function reorderAppRows(options: {
 /** Zod schema for the tabular child rows API response. */
 export const tabularRowsResponseSchema = z.object({
     items: z.array(
-        z.record(z.unknown()).and(
+        z.record(z.string(), z.unknown()).and(
             z.object({
                 id: z.string(),
                 matrixHierarchy: z

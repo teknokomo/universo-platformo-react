@@ -18,12 +18,24 @@ import {
 import {
     deletePlayCanvasAssetsByIds,
     listPlayCanvasEditorDocumentIds,
+    listPlayCanvasGeneratedArtifactFilesForAssetIds,
+    listPlayCanvasScriptAssetsWithSource,
     updatePlayCanvasAssetMetadata,
     updatePlayCanvasAssetTreeMetadata
 } from './playCanvasProjectsStore'
 
 import { PlayCanvasProjectsServiceAssetQueries } from './playCanvasProjectsServiceAssetQueries'
 import { log } from './playCanvasProjectsServiceCommon'
+import { assertPlayCanvasScriptAssetsNotReferencedByScenes } from './playCanvasProjectsServiceSourceFileScripts'
+import {
+    hasReadyPlayCanvasFileReference,
+    notReadyFileReference,
+    readyFileReference,
+    renamePlayCanvasFileWithOutcome,
+    resolvePlayCanvasFileReferenceOutcome,
+    stagePlayCanvasFileDeleteWithOutcome,
+    writePlayCanvasFileWithOutcome
+} from './playCanvasProjectsServiceTransactionOutcomes'
 import {
     isCurrentChecksumMismatch,
     isStoragePlayCanvasAsset,
@@ -35,11 +47,7 @@ import {
     editorAssetPathKey,
     isEditorAssetPathPrefix
 } from './playCanvasProjectsServiceHelpers'
-import type {
-    PlayCanvasWrittenFile,
-    PlayCanvasDeletedFileBackup,
-    PlayCanvasEditorCompatibilityAssetEntry
-} from './playCanvasProjectsServiceHelpers'
+import type { PlayCanvasEditorCompatibilityAssetEntry } from './playCanvasProjectsServiceHelpers'
 
 export class PlayCanvasProjectsServiceAssetMutations extends PlayCanvasProjectsServiceAssetQueries {
     async createEditorCompatibilityAsset(
@@ -49,26 +57,12 @@ export class PlayCanvasProjectsServiceAssetMutations extends PlayCanvasProjectsS
         file: { buffer: Buffer; filename: string } | null,
         userId: string
     ): Promise<{ id: number; name: string; type: string; createdAt: string }> {
-        const writtenFiles: PlayCanvasWrittenFile[] = []
-        try {
-            if (typeof this.exec.transaction !== 'function') {
-                return await this.createEditorCompatibilityAssetUnlocked(
-                    metahubId,
-                    projectId,
-                    rawInput,
-                    file,
-                    userId,
-                    this.exec,
-                    writtenFiles
-                )
-            }
-            return await this.runProjectLifecycleLocked(metahubId, projectId, (tx) =>
-                this.createEditorCompatibilityAssetUnlocked(metahubId, projectId, rawInput, file, userId, tx, writtenFiles)
-            )
-        } catch (error) {
-            await this.cleanupWrittenPlayCanvasFiles(writtenFiles, projectId, 'editor asset creation')
-            throw error
+        if (typeof this.exec.transaction !== 'function') {
+            return this.createEditorCompatibilityAssetUnlocked(metahubId, projectId, rawInput, file, userId, this.exec)
         }
+        return this.runProjectLifecycleLocked(metahubId, projectId, (tx) =>
+            this.createEditorCompatibilityAssetUnlocked(metahubId, projectId, rawInput, file, userId, tx)
+        )
     }
 
     protected async createEditorCompatibilityAssetUnlocked(
@@ -77,8 +71,7 @@ export class PlayCanvasProjectsServiceAssetMutations extends PlayCanvasProjectsS
         rawInput: Record<string, unknown>,
         file: { buffer: Buffer; filename: string } | null,
         userId: string,
-        executor: DbExecutor,
-        writtenFiles: PlayCanvasWrittenFile[]
+        executor: DbExecutor
     ): Promise<{ id: number; name: string; type: string; createdAt: string }> {
         const parsed = playCanvasEditorCompatibilityAssetCreateRequestSchema.safeParse(rawInput)
         if (!parsed.success) {
@@ -219,10 +212,23 @@ export class PlayCanvasProjectsServiceAssetMutations extends PlayCanvasProjectsS
             const documentKey = `asset:${rowId}`
             let written: Awaited<ReturnType<PlayCanvasProjectFileService['write']>>
             try {
-                written = await this.fileService.write(scope, sourcePath, file.buffer, {
-                    expectedChecksum: null,
-                    expectedCurrentChecksum: null,
-                    mime
+                written = await writePlayCanvasFileWithOutcome({
+                    executor,
+                    fileService: this.fileService,
+                    scope,
+                    sourcePath,
+                    content: file.buffer,
+                    options: { expectedChecksum: null, expectedCurrentChecksum: null, mime },
+                    previous: { exists: false },
+                    operation: 'editor-asset-file-write',
+                    resolveUnknown: (recoveryExecutor, writtenChecksum) =>
+                        resolvePlayCanvasFileReferenceOutcome(
+                            recoveryExecutor,
+                            schemaName,
+                            projectId,
+                            [notReadyFileReference(sourcePath)],
+                            [readyFileReference(sourcePath, writtenChecksum)]
+                        )
                 })
             } catch (error) {
                 if (isCurrentChecksumMismatch(error)) {
@@ -234,7 +240,6 @@ export class PlayCanvasProjectsServiceAssetMutations extends PlayCanvasProjectsS
                 }
                 throw error
             }
-            writtenFiles.push({ scope, sourcePath, checksum: written.checksum, label: virtualPath.join('/') })
             const finalMime = written.mime ?? mime
             const stableAssetId = `editor-${createHash('sha256').update(`${projectId}:${sourcePath}`).digest('hex').slice(0, 32)}`
             const metadata = {
@@ -509,7 +514,6 @@ export class PlayCanvasProjectsServiceAssetMutations extends PlayCanvasProjectsS
         }
 
         const scope = { metahubId, branchSlug: schemaName }
-        const movedFiles: Array<{ oldPath: string; newPath: string; checksum: string; mime: string | null }> = []
         const updateInputs: Array<{
             id: string
             name: string
@@ -528,15 +532,23 @@ export class PlayCanvasProjectsServiceAssetMutations extends PlayCanvasProjectsS
                     : null
                 let nextFile = affected.asset.file
                 if (oldSourcePath && nextSourcePath && oldSourcePath !== nextSourcePath && affected.asset.file) {
-                    const moved = await this.fileService.rename(scope, oldSourcePath, nextSourcePath, {
+                    const moved = await renamePlayCanvasFileWithOutcome({
+                        executor,
+                        fileService: this.fileService,
+                        scope,
+                        sourcePath: oldSourcePath,
+                        targetPath: nextSourcePath,
                         expectedChecksum: affected.asset.file.hash ?? null,
-                        mime: affected.asset.file.mime ?? resolvePlayCanvasProjectExtensionMime(nextSourcePath)
-                    })
-                    movedFiles.push({
-                        oldPath: oldSourcePath,
-                        newPath: nextSourcePath,
-                        checksum: moved.checksum,
-                        mime: affected.asset.file.mime ?? resolvePlayCanvasProjectExtensionMime(oldSourcePath)
+                        mime: affected.asset.file.mime ?? resolvePlayCanvasProjectExtensionMime(nextSourcePath),
+                        operation: 'editor-asset-path-rename',
+                        resolveUnknown: (recoveryExecutor, checksum) =>
+                            resolvePlayCanvasFileReferenceOutcome(
+                                recoveryExecutor,
+                                schemaName,
+                                projectId,
+                                [readyFileReference(oldSourcePath, checksum), notReadyFileReference(nextSourcePath)],
+                                [notReadyFileReference(oldSourcePath), readyFileReference(nextSourcePath, checksum)]
+                            )
                     })
                     nextFile = {
                         ...affected.asset.file,
@@ -580,18 +592,6 @@ export class PlayCanvasProjectsServiceAssetMutations extends PlayCanvasProjectsS
             }
             return { id: documentId, name: updated.name, type: updated.type, filename: nextLeaf }
         } catch (error) {
-            for (const moved of movedFiles.reverse()) {
-                await this.fileService
-                    .rename(scope, moved.newPath, moved.oldPath, { expectedChecksum: moved.checksum, mime: moved.mime })
-                    .catch((rollbackError: unknown) => {
-                        log.warn('Failed to roll back PlayCanvas folder move after metadata failure', {
-                            projectId,
-                            oldPath: moved.oldPath,
-                            newPath: moved.newPath,
-                            rollbackError: rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
-                        })
-                    })
-            }
             if (isUniqueViolation(error)) {
                 throw new MetahubConflictError('A PlayCanvas Editor asset with this path already exists', {
                     messageCode: 'playcanvas.editorCompatibility.assetNameConflict',
@@ -615,30 +615,12 @@ export class PlayCanvasProjectsServiceAssetMutations extends PlayCanvasProjectsS
         documentIds: readonly number[],
         userId: string
     ): Promise<{ deletedDocumentIds: number[] }> {
-        // Physical bytes are removed before the metadata transaction commits.
-        // Keep the compensating backups outside the lock callback as well: a
-        // database driver can reject the outer COMMIT after the callback has
-        // returned, which is otherwise too late for the inner rollback handler
-        // to restore the files.
-        const deletedFileBackups: PlayCanvasDeletedFileBackup[] = []
-        try {
-            if (typeof this.exec.transaction !== 'function') {
-                return await this.deleteEditorCompatibilityAssetsUnlocked(
-                    metahubId,
-                    projectId,
-                    documentIds,
-                    userId,
-                    this.exec,
-                    deletedFileBackups
-                )
-            }
-            return await this.runProjectLifecycleLocked(metahubId, projectId, (tx) =>
-                this.deleteEditorCompatibilityAssetsUnlocked(metahubId, projectId, documentIds, userId, tx, deletedFileBackups)
-            )
-        } catch (error) {
-            await this.restoreDeletedPlayCanvasFiles(deletedFileBackups, projectId)
-            throw error
+        if (typeof this.exec.transaction !== 'function') {
+            return this.deleteEditorCompatibilityAssetsUnlocked(metahubId, projectId, documentIds, userId, this.exec)
         }
+        return this.runProjectLifecycleLocked(metahubId, projectId, (tx) =>
+            this.deleteEditorCompatibilityAssetsUnlocked(metahubId, projectId, documentIds, userId, tx)
+        )
     }
 
     protected async deleteEditorCompatibilityAssetsUnlocked(
@@ -646,8 +628,7 @@ export class PlayCanvasProjectsServiceAssetMutations extends PlayCanvasProjectsS
         projectId: string,
         documentIds: readonly number[],
         userId: string,
-        executor: DbExecutor,
-        deletedFileBackups: PlayCanvasDeletedFileBackup[]
+        executor: DbExecutor
     ): Promise<{ deletedDocumentIds: number[] }> {
         const schemaName = await this.resolveSchemaName(metahubId)
         await this.requireProject(schemaName, projectId, executor)
@@ -715,12 +696,59 @@ export class PlayCanvasProjectsServiceAssetMutations extends PlayCanvasProjectsS
 
         const scope = { metahubId, branchSlug: schemaName }
         const targetAssetIds = targetEntries.map((entry) => entry.asset.id)
-        // Remove files first, but keep their bytes so a failed DB transaction
-        // can restore every path. The row update below is all-or-nothing.
+        const targetScriptAssets = targetEntries.filter((entry) => entry.asset.type === 'script')
+        if (targetScriptAssets.length > 0) {
+            const scriptAssetRows = await listPlayCanvasScriptAssetsWithSource(executor, schemaName, projectId)
+            const targetScriptAssetIds = new Set(targetScriptAssets.map((entry) => entry.asset.id))
+            const linkedScripts = scriptAssetRows.filter((scriptAsset) => targetScriptAssetIds.has(scriptAsset.assetId))
+            const linkedAssetIds = new Set(linkedScripts.map((scriptAsset) => scriptAsset.assetId))
+            const unresolvedAssetIds = [...targetScriptAssetIds].filter((assetId) => !linkedAssetIds.has(assetId))
+            if (unresolvedAssetIds.length > 0) {
+                throw new MetahubConflictError('Cannot resolve PlayCanvas script names before deleting script assets', {
+                    messageCode: 'playcanvas.scriptAssets.dependenciesUnresolved',
+                    projectId,
+                    assetIds: unresolvedAssetIds
+                })
+            }
+            await assertPlayCanvasScriptAssetsNotReferencedByScenes({
+                executor,
+                schemaName,
+                projectId,
+                scope,
+                fileService: this.fileService,
+                scriptAssets: linkedScripts.map((scriptAsset) => ({
+                    scriptAssetId: scriptAsset.id,
+                    assetId: scriptAsset.assetId,
+                    scriptName: scriptAsset.scriptName
+                }))
+            })
+        }
+        const generatedArtifactFiles = await listPlayCanvasGeneratedArtifactFilesForAssetIds(
+            executor,
+            schemaName,
+            projectId,
+            targetAssetIds
+        )
+        const filesToDelete = new Map<string, PlayCanvasAsset['file']>()
         for (const entry of targetEntries) {
-            const file = entry.asset.file
+            if (entry.asset.file?.path) filesToDelete.set(entry.asset.file.path, entry.asset.file)
+        }
+        for (const artifact of generatedArtifactFiles) {
+            const file = this.assertGeneratedArtifactFileReference(projectId, artifact.outputFile)
+            filesToDelete.set(file.path, file)
+        }
+
+        const expectedChecksums = new Map<string, string>()
+        // Validate every byte set before metadata changes. Physical cleanup is
+        // moved to quarantine inside the SQL transaction and finalized only
+        // after the outer transaction commits.
+        for (const file of filesToDelete.values()) {
             if (!file?.path) continue
-            const previous = await this.fileService.read(scope, file.path)
+            const previous = await this.fileService.read(scope, file.path).catch((error: NodeJS.ErrnoException) => {
+                if (error.code === 'ENOENT') return null
+                throw error
+            })
+            if (!previous) continue
             const expectedChecksum = file.hash ?? previous.checksum
             if (previous.checksum !== expectedChecksum) {
                 throw new MetahubValidationError('PlayCanvas project file current checksum does not match', {
@@ -730,21 +758,7 @@ export class PlayCanvasProjectsServiceAssetMutations extends PlayCanvasProjectsS
                     actualCurrentChecksum: previous.checksum
                 })
             }
-            const deleted = await this.fileService.deleteIfCurrentChecksum(scope, file.path, expectedChecksum)
-            if (!deleted) {
-                throw new MetahubConflictError('PlayCanvas Editor asset file changed during deletion', {
-                    messageCode: 'playcanvas.editorCompatibility.assetDeleteConflict',
-                    projectId,
-                    assetId: entry.asset.id
-                })
-            }
-            deletedFileBackups.push({
-                scope,
-                sourcePath: file.path,
-                content: previous.content,
-                checksum: previous.checksum,
-                mime: file.mime ?? null
-            })
+            expectedChecksums.set(file.path, expectedChecksum)
         }
 
         const deletedRows = await executor.transaction(async (tx) => {
@@ -763,6 +777,32 @@ export class PlayCanvasProjectsServiceAssetMutations extends PlayCanvasProjectsS
                     requestedAssetCount: targetAssetIds.length,
                     deletedAssetCount: rows.length
                 })
+            }
+            for (const [sourcePath, expectedChecksum] of expectedChecksums) {
+                if (await hasReadyPlayCanvasFileReference(tx, schemaName, projectId, sourcePath)) continue
+                const staged = await stagePlayCanvasFileDeleteWithOutcome({
+                    executor: tx,
+                    fileService: this.fileService,
+                    scope,
+                    sourcePath,
+                    expectedChecksum,
+                    operation: 'editor-asset-file-delete',
+                    resolveUnknown: (recoveryExecutor) =>
+                        resolvePlayCanvasFileReferenceOutcome(
+                            recoveryExecutor,
+                            schemaName,
+                            projectId,
+                            [readyFileReference(sourcePath, expectedChecksum)],
+                            [notReadyFileReference(sourcePath)]
+                        )
+                })
+                if (!staged) {
+                    throw new MetahubValidationError('PlayCanvas project file current checksum does not match', {
+                        messageCode: 'playcanvas.files.path.currentChecksumMismatch',
+                        sourcePath,
+                        expectedCurrentChecksum: expectedChecksum
+                    })
+                }
             }
             return rows
         })

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { inflateSync } from 'node:zlib'
+import { PNG } from 'pngjs'
 import type { Page, TestInfo } from '@playwright/test'
 import { expect } from '@playwright/test'
 import { generateUuidV7 } from '@universo-react/utils'
@@ -60,6 +60,10 @@ const ACTIVE_ROW_CONDITION = '_upl_deleted = false AND _app_deleted = false'
 const SAFE_IDENTIFIER_PATTERN = /^[a-z_][a-z0-9_]*$/i
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+const economyErrorLocator = (page: Page) =>
+    page.locator('[data-testid="trade-result"], [data-testid="summary-error"], [data-testid="economy-summary-status"]')
+const economySummaryErrorLocator = (page: Page) => page.locator('[data-testid="economy-summary-error"], [data-testid="economy-summary"]')
+const economyQuantityInput = (page: Page, kind: EconomyTradeKind) => page.getByTestId(`${kind}-quantity`).getByRole('spinbutton')
 
 export const readJsonBody = async (response: BodyReadable): Promise<Record<string, unknown> | null> => {
     const text = await response.text()
@@ -123,7 +127,7 @@ export const openEconomyDialog = async (page: Page, label = 'MMOOMM economy pane
     // open and still loading, no `economy-panel` exists yet and a second helper
     // call must not click the opener behind the modal backdrop.
     if (await page.getByRole('dialog').isVisible()) return
-    const opener = page.getByTestId('economy-open-button')
+    const opener = page.getByRole('button', { name: /^(Economy|Экономика)$/i })
     await expect(opener, `${label} toolbar opener must render`).toBeVisible({ timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT })
     await opener.click()
     await expect(page.getByTestId('economy-panel'), `${label} dialog must open`).toBeVisible({ timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT })
@@ -145,33 +149,38 @@ export const closeEconomyDialog = async (page: Page, label = 'MMOOMM economy pan
 export const expectEconomyPanelVisible = async (page: Page, label = 'MMOOMM economy panel'): Promise<void> => {
     await openEconomyDialog(page, label)
     await expect(page.getByTestId('economy-panel'), `${label} must render`).toBeVisible({ timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT })
-    // The balance is only rendered once the summary query resolved — the panel
-    // error state renders `economy-error` instead of `economy-balance`.
-    await expect(page.getByTestId('economy-balance'), `${label} wallet balance must render`).toBeVisible({
+    // Test IDs follow the product dialog model: section IDs, row IDs, field
+    // IDs, and action IDs are rendered directly by the generic dialog.
+    await expect(page.getByTestId('wallet-balance'), `${label} wallet balance must render`).toBeVisible({
         timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT
     })
-    await expect(page.getByTestId('economy-cargo-list'), `${label} cargo list must render`).toBeVisible({
+    await expect(page.getByTestId('cargo'), `${label} cargo section must render`).toBeVisible({
         timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT
     })
-    await expect(page.getByTestId('economy-capacity-bar'), `${label} capacity bar must render`).toBeVisible({
+    await expect(page.getByTestId('capacity-progress'), `${label} capacity bar must render`).toBeVisible({
         timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT
     })
-    await expect(page.getByTestId('economy-market-list'), `${label} market list must render`).toBeVisible({
+    await expect(page.getByTestId('market'), `${label} market section must render`).toBeVisible({
         timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT
     })
+    const operations = page.getByTestId('operations')
+    await expect(operations, `${label} posted operations must render as an append-only ledger`).toBeVisible({
+        timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT
+    })
+    await expect(operations.getByRole('button'), `${label} posted operations must not expose copy/delete actions`).toHaveCount(0)
+    await expect(operations.getByRole('link'), `${label} posted operations must not expose mutation shortcuts`).toHaveCount(0)
 }
 
 export const readEconomyBalance = async (page: Page, label = 'MMOOMM economy panel'): Promise<number> => {
     await openEconomyDialog(page, label)
-    const balance = page.getByTestId('economy-balance')
+    const balance = page.getByTestId('wallet-balance')
     await expect(balance, `${label} wallet balance must render`).toBeVisible({ timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT })
     return parseLocalizedAmount((await balance.innerText()).trim())
 }
 
 export type EconomySummaryExpectation = {
     balance: number
-    oreKg?: number
-    fuelL?: number
+    cargo?: Array<{ nomenclatureCode: string; quantity: number }>
 }
 
 /**
@@ -193,16 +202,13 @@ export const expectEconomySummary = async (
             message: `${label} rendered wallet balance`
         })
         .toBeCloseTo(expected.balance, 6)
-    if (expected.oreKg !== undefined) {
-        await expect(page.getByTestId('economy-cargo-list'), `${label} cargo must render the ore quantity ${expected.oreKg}`).toContainText(
-            new RegExp(`\\b${expected.oreKg}\\b`)
-        )
-    }
-    if (expected.fuelL !== undefined) {
+    for (const item of expected.cargo ?? []) {
+        const quantity = String(item.quantity)
+        const quantityPattern = quantity.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
         await expect(
-            page.getByTestId('economy-cargo-list'),
-            `${label} cargo must render the fuel quantity ${expected.fuelL}`
-        ).toContainText(new RegExp(`\\b${expected.fuelL}\\b`))
+            page.getByTestId(item.nomenclatureCode),
+            `${label} cargo row ${item.nomenclatureCode} must begin with quantity ${quantity}`
+        ).toHaveText(new RegExp(`^${quantityPattern}(?:\\s|$)`))
     }
 }
 
@@ -210,7 +216,7 @@ export const expectEconomyTradeButtonsDisabled = async (page: Page, options: { d
     const label = options.label ?? 'MMOOMM economy panel'
     await openEconomyDialog(page, label)
     for (const kind of ['sell', 'buy'] as const) {
-        const button = page.getByTestId(`economy-${kind}-button`)
+        const button = page.getByTestId(`economy-trade-${kind}`)
         await expect(button, `${label} ${kind} trade button must render`).toBeVisible({ timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT })
         if (options.disabled) {
             await expect(button, `${label} ${kind} trade button must be disabled while out of station`).toBeDisabled()
@@ -222,7 +228,7 @@ export const expectEconomyTradeButtonsDisabled = async (page: Page, options: { d
 
 export const expectEconomyError = async (page: Page, messageSubstring?: string, label = 'MMOOMM economy panel'): Promise<void> => {
     await openEconomyDialog(page, label)
-    const error = page.getByTestId('economy-error')
+    const error = economyErrorLocator(page)
     await expect(error, `${label} must render the localized economy error`).toBeVisible({ timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT })
     if (messageSubstring) {
         await expect(error, `${label} economy error message`).toContainText(messageSubstring, { ignoreCase: true })
@@ -234,7 +240,7 @@ export const expectEconomyError = async (page: Page, messageSubstring?: string, 
  * returns the raw REST outcome. The panel generates a fresh UUID v7
  * `Idempotency-Key` per logical click (plan D10), so no key is forced here.
  * Pass `expectedStatus` to drive a rejection through the UI — the localized
- * error must then surface in `economy-error`.
+ * error must then surface in one of the product dialog's summary error sections.
  */
 export const tradeViaUi = async (
     page: Page,
@@ -245,12 +251,12 @@ export const tradeViaUi = async (
     const label = options.label ?? 'MMOOMM economy panel'
     const expectedStatus = options.expectedStatus ?? 200
     await openEconomyDialog(page, label)
-    const quantityInput = page.getByTestId(`economy-${kind}-quantity`)
+    const quantityInput = economyQuantityInput(page, kind)
     await expect(quantityInput, `${label} ${kind} quantity input must render`).toBeVisible({ timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT })
     // `fill` auto-waits for the input to become enabled — it stays disabled
     // until the summary reports `atStation: true`.
     await quantityInput.fill(String(quantity))
-    const tradeButton = page.getByTestId(`economy-${kind}-button`)
+    const tradeButton = page.getByTestId(`economy-trade-${kind}`)
     await expect(tradeButton, `${label} ${kind} trade button must be enabled for the trade`).toBeEnabled()
 
     const [response] = await Promise.all([
@@ -263,7 +269,9 @@ export const tradeViaUi = async (
     const payload = await readJsonBody(response)
     expect(response.status(), `${label} ${kind} trade must respond with HTTP ${expectedStatus}`).toBe(expectedStatus)
     if (expectedStatus === 200) {
-        await expect(page.getByTestId('economy-error'), `${label} must not render an error after a successful ${kind}`).toHaveCount(0)
+        await expect(economySummaryErrorLocator(page), `${label} summary must not render an error after a successful ${kind}`).toHaveCount(
+            0
+        )
     } else {
         await expectEconomyError(page, undefined, label)
     }
@@ -279,15 +287,16 @@ export const postWithCsrf = async (
     api: EconomyApiSession,
     url: string,
     body: unknown,
-    extraHeaders: Record<string, string> = {}
+    extraHeaders: Record<string, unknown> = {},
+    csrfToken?: string
 ): Promise<BodyReadable> => {
-    const csrfToken = await fetchCsrfToken(api)
+    const resolvedCsrfToken = csrfToken ?? (await fetchCsrfToken(api))
     return requestApi(api, url, {
         method: 'POST',
         headers: {
             Accept: 'application/json',
             'Content-Type': 'application/json',
-            'x-csrf-token': csrfToken,
+            'x-csrf-token': resolvedCsrfToken,
             ...extraHeaders
         },
         body: JSON.stringify(body)
@@ -307,7 +316,7 @@ export const tradeViaUiKeyboard = async (
 ): Promise<EconomyApiResult> => {
     const label = options.label ?? 'MMOOMM economy panel'
     await openEconomyDialog(page, label)
-    const quantityInput = page.getByTestId(`economy-${kind}-quantity`)
+    const quantityInput = economyQuantityInput(page, kind)
     await expect(quantityInput, `${label} ${kind} quantity input must render`).toBeVisible({ timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT })
     await quantityInput.click()
     // The journey pre-fills quantities in the docked-at-spawn branch — reset the
@@ -315,7 +324,7 @@ export const tradeViaUiKeyboard = async (
     await quantityInput.fill('')
     await quantityInput.pressSequentially(String(quantity))
     await expect(quantityInput, `${label} keyboard typing must fill the ${kind} quantity`).toHaveValue(String(quantity))
-    const tradeButton = page.getByTestId(`economy-${kind}-button`)
+    const tradeButton = page.getByTestId(`economy-trade-${kind}`)
     await expect(tradeButton, `${label} ${kind} trade button must be enabled for the keyboard trade`).toBeEnabled()
     const expectedStatus = options.expectedStatus ?? 200
     const [response] = await Promise.all([
@@ -327,7 +336,7 @@ export const tradeViaUiKeyboard = async (
     ])
     expect(response.status(), `${label} keyboard ${kind} trade must respond with HTTP ${expectedStatus}`).toBe(expectedStatus)
     if (expectedStatus === 200) {
-        await expect(page.getByTestId('economy-error'), `${label} must not render an error after a keyboard ${kind}`).toHaveCount(0)
+        await expect(economySummaryErrorLocator(page), `${label} summary must not render an error after a keyboard ${kind}`).toHaveCount(0)
     } else {
         await expectEconomyError(page, undefined, label)
     }
@@ -714,44 +723,28 @@ export const setStationMarketEnabledViaDb = async (
  * blank/solid screenshot compresses to near-uniform bytes. Pure Node, no
  * image-library dependency.
  */
-export const assertPngHasVisibleContent = (path: string, options: { minDistinctBytes?: number } = {}): void => {
-    const buffer = readFileSync(path)
-    const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-    if (buffer.length < 33 || !buffer.subarray(0, 8).equals(signature)) {
-        throw new Error(`${path} is not a PNG file`)
+export const assertPngHasVisibleContent = (path: string, options: { minDistinctColors?: number } = {}): void => {
+    const image = PNG.sync.read(readFileSync(path))
+    expect(image.width, `${path} screenshot width must be positive`).toBeGreaterThan(0)
+    expect(image.height, `${path} screenshot height must be positive`).toBeGreaterThan(0)
+    const colorBuckets = new Set<string>()
+    let opaquePixels = 0
+    const stepX = Math.max(1, Math.floor(image.width / 128))
+    const stepY = Math.max(1, Math.floor(image.height / 128))
+    for (let y = 0; y < image.height; y += stepY) {
+        for (let x = 0; x < image.width; x += stepX) {
+            const offset = (y * image.width + x) * 4
+            if ((image.data[offset + 3] ?? 0) < 20) continue
+            opaquePixels += 1
+            colorBuckets.add(`${image.data[offset] >> 4}:${image.data[offset + 1] >> 4}:${image.data[offset + 2] >> 4}`)
+        }
     }
-    // First chunk layout: length (4B) at offset 8, type 'IHDR' at 12, then the
-    // IHDR payload with width (4B BE) at 16 and height at 20.
-    if (buffer.readUInt32BE(8) !== 13 || buffer.toString('ascii', 12, 16) !== 'IHDR') {
-        throw new Error(`${path} has no IHDR header`)
-    }
-    const width = buffer.readUInt32BE(16)
-    const height = buffer.readUInt32BE(20)
-    if (width < 1 || height < 1) {
-        throw new Error(`${path} has invalid dimensions ${width}x${height}`)
-    }
-
-    const idatChunks: Buffer[] = []
-    let offset = 8
-    while (offset + 8 <= buffer.length) {
-        const length = buffer.readUInt32BE(offset)
-        const type = buffer.toString('ascii', offset + 4, offset + 8)
-        if (type === 'IDAT') idatChunks.push(buffer.subarray(offset + 8, offset + 8 + length))
-        offset += 12 + length
-        if (type === 'IEND') break
-    }
-    if (idatChunks.length === 0) {
-        throw new Error(`${path} carries no IDAT pixel data`)
-    }
-    const raw = inflateSync(Buffer.concat(idatChunks))
-    const distinct = new Set(raw.subarray(0, Math.min(raw.length, 262_144))).size
-    // The dialog capture is content-rich; the full flight-page capture is
-    // dominated by the near-uniform canvas gradient (few byte values even when
-    // healthy), so it gets a lower floor. A genuinely broken capture sits at 2-4.
-    const minDistinctBytes = options.minDistinctBytes ?? 32
-    if (distinct < minDistinctBytes) {
-        throw new Error(`${path} looks blank (only ${distinct} distinct pixel byte values)`)
-    }
+    expect(opaquePixels, `${path} screenshot must contain visible painted pixels`).toBeGreaterThan(20)
+    const minDistinctColors = options.minDistinctColors ?? 8
+    expect(
+        colorBuckets.size,
+        `${path} screenshot must contain meaningful color variation, not a blank or solid capture`
+    ).toBeGreaterThanOrEqual(minDistinctColors)
 }
 
 export const collectEconomyScreenshots = async (
@@ -785,7 +778,7 @@ export const collectEconomyScreenshots = async (
 
     const pagePath = testInfo.outputPath(`mmoomm-economy-page-${suffix}.png`)
     await page.screenshot({ path: pagePath, fullPage: true })
-    assertPngHasVisibleContent(pagePath, { minDistinctBytes: 8 })
+    assertPngHasVisibleContent(pagePath, { minDistinctColors: 6 })
     await testInfo.attach(`mmoomm-economy-page-${suffix}`, { path: pagePath, contentType: 'image/png' })
 
     return { panelPath, pagePath }

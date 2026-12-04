@@ -10,6 +10,9 @@ import { type SqlQueryable } from '@universo-react/utils'
  * The table is created by the `CreateEconomyIdempotency` platform migration;
  * the UNIQUE (application_id, user_id, key_hash) constraint scopes a leaked
  * key to one user of one application and is the replay-race safety net.
+ * Primary replay records bind workspace identity into key_hash and the scoped
+ * lookup. Rolling-deployment aliases retain the older unscoped hash and record
+ * workspace_id for fail-closed checks, so no DDL change is required.
  */
 const ECONOMY_IDEMPOTENCY_TABLE = qSchemaTable('applications', 'obj_economy_idempotency')
 
@@ -34,6 +37,13 @@ export type NewEconomyIdempotencyRecord = Omit<EconomyIdempotencyRecord, 'expire
 export interface EconomyIdempotencyScope {
     applicationId: string
     userId: string
+    workspaceId: string | null
+    keyHash: string
+}
+
+export interface EconomyIdempotencyKeyScope {
+    applicationId: string
+    userId: string
     keyHash: string
 }
 
@@ -44,9 +54,18 @@ export interface StoredEconomyIdempotency {
     expiresAt: string
 }
 
+export interface StoredEconomyIdempotencyWithWorkspace extends StoredEconomyIdempotency {
+    workspaceId: string | null
+}
+
+export interface SaveEconomyIdempotencyOptions {
+    /** Permit replacing an expired unscoped alias that belonged to another workspace. */
+    allowExpiredAliasReplacement?: boolean
+}
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-const assertScope = (scope: EconomyIdempotencyScope): void => {
+const assertKeyScope = (scope: EconomyIdempotencyKeyScope): void => {
     // applicationId/user_id are externally issued identifiers (application rows and
     // Supabase auth subjects — not necessarily UUID v7); only key_hash is ours.
     if (!UUID_PATTERN.test(scope.applicationId)) throw new TypeError('applicationId must be a UUID')
@@ -54,6 +73,12 @@ const assertScope = (scope: EconomyIdempotencyScope): void => {
     if (!KEY_HASH_PATTERN.test(scope.keyHash)) throw new TypeError('keyHash must be a sha256 hex digest')
 }
 
+const assertScope = (scope: EconomyIdempotencyScope): void => {
+    assertKeyScope(scope)
+    if (scope.workspaceId !== null && !UUID_PATTERN.test(scope.workspaceId)) throw new TypeError('workspaceId must be a UUID or null')
+}
+
+/** Find a live replay only within the exact application/user/workspace scope. */
 export async function findEconomyIdempotency(
     executor: SqlQueryable,
     scope: EconomyIdempotencyScope
@@ -62,6 +87,33 @@ export async function findEconomyIdempotency(
     const rows = await executor.query<StoredEconomyIdempotency>(
         `
         SELECT body_fingerprint AS "bodyFingerprint",
+               response,
+               status_code AS "statusCode",
+               expires_at AS "expiresAt"
+        FROM ${ECONOMY_IDEMPOTENCY_TABLE}
+        WHERE application_id = $1
+          AND user_id = $2
+          AND workspace_id IS NOT DISTINCT FROM $3
+          AND key_hash = $4
+          AND expires_at > NOW()
+        LIMIT 1
+        `,
+        [scope.applicationId, scope.userId, scope.workspaceId, scope.keyHash]
+    )
+
+    return rows[0] ?? null
+}
+
+/** Find a live unscoped key row and return its recorded workspace for fail-closed checks. */
+export async function findEconomyIdempotencyByKey(
+    executor: SqlQueryable,
+    scope: EconomyIdempotencyKeyScope
+): Promise<StoredEconomyIdempotencyWithWorkspace | null> {
+    assertKeyScope(scope)
+    const rows = await executor.query<StoredEconomyIdempotencyWithWorkspace>(
+        `
+        SELECT workspace_id AS "workspaceId",
+               body_fingerprint AS "bodyFingerprint",
                response,
                status_code AS "statusCode",
                expires_at AS "expiresAt"
@@ -86,13 +138,16 @@ export async function findEconomyIdempotency(
  * would permanently block re-recording (fail-open double execution on retries
  * after the best-effort purge missed it).
  */
-export async function saveEconomyIdempotency(executor: SqlQueryable, record: NewEconomyIdempotencyRecord): Promise<boolean> {
+export async function saveEconomyIdempotency(
+    executor: SqlQueryable,
+    record: NewEconomyIdempotencyRecord,
+    options: SaveEconomyIdempotencyOptions = {}
+): Promise<boolean> {
     assertScope(record)
     if (!KEY_HASH_PATTERN.test(record.bodyFingerprint)) throw new TypeError('bodyFingerprint must be a sha256 hex digest')
     if (!Number.isInteger(record.statusCode) || record.statusCode < 200 || record.statusCode > 599) {
         throw new TypeError('statusCode must be an HTTP status code')
     }
-    if (record.workspaceId !== null && !UUID_PATTERN.test(record.workspaceId)) throw new TypeError('workspaceId must be a UUID or null')
 
     const rows = await executor.query<{ id: string }>(
         `
@@ -115,6 +170,11 @@ export async function saveEconomyIdempotency(executor: SqlQueryable, record: New
             expires_at = EXCLUDED.expires_at,
             created_at = NOW()
         WHERE ${ECONOMY_IDEMPOTENCY_TABLE}.expires_at <= NOW()
+          ${
+              options.allowExpiredAliasReplacement
+                  ? ''
+                  : `AND ${ECONOMY_IDEMPOTENCY_TABLE}.workspace_id IS NOT DISTINCT FROM EXCLUDED.workspace_id`
+          }
         RETURNING ${qColumn('id')}
         `,
         [

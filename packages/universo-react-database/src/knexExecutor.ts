@@ -1,17 +1,228 @@
 import type { Knex } from 'knex'
-import type { DbExecutor } from '@universo-react/utils/database'
+import { type DbExecutor, type DbTransactionOutcome } from '@universo-react/utils/database'
 import { convertPgBindings } from './pgBindings'
 import {
+    createTransactionOutcomeHookRegistry,
     createRlsOperationScope,
     getActiveRlsOperationScope,
     runInRlsOperationScope,
     runWithRlsOperationScope,
-    type RlsOperationScope
+    type RlsOperationScope,
+    type TransactionOutcomeHookRegistry
 } from './rlsOperationScope'
+
+function combineTransactionErrors(message: string, errors: unknown[]): unknown {
+    if (errors.length === 1) return errors[0]
+    const combined = new Error(message) as Error & { failures: unknown[] }
+    combined.name = 'AggregateError'
+    combined.failures = errors
+    if (errors[0] instanceof Error) (combined as Error & { cause?: unknown }).cause = errors[0]
+    return combined
+}
+
+function getSafeErrorType(error: unknown): string {
+    const candidate = error instanceof Error ? error.name : typeof error
+    return /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/u.test(candidate) ? candidate : 'Error'
+}
+
+function createRecoveryExecutor(knex: Knex): DbExecutor {
+    return createKnexExecutor(knex)
+}
+
+async function releasePoolTransactionConnection(knex: Knex, connection: unknown, discard: boolean): Promise<void> {
+    if (discard && connection && typeof connection === 'object') {
+        ;(connection as { __knex__disposed?: string }).__knex__disposed = 'Connection transaction outcome is unknown'
+    }
+    await knex.client.releaseConnection(connection)
+}
+
+type PoolTransactionExecutor = DbExecutor & {
+    getTransactionFailure(): unknown
+    hasTransactionFailure(): boolean
+}
+
+const poolOutcomeHookRegistries = new WeakMap<RlsOperationScope, TransactionOutcomeHookRegistry>()
+
+function createPoolTransactionExecutor(
+    knex: Knex,
+    connection: unknown,
+    outcomeHooks: TransactionOutcomeHookRegistry,
+    markParentFailure: (error: unknown) => void,
+    nextSavepointName: () => string,
+    operationScope: RlsOperationScope,
+    operationScopeOwner: object
+): PoolTransactionExecutor {
+    let transactionFailure: unknown
+    let transactionFailed = false
+
+    const getActiveScope = (): RlsOperationScope => {
+        const activeScope = getActiveRlsOperationScope()
+        return activeScope && operationScopeOwners.get(activeScope) === operationScopeOwner ? activeScope : operationScope
+    }
+
+    const executor: PoolTransactionExecutor = {
+        query: async <T = unknown>(sql: string, params?: unknown[]) => {
+            const { sql: knexSql, bindings } = convertPgBindings(sql, params)
+            const activeScope = getActiveScope()
+            return activeScope.run(async () => {
+                try {
+                    const result = await knex.raw(knexSql, bindings as Knex.RawBinding[]).connection(connection)
+                    return (result.rows ?? result) as T[]
+                } catch (error) {
+                    activeScope.recordFailure(error)
+                    if (!transactionFailed) transactionFailure = error
+                    transactionFailed = true
+                    throw error
+                }
+            })
+        },
+        transaction: <T>(work: (executor: DbExecutor) => Promise<T>) => {
+            const parentScope = getActiveScope()
+            const parentHooks = poolOutcomeHookRegistries.get(parentScope) ?? outcomeHooks
+            const task = parentScope.runSerializedTransaction(async () => {
+                const savepointName = nextSavepointName()
+                const childHooks = createTransactionOutcomeHookRegistry(parentHooks)
+                const childScope = createOwnedOperationScope(operationScopeOwner, {
+                    trackTransactionFailures: false,
+                    parent: parentScope
+                })
+                poolOutcomeHookRegistries.set(childScope, childHooks)
+                try {
+                    await knex.raw(`SAVEPOINT ${savepointName}`).connection(connection)
+                } catch (error) {
+                    childHooks.seal()
+                    await childScope.closeAndDrain()
+                    parentScope.recordFailure(error)
+                    markParentFailure(error)
+                    throw error
+                }
+
+                let result: T
+                let callbackError: unknown
+                let callbackFailed = false
+                let childExecutor!: PoolTransactionExecutor
+                try {
+                    childExecutor = createPoolTransactionExecutor(
+                        knex,
+                        connection,
+                        childHooks,
+                        markParentFailure,
+                        nextSavepointName,
+                        childScope,
+                        operationScopeOwner
+                    )
+                    result = await runWithRlsOperationScope(childScope, () => work(childExecutor))
+                } catch (error) {
+                    callbackFailed = true
+                    callbackError = error
+                }
+
+                const scopeFailures = await childScope.closeAndDrain()
+                if (!callbackFailed && childExecutor.hasTransactionFailure()) {
+                    callbackFailed = true
+                    callbackError = childExecutor.getTransactionFailure()
+                }
+                if (!callbackFailed && scopeFailures.length > 0) {
+                    callbackFailed = true
+                    callbackError = scopeFailures[0].reason
+                }
+
+                childHooks.seal()
+                if (callbackFailed) {
+                    let rollbackError: unknown
+                    let rollbackToSucceeded = false
+                    try {
+                        await knex.raw(`ROLLBACK TO SAVEPOINT ${savepointName}`).connection(connection)
+                        rollbackToSucceeded = true
+                        await knex.raw(`RELEASE SAVEPOINT ${savepointName}`).connection(connection)
+                    } catch (error) {
+                        rollbackError = error
+                        parentScope.recordFailure(error)
+                        markParentFailure(error)
+                    }
+
+                    const outcome: DbTransactionOutcome = {
+                        status: rollbackToSucceeded ? 'rolled_back' : 'unknown',
+                        error: combineTransactionErrors('Nested transaction rollback failed', [
+                            callbackError,
+                            ...(rollbackError !== undefined ? [rollbackError] : [])
+                        ])
+                    }
+                    let hookError: unknown
+                    let hookFailed = false
+                    try {
+                        await childHooks.finalize(outcome)
+                    } catch (error) {
+                        hookFailed = true
+                        hookError = error
+                        parentScope.recordFailure(error)
+                        markParentFailure(error)
+                    }
+                    throw combineTransactionErrors('Nested transaction failed', [
+                        callbackError,
+                        ...(rollbackError !== undefined ? [rollbackError] : []),
+                        ...(hookFailed ? [hookError] : [])
+                    ])
+                }
+
+                try {
+                    await knex.raw(`RELEASE SAVEPOINT ${savepointName}`).connection(connection)
+                } catch (error) {
+                    let rollbackError: unknown
+                    let rollbackToSucceeded = false
+                    try {
+                        await knex.raw(`ROLLBACK TO SAVEPOINT ${savepointName}`).connection(connection)
+                        rollbackToSucceeded = true
+                        await knex.raw(`RELEASE SAVEPOINT ${savepointName}`).connection(connection)
+                    } catch (rollbackFailure) {
+                        rollbackError = rollbackFailure
+                        parentScope.recordFailure(rollbackFailure)
+                        markParentFailure(rollbackFailure)
+                    }
+                    const outcome: DbTransactionOutcome = {
+                        status: rollbackToSucceeded ? 'rolled_back' : 'unknown',
+                        error: combineTransactionErrors('Savepoint release failed', [
+                            error,
+                            ...(rollbackError !== undefined ? [rollbackError] : [])
+                        ])
+                    }
+                    let hookError: unknown
+                    let hookFailed = false
+                    try {
+                        await childHooks.finalize(outcome)
+                    } catch (failure) {
+                        hookFailed = true
+                        hookError = failure
+                        parentScope.recordFailure(failure)
+                        markParentFailure(failure)
+                    }
+                    throw combineTransactionErrors('Nested transaction finalization failed', [
+                        error,
+                        ...(rollbackError !== undefined ? [rollbackError] : []),
+                        ...(hookFailed ? [hookError] : [])
+                    ])
+                }
+
+                childHooks.mergeInto(parentHooks)
+                return result!
+            })
+            return task.promise
+        },
+        isReleased: () => false,
+        getTransactionFailure: () => transactionFailure,
+        hasTransactionFailure: () => transactionFailed,
+        registerTransactionOutcomeHook: (hook, key) => {
+            const activeScope = getActiveScope()
+            ;(poolOutcomeHookRegistries.get(activeScope) ?? outcomeHooks).register(hook, key)
+        }
+    }
+    return executor
+}
 
 /**
  * Pool-level executor — acquires connections from pool per-query.
- * Transactions use knex.transaction() (new connection from pool).
+ * Transactions pin one pool connection and explicitly manage BEGIN/COMMIT/ROLLBACK
+ * so outcome hooks observe the database acknowledgement before the connection is released.
  *
  * All SQL goes through convertPgBindings() so stores can use
  * either PostgreSQL-native $1 placeholders or Knex ? placeholders.
@@ -26,18 +237,128 @@ export function createKnexExecutor(knex: Knex): DbExecutor {
             return (result.rows ?? result) as T[]
         },
         transaction: async <T>(work: (executor: DbExecutor) => Promise<T>) => {
-            return knex.transaction(async (trx) => {
-                const txExecutor: DbExecutor = {
-                    query: async <TRow = unknown>(sql: string, params?: unknown[]) => {
-                        const { sql: knexSql, bindings } = convertPgBindings(sql, params)
-                        const result = await trx.raw(knexSql, bindings as Knex.RawBinding[])
-                        return (result.rows ?? result) as TRow[]
+            const connection = await knex.client.acquireConnection()
+            const outcomeHooks = createTransactionOutcomeHookRegistry()
+            const operationScopeOwner = {}
+            const operationScope = createOwnedOperationScope(operationScopeOwner, { trackTransactionFailures: false })
+            poolOutcomeHookRegistries.set(operationScope, outcomeHooks)
+            let savepointId = 0
+            let parentTransactionFailure: unknown
+            let parentTransactionFailed = false
+            let transactionResult!: T
+            let transactionError: unknown
+            let transactionFailed = false
+            let outcome: DbTransactionOutcome | undefined
+            let discardConnection = false
+
+            try {
+                await knex.raw('BEGIN').connection(connection)
+                const rootExecutor = createPoolTransactionExecutor(
+                    knex,
+                    connection,
+                    outcomeHooks,
+                    (error) => {
+                        if (!parentTransactionFailed) parentTransactionFailure = error
+                        parentTransactionFailed = true
                     },
-                    transaction: async <TInner>(innerWork: (executor: DbExecutor) => Promise<TInner>) => innerWork(txExecutor),
-                    isReleased: () => false
+                    () => `pool_sp_${++savepointId}`,
+                    operationScope,
+                    operationScopeOwner
+                )
+                try {
+                    transactionResult = await runWithRlsOperationScope(operationScope, () => work(rootExecutor))
+                    const scopeFailures = await operationScope.closeAndDrain()
+                    if (rootExecutor.hasTransactionFailure()) throw rootExecutor.getTransactionFailure()
+                    if (scopeFailures.length > 0) throw scopeFailures[0].reason
+                    if (parentTransactionFailed) throw parentTransactionFailure
+                } catch (error) {
+                    transactionFailed = true
+                    transactionError = error
                 }
-                return work(txExecutor)
-            })
+
+                await operationScope.closeAndDrain()
+
+                outcomeHooks.seal()
+                if (transactionFailed) {
+                    try {
+                        await knex.raw('ROLLBACK').connection(connection)
+                        outcome = { status: 'rolled_back', error: transactionError }
+                    } catch (rollbackError) {
+                        discardConnection = true
+                        outcome = {
+                            status: 'unknown',
+                            error: combineTransactionErrors('Transaction rollback failed', [transactionError, rollbackError])
+                        }
+                        transactionError = outcome.error
+                    }
+                } else {
+                    try {
+                        await knex.raw('COMMIT').connection(connection)
+                        outcome = { status: 'committed' }
+                    } catch (commitError) {
+                        let rollbackError: unknown
+                        let rollbackFailed = false
+                        try {
+                            await knex.raw('ROLLBACK').connection(connection)
+                        } catch (error) {
+                            rollbackFailed = true
+                            rollbackError = error
+                            discardConnection = true
+                        }
+                        outcome = {
+                            status: 'unknown',
+                            error: combineTransactionErrors('COMMIT outcome is unknown', [
+                                commitError,
+                                ...(rollbackFailed ? [rollbackError] : [])
+                            ])
+                        }
+                        transactionFailed = true
+                        transactionError = outcome.error
+                    }
+                }
+            } catch (error) {
+                if (!transactionFailed) transactionError = error
+                transactionFailed = true
+                outcome ??= { status: 'unknown', error }
+                discardConnection = true
+            } finally {
+                try {
+                    await releasePoolTransactionConnection(knex, connection, discardConnection)
+                } catch (releaseError) {
+                    if (outcome?.status === 'committed' && !transactionFailed) {
+                        console.error('[Database] Error releasing connection after confirmed commit', {
+                            errorType: getSafeErrorType(releaseError)
+                        })
+                    } else {
+                        transactionError = combineTransactionErrors('Transaction connection release failed', [
+                            ...(transactionFailed ? [transactionError] : []),
+                            releaseError
+                        ])
+                        transactionFailed = true
+                    }
+                }
+            }
+
+            if (outcome && outcomeHooks.hasHooks()) {
+                try {
+                    await outcomeHooks.finalize({ ...outcome, recoveryExecutor: createRecoveryExecutor(knex) })
+                } catch (hookError) {
+                    if (outcome.status === 'committed' && !transactionFailed) {
+                        console.error('[Database] Transaction outcome finalization failed after confirmed commit', {
+                            errorType: getSafeErrorType(hookError)
+                        })
+                    } else {
+                        transactionError = combineTransactionErrors('Transaction outcome hooks failed', [
+                            ...(transactionFailed ? [transactionError] : []),
+                            hookError
+                        ])
+                        transactionFailed = true
+                    }
+                }
+            }
+
+            if (transactionFailed) throw transactionError
+            return transactionResult
         },
         isReleased: () => false
     }
@@ -76,7 +397,10 @@ type RlsExecutorOptions = {
 
 const operationScopeOwners = new WeakMap<RlsOperationScope, object>()
 
-const createOwnedOperationScope = (owner: object, options?: { trackTransactionFailures?: boolean }): RlsOperationScope => {
+const createOwnedOperationScope = (
+    owner: object,
+    options?: { trackTransactionFailures?: boolean; parent?: RlsOperationScope }
+): RlsOperationScope => {
     const scope = createRlsOperationScope(options)
     operationScopeOwners.set(scope, owner)
     return scope
@@ -92,9 +416,7 @@ export function createRlsExecutor(knex: Knex, connection: unknown, options?: Rls
     }
     const reuseOuterTransaction = options?.inTransaction === true
     const operationScopeOwner = {}
-    const requestOperationScope = createOwnedOperationScope(operationScopeOwner, {
-        trackTransactionFailures: reuseOuterTransaction
-    })
+    const requestOperationScope = createOwnedOperationScope(operationScopeOwner, { trackTransactionFailures: reuseOuterTransaction })
     let outerTransactionFailureReported = false
     const reportOuterTransactionFailure = (error: unknown) => {
         if (!reuseOuterTransaction || outerTransactionFailureReported) return
@@ -102,27 +424,32 @@ export function createRlsExecutor(knex: Knex, connection: unknown, options?: Rls
         options?.onOuterTransactionFailure?.(error)
     }
 
-    const executeTransaction = async <T>(depth: number, work: (executor: DbExecutor) => Promise<T>): Promise<T> => {
-        const operationScope = createOwnedOperationScope(operationScopeOwner)
+    const executeTransaction = async <T>(
+        depth: number,
+        parentScope: RlsOperationScope | undefined,
+        work: (executor: DbExecutor) => Promise<T>
+    ): Promise<T> => {
+        const operationScope = createOwnedOperationScope(operationScopeOwner, { parent: parentScope })
         if (reuseOuterTransaction && depth === 0) {
+            let result: T
+            let callbackError: unknown
+            let callbackFailed = false
             try {
-                const result = await runWithRlsOperationScope(operationScope, () =>
+                result = await runWithRlsOperationScope(operationScope, () =>
                     work(createScopedExecutor(depth + 1, operationScope, 'transaction'))
                 )
-                const failures = await operationScope.closeAndDrain()
-                const databaseFailure = failures.find((failure) => failure.kind === 'database')
-                if (databaseFailure) {
-                    reportOuterTransactionFailure(databaseFailure.reason)
-                    throw databaseFailure.reason
-                }
-                if (failures.length > 0) throw failures[0].reason
-                return result
             } catch (error) {
-                const failures = await operationScope.closeAndDrain()
-                const databaseFailure = failures.find((failure) => failure.kind === 'database')
-                if (databaseFailure) reportOuterTransactionFailure(databaseFailure.reason)
-                throw error
+                callbackFailed = true
+                callbackError = error
             }
+
+            const failures = await operationScope.closeAndDrain()
+            const databaseFailure = failures.find((failure) => failure.kind === 'database')
+            if (databaseFailure) reportOuterTransactionFailure(databaseFailure.reason)
+            operationScope.mergeTransactionOutcomeHooksInto(requestOperationScope)
+            if (callbackFailed) throw callbackError
+            if (failures.length > 0) throw failures[0].reason
+            return result!
         }
 
         const nextDepth = depth + 1
@@ -135,33 +462,134 @@ export function createRlsExecutor(knex: Knex, connection: unknown, options?: Rls
             await knex.raw('BEGIN').connection(connection)
         }
 
+        let result: T
         try {
-            const result = await runWithRlsOperationScope(operationScope, () =>
+            result = await runWithRlsOperationScope(operationScope, () =>
                 work(createScopedExecutor(nextDepth, operationScope, 'transaction'))
             )
             const failures = await operationScope.closeAndDrain()
             if (failures.length > 0) throw failures[0].reason
-            if (useSavepoint) {
-                await knex.raw(`RELEASE SAVEPOINT ${savepointName}`).connection(connection)
-            } else {
-                await knex.raw('COMMIT').connection(connection)
-            }
-            return result
         } catch (err) {
             const failures = await operationScope.closeAndDrain()
+            let rollbackError: unknown
+            let rollbackSucceeded = false
             try {
                 if (useSavepoint) {
                     await knex.raw(`ROLLBACK TO SAVEPOINT ${savepointName}`).connection(connection)
+                    rollbackSucceeded = true
+                    await knex.raw(`RELEASE SAVEPOINT ${savepointName}`).connection(connection)
                 } else {
                     await knex.raw('ROLLBACK').connection(connection)
+                    rollbackSucceeded = true
                 }
-            } catch (rollbackError) {
-                /* best-effort rollback */
-                if (reuseOuterTransaction) reportOuterTransactionFailure(rollbackError)
+            } catch (error) {
+                rollbackError = error
             }
             const databaseFailure = failures.find((failure) => failure.kind === 'database')
+            if (rollbackError !== undefined) {
+                parentScope?.recordFailure(rollbackError)
+                if (reuseOuterTransaction) reportOuterTransactionFailure(rollbackError)
+            }
             if (databaseFailure && !useSavepoint) reportOuterTransactionFailure(databaseFailure.reason)
+
+            const hookFinalization = await finalizeRlsTransactionOutcome(operationScope, {
+                status: rollbackSucceeded ? 'rolled_back' : 'unknown',
+                error: combineTransactionErrors('Transaction rollback failed', [
+                    err,
+                    ...(rollbackError !== undefined ? [rollbackError] : [])
+                ])
+            })
+            if (hookFinalization.failed) {
+                parentScope?.recordFailure(hookFinalization.error)
+                throw combineTransactionErrors('Transaction rollback hooks failed', [
+                    err,
+                    ...(rollbackError !== undefined ? [rollbackError] : []),
+                    hookFinalization.error
+                ])
+            }
+            if (rollbackError !== undefined) throw combineTransactionErrors('Transaction rollback failed', [err, rollbackError])
             throw err
+        }
+
+        if (useSavepoint) {
+            try {
+                await knex.raw(`RELEASE SAVEPOINT ${savepointName}`).connection(connection)
+            } catch (releaseError) {
+                let rollbackError: unknown
+                let rollbackSucceeded = false
+                try {
+                    await knex.raw(`ROLLBACK TO SAVEPOINT ${savepointName}`).connection(connection)
+                    rollbackSucceeded = true
+                    await knex.raw(`RELEASE SAVEPOINT ${savepointName}`).connection(connection)
+                } catch (error) {
+                    rollbackError = error
+                    parentScope?.recordFailure(error)
+                    if (reuseOuterTransaction) reportOuterTransactionFailure(error)
+                }
+                const hookFinalization = await finalizeRlsTransactionOutcome(operationScope, {
+                    status: rollbackSucceeded ? 'rolled_back' : 'unknown',
+                    error: combineTransactionErrors('Savepoint release failed', [
+                        releaseError,
+                        ...(rollbackError !== undefined ? [rollbackError] : [])
+                    ])
+                })
+                if (hookFinalization.failed) {
+                    parentScope?.recordFailure(hookFinalization.error)
+                    throw combineTransactionErrors('Savepoint rollback hooks failed', [
+                        releaseError,
+                        ...(rollbackError !== undefined ? [rollbackError] : []),
+                        hookFinalization.error
+                    ])
+                }
+                throw combineTransactionErrors('Savepoint release failed', [
+                    releaseError,
+                    ...(rollbackError !== undefined ? [rollbackError] : [])
+                ])
+            }
+
+            operationScope.mergeTransactionOutcomeHooksInto(parentScope!)
+            return result!
+        }
+
+        try {
+            await knex.raw('COMMIT').connection(connection)
+        } catch (commitError) {
+            let rollbackError: unknown
+            try {
+                await knex.raw('ROLLBACK').connection(connection)
+            } catch (error) {
+                rollbackError = error
+                if (reuseOuterTransaction) reportOuterTransactionFailure(error)
+            }
+            const hookFinalization = await finalizeRlsTransactionOutcome(operationScope, {
+                status: 'unknown',
+                error: combineTransactionErrors('COMMIT outcome is unknown', [
+                    commitError,
+                    ...(rollbackError !== undefined ? [rollbackError] : [])
+                ])
+            })
+            throw combineTransactionErrors('COMMIT outcome is unknown', [
+                commitError,
+                ...(rollbackError !== undefined ? [rollbackError] : []),
+                ...(hookFinalization.failed ? [hookFinalization.error] : [])
+            ])
+        }
+
+        const hookFinalization = await finalizeRlsTransactionOutcome(operationScope, { status: 'committed' })
+        if (hookFinalization.failed) throw hookFinalization.error
+        return result!
+    }
+
+    const finalizeRlsTransactionOutcome = async (
+        scope: RlsOperationScope,
+        outcome: DbTransactionOutcome
+    ): Promise<{ failed: false } | { failed: true; error: unknown }> => {
+        if (!scope.hasTransactionOutcomeHooks()) return { failed: false }
+        try {
+            await scope.finalizeTransactionOutcome(outcome)
+            return { failed: false }
+        } catch (error) {
+            return { failed: true, error }
         }
     }
 
@@ -210,9 +638,15 @@ export function createRlsExecutor(knex: Knex, connection: unknown, options?: Rls
 
             const acquireRequestLease = !inheritedTransactionScope && depth === 0
             const task = (inheritedTransactionScope ?? operationScope).runSerializedTransaction(
-                () => executeTransaction(inheritedTransactionScope ? depth + 1 : depth, work),
+                () =>
+                    executeTransaction(
+                        inheritedTransactionScope ? depth + 1 : depth,
+                        inheritedTransactionScope ??
+                            (depth > 0 ? operationScope : reuseOuterTransaction ? requestOperationScope : undefined),
+                        work
+                    ),
                 acquireRequestLease
-                    ? (operation) =>
+                    ? <TResult>(operation: () => Promise<TResult>) =>
                           runWithConnectionLease(async () => {
                               assertConnectionAvailable()
                               return operation()
@@ -221,7 +655,10 @@ export function createRlsExecutor(knex: Knex, connection: unknown, options?: Rls
             )
             return task.promise
         },
-        isReleased: () => operationScope.isClosed() || isConnectionUnavailable()
+        isReleased: () => operationScope.isClosed() || isConnectionUnavailable(),
+        ...(scopeKind === 'transaction' || reuseOuterTransaction
+            ? { registerTransactionOutcomeHook: operationScope.registerTransactionOutcomeHook }
+            : {})
     })
 
     if (reuseOuterTransaction) options?.onRequestScopeCreated?.(requestOperationScope)

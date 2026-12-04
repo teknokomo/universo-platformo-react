@@ -1,5 +1,6 @@
 import { ensureLocalNetwork } from './network.mjs'
 import { isMainModule, parseArgs } from './shared.mjs'
+import { redactLocalSupabaseOutput } from './output.mjs'
 import {
     assertLocalSupabaseStack,
     ensureLocalSupabaseProject,
@@ -64,14 +65,14 @@ export async function main(argv = process.argv.slice(2)) {
     })
 
     if (result.output?.trim()) {
-        process.stdout.write(`${result.output.trim()}\n`)
+        process.stdout.write(`${redactLocalSupabaseOutput(result.output.trim())}\n`)
     }
-    process.stdout.write(`${result.message}\n`)
+    process.stdout.write(`${redactLocalSupabaseOutput(result.message)}\n`)
 }
 
 if (isMainModule(import.meta.url)) {
     main().catch((error) => {
-        console.error(error instanceof Error ? error.message : error)
+        console.error(redactLocalSupabaseOutput(error instanceof Error ? error.message : error))
         process.exitCode = 1
     })
 }

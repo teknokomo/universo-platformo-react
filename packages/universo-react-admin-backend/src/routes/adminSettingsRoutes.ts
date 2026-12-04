@@ -42,12 +42,15 @@ const CategoryKeyParamSchema = CategoryParamSchema.extend({
 })
 
 const UpdateSettingBodySchema = z.object({
-    value: z.union([z.string(), z.number().finite(), z.boolean(), z.null(), z.array(z.unknown()), z.record(z.unknown())])
+    value: z.union([z.string(), z.number().finite(), z.boolean(), z.null(), z.array(z.unknown()), z.record(z.string(), z.unknown())])
 })
 
 const BulkUpdateSettingsBodySchema = z.object({
     values: z
-        .record(z.union([z.string(), z.number().finite(), z.boolean(), z.null(), z.array(z.unknown()), z.record(z.unknown())]))
+        .record(
+            z.string(),
+            z.union([z.string(), z.number().finite(), z.boolean(), z.null(), z.array(z.unknown()), z.record(z.string(), z.unknown())])
+        )
         .refine((value) => Object.keys(value).length > 0, 'At least one setting must be provided')
 })
 

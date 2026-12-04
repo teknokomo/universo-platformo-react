@@ -760,6 +760,8 @@
         "scriptLoadFailed": "Не удалось загрузить опубликованные скрипт-ассеты",
         "manifestUnavailable": "Опубликованная 3D-сцена недоступна.",
         "manifestSceneUnavailable": "Опубликованная 3D-сцена не содержит runtime-сцену.",
+        "productAdapterUnavailable": "Опубликованный runtime 3D-продукта недоступен или несовместим.",
+        "staticMode": "Статическая сцена",
         "openEconomy": "Экономика",
         "mining": {
             "fire": "Огонь добычного лазера",
@@ -783,7 +785,7 @@
         "viewOnly": "Только просмотр",
         "participantsStatus": "Корабли: {{total}} (вы + удалённых: {{remote}})",
         "participantsViewOnlyStatus": "Корабли: {{total}} (только просмотр)",
-        "canvasLabel": "Интерактивная 3D-сцена полёта",
+        "canvasLabel": "Интерактивная 3D-сцена",
         "visualLab": {
             "staticMode": "Статическая визуальная лаборатория",
             "variants": "Визуальные варианты",

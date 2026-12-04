@@ -3,10 +3,25 @@ import type { PlayCanvasRuntimeManifest } from '@universo-react/types'
 import { expect } from '../../fixtures/test'
 import { createLoggedInApiContext, listEntityInstances, listPlayCanvasProjects, sendWithCsrf } from '../backend/api-session.mjs'
 import { fetchPlayCanvasEditorCompatibilityConfig } from '../playcanvasEditorAuthoring'
+import { responseIsOk, responseStatus, responseStatusText } from './responseContract'
 
 export type ApiContext = Awaited<ReturnType<typeof createLoggedInApiContext>>
 
 export type ApiSessionLike = Pick<ApiContext, 'baseURL' | 'cookies'>
+
+/** Shared authoring transport timeout, not product content. */
+export const AUTHORING_TIMEOUT_MS = 180_000
+
+export const localizedInput = (en: string, ru: string) => ({ en, ru })
+
+export const readRequestJson = (response: Response): Record<string, unknown> | null => {
+    try {
+        const postData = response.request().postDataJSON()
+        return postData && typeof postData === 'object' && !Array.isArray(postData) ? (postData as Record<string, unknown>) : null
+    } catch {
+        return null
+    }
+}
 
 export type CreatedEntityResponse = { id?: string; data?: { id?: string } }
 
@@ -58,10 +73,10 @@ export async function apiSend(api: ApiContext, method: 'POST' | 'PUT' | 'PATCH' 
     return sendWithCsrf(api, method, urlPath, body)
 }
 
-export const parseJsonResponse = async <T>(response: Response, label: string): Promise<T> => {
+export const parseJsonResponse = async <T>(response: Response | globalThis.Response, label: string): Promise<T> => {
     const bodyText = await response.text()
-    if (!response.ok()) {
-        throw new Error(`${label} failed with ${response.status()} ${response.statusText()}: ${bodyText}`)
+    if (!responseIsOk(response)) {
+        throw new Error(`${label} failed with ${responseStatus(response) ?? 'unknown'} ${responseStatusText(response) ?? ''}: ${bodyText}`)
     }
     return JSON.parse(bodyText) as T
 }

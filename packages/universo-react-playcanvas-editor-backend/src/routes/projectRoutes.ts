@@ -24,6 +24,7 @@ import {
     isAllowedFullBootArtifactOrigin
 } from '../middleware/index.js'
 import { parseCanonicalPlayCanvasEditorDocumentId, validateCompatibilityToken, createCompatibilityCsrfToken } from '../tokens/index.js'
+import { createEditorSceneJsonBodyParser } from './bodyParser.js'
 import {
     validateParams,
     sendInvalid,
@@ -36,11 +37,21 @@ import {
     wrapAsync
 } from './index.js'
 
+const isEditorSceneSaveChecksumConflict = (error: unknown): boolean => {
+    if (!error || typeof error !== 'object') return false
+    const candidate = error as { statusCode?: unknown; details?: unknown }
+    if (candidate.statusCode !== 409 || !candidate.details || typeof candidate.details !== 'object') return false
+    return 'messageCode' in candidate.details && candidate.details.messageCode === 'playcanvas.editorCompatibility.sceneSaveConflict'
+}
+
 export const registerPlayCanvasProjectRoutes = (
     router: Router,
     deps: PlayCanvasEditorCompatibilityRouteDeps,
+    editorCompatibilityTokenGuard: RequestHandler,
     editorCompatibilityWriteGuard: RequestHandler
 ): void => {
+    const editorSceneJsonBodyParser = createEditorSceneJsonBodyParser()
+
     router.get(
         '/metahub/:metahubId/playcanvas/editor-compatible/projects/:projectId/projects/:cloudProjectId/repositories',
         deps.readLimiter,
@@ -442,8 +453,10 @@ export const registerPlayCanvasProjectRoutes = (
 
     router.put(
         '/metahub/:metahubId/playcanvas/editor-compatible/projects/:projectId/scenes/:sceneId',
-        editorCompatibilityWriteGuard,
         deps.writeLimiter,
+        editorCompatibilityTokenGuard,
+        editorSceneJsonBodyParser,
+        editorCompatibilityWriteGuard,
         wrapAsync(
             deps.createHandler(
                 async (context) => {
@@ -456,15 +469,37 @@ export const registerPlayCanvasProjectRoutes = (
                     if (!validateCompatibilityToken(req, deps.tokenService, { metahubId, projectId: params.projectId, userId })) {
                         return sendUnauthorized(res, body.data.requestId)
                     }
-                    const item = await projectPort.saveScene({
-                        metahubId,
-                        projectId: params.projectId,
-                        sceneId: params.sceneId,
-                        userId,
-                        requestId: body.data.requestId,
-                        payload: body.data.payload,
-                        expectedCurrentChecksum: body.data.expectedCurrentChecksum
-                    })
+                    let item: Awaited<ReturnType<typeof projectPort.saveScene>>
+                    try {
+                        item = await projectPort.saveScene({
+                            metahubId,
+                            projectId: params.projectId,
+                            sceneId: params.sceneId,
+                            userId,
+                            requestId: body.data.requestId,
+                            payload: body.data.payload,
+                            codename: body.data.codename,
+                            displayName: body.data.displayName,
+                            expectedCurrentChecksum: body.data.expectedCurrentChecksum,
+                            ...(deps.synchronizeRealtimeSceneDocument
+                                ? {
+                                      synchronizeRealtimeScene: () =>
+                                          deps.synchronizeRealtimeSceneDocument!(metahubId, params.projectId, params.sceneId)
+                                  }
+                                : {})
+                        })
+                    } catch (error) {
+                        if (!isEditorSceneSaveChecksumConflict(error)) throw error
+                        res.setHeader('Cache-Control', 'no-store')
+                        return res.status(409).json({
+                            ok: false,
+                            requestId: body.data.requestId,
+                            code: 'saveConflict',
+                            status: 409,
+                            projectId: params.projectId,
+                            sceneId: params.sceneId
+                        })
+                    }
                     res.setHeader('Cache-Control', 'no-store')
                     return res.json({ ok: true, requestId: body.data.requestId, item })
                 },

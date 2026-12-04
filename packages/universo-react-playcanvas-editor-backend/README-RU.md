@@ -4,6 +4,10 @@
 
 Пакет не владеет схемами или хранилищем метахаба. Он экспортирует фабрики routes и port interfaces; `@universo-react/metahubs-backend` монтирует routes и передаёт metahub-scoped adapters.
 
+## Граница извлечения MMOOMM
+
+Backend предоставляет только нейтральную DTO validation и routes. Metahubs-backend владеет persistence и атомарной reconciliation script bindings. Scene metadata поддерживает локализованные codename/displayName в том же upsert и replay fingerprint; payload-only callers остаются валидными.
+
 Текущий scope:
 
 -   schema-validated minimal compatibility REST routes;

@@ -1,6 +1,6 @@
 import { Router, type NextFunction, type Request, type RequestHandler, type Response } from 'express'
 import type { RateLimitRequestHandler } from 'express-rate-limit'
-import { z } from 'zod'
+import { isValidUuid } from '@universo-react/utils'
 import {
     createPlayCanvasEditorCompatibilityRoutes,
     resolveCompatibilityToken,
@@ -8,7 +8,8 @@ import {
     resolveRequestOrigin,
     validateCompatibilityToken,
     validateFullBootClaims,
-    parseCanonicalPlayCanvasEditorDocumentId
+    parseCanonicalPlayCanvasEditorDocumentId,
+    synchronizeRealtimeSceneDocument
 } from '@universo-react/playcanvas-editor-backend'
 import type { PlayCanvasEditorCompatibilityContext } from '@universo-react/playcanvas-editor-backend'
 import type { DbExecutor } from '../../../utils'
@@ -17,22 +18,25 @@ import { createMetahubHandlerFactory } from '../../shared/createMetahubHandler'
 import type { MetahubHandlerContext } from '../../shared/createMetahubHandler'
 import type { RequestWithAuthUser } from '../../shared/routeAuth'
 import { createPlayCanvasProjectsController } from '../controllers/playCanvasProjectsController'
+import type {
+    PlayCanvasEditorSceneMetadataProjector,
+    PlayCanvasRuntimeManifestMetadataNormalizer
+} from '../services/playCanvasRuntimeManifestMetadata'
 import { PlayCanvasEditorBridgeSessionService } from '../services/PlayCanvasEditorBridgeSessionService'
 import { PlayCanvasProjectsService } from '../services/PlayCanvasProjectsService'
 import { playCanvasEditorCompatibilityTokenService } from '../services/playCanvasEditorCompatibilityTokenService'
+import { createPlayCanvasProjectJsonBodyParser } from '../../shared/routeScopedJsonBodyParsers'
 import {
     renewEditorArtifactToken,
     resolveRequestOrigin as resolveMetahubRequestOrigin
 } from '../../packages/services/editorArtifactTokenService'
-
-const playCanvasRouteUuidSchema = z.string().uuid()
 
 const validatePlayCanvasUuidParams =
     (parameterNames: readonly string[]): RequestHandler =>
     (req, res, next) => {
         const invalidParameter = parameterNames.find((parameterName) => {
             const value = req.params[parameterName]
-            return value !== undefined && !playCanvasRouteUuidSchema.safeParse(value).success
+            return value !== undefined && !isValidUuid(value)
         })
         if (invalidParameter) {
             return res.status(400).json({ error: 'Invalid route parameter', parameter: invalidParameter })
@@ -45,12 +49,21 @@ export function createPlayCanvasProjectsRoutes(
     getDbExecutor: () => DbExecutor,
     readLimiter: RateLimitRequestHandler,
     writeLimiter: RateLimitRequestHandler,
-    csrfProtection: RequestHandler
+    csrfProtection: RequestHandler,
+    normalizeRuntimeManifestMetadata?: PlayCanvasRuntimeManifestMetadataNormalizer,
+    projectEditorSceneMetadata?: PlayCanvasEditorSceneMetadataProjector
 ): Router {
     const router = Router({ mergeParams: true })
+    const projectJsonBodyParser = createPlayCanvasProjectJsonBodyParser()
+    const projectJsonWrite = (handler: RequestHandler): RequestHandler[] => [writeLimiter, projectJsonBodyParser, csrfProtection, handler]
 
     const createHandler = createMetahubHandlerFactory(getDbExecutor)
-    const ctrl = createPlayCanvasProjectsController(createHandler)
+    const ctrl = createPlayCanvasProjectsController(
+        createHandler,
+        normalizeRuntimeManifestMetadata,
+        synchronizeRealtimeSceneDocument,
+        projectEditorSceneMetadata
+    )
     const bridgeSessionService = new PlayCanvasEditorBridgeSessionService()
     const resolveEditorCompatibilityTokenUserId = (req: Request): string | null => {
         const token = resolveCompatibilityToken(req)
@@ -108,6 +121,7 @@ export function createPlayCanvasProjectsRoutes(
         csrfProtection,
         tokenService: playCanvasEditorCompatibilityTokenService,
         createHandler: createEditorCompatibilityHandler,
+        synchronizeRealtimeSceneDocument,
         // Sliding session-bound editor artifact token renewal for the full-boot
         // config endpoint. The issuer fails closed: it mints a fresh token only
         // when the exact bridge session from the initial authoring-host mint is
@@ -133,21 +147,40 @@ export function createPlayCanvasProjectsRoutes(
             bridgeSessionService.validate({ metahubId, projectId, sceneId, userId, sessionId, origin }),
         createProjectPort: (ctx) => {
             const requestContext = ctx as unknown as MetahubHandlerContext
-            const service = new PlayCanvasProjectsService(requestContext.exec, requestContext.schemaService)
+            const service = new PlayCanvasProjectsService(
+                requestContext.exec,
+                requestContext.schemaService,
+                undefined,
+                normalizeRuntimeManifestMetadata,
+                projectEditorSceneMetadata
+            )
             return {
                 describeProtocol: ({ metahubId, projectId, userId }) =>
                     service.describeEditorCompatibilityProtocol(metahubId, projectId, userId),
                 resolveProject: ({ metahubId, projectId, userId }) => service.getProject(metahubId, projectId, userId),
                 listScenes: ({ metahubId, projectId, userId }) => service.listScenes(metahubId, projectId, userId),
                 readScene: ({ metahubId, projectId, sceneId, userId }) => service.readEditorScene(metahubId, projectId, sceneId, userId),
-                saveScene: ({ metahubId, projectId, sceneId, userId, requestId, payload, expectedCurrentChecksum }) =>
-                    service.saveEditorCompatibilityScene(
+                saveScene: async ({
+                    metahubId,
+                    projectId,
+                    sceneId,
+                    userId,
+                    requestId,
+                    payload,
+                    codename,
+                    displayName,
+                    expectedCurrentChecksum,
+                    synchronizeRealtimeScene
+                }) => {
+                    const saved = await service.saveEditorCompatibilityScene(
                         metahubId,
                         projectId,
                         sceneId,
-                        { requestId, payload, expectedCurrentChecksum },
+                        { requestId, payload, codename, displayName, expectedCurrentChecksum, synchronizeRealtimeScene },
                         userId
-                    ),
+                    )
+                    return saved
+                },
                 listAssets: ({ metahubId, projectId, userId, sceneId }) =>
                     service.listEditorCompatibilityAssetSummaries(metahubId, projectId, userId, { sceneId }),
                 readAsset: ({ metahubId, projectId, userId, documentId, sceneId }) =>
@@ -210,9 +243,8 @@ export function createPlayCanvasProjectsRoutes(
         }
     })
 
-    // Validate UUID-backed project records before any controller/store can
-    // bind a route value to PostgreSQL's uuid type. This keeps malformed
-    // public IDs a deterministic 400 instead of a database cast failure 500.
+    // Accept every valid stored UUID for reads and updates. Creation paths
+    // enforce UUID v7 in the service after checking whether the record exists.
     const projectsPath = '/metahub/:metahubId/playcanvas/projects'
     router.use(`${projectsPath}/:projectId`, validatePlayCanvasUuidParams(['projectId']))
     router.use(`${projectsPath}/:projectId/scenes/:sceneId`, validatePlayCanvasUuidParams(['projectId', 'sceneId']))
@@ -232,38 +264,35 @@ export function createPlayCanvasProjectsRoutes(
     router.get('/metahub/:metahubId/playcanvas/projects', readLimiter, asyncHandler(ctrl.list))
     router.post('/metahub/:metahubId/playcanvas/projects', writeLimiter, asyncHandler(ctrl.create))
     router.get('/metahub/:metahubId/playcanvas/projects/:projectId', readLimiter, asyncHandler(ctrl.getById))
-    router.patch('/metahub/:metahubId/playcanvas/projects/:projectId', writeLimiter, asyncHandler(ctrl.update))
+    router.patch('/metahub/:metahubId/playcanvas/projects/:projectId', ...projectJsonWrite(asyncHandler(ctrl.update)))
     router.delete('/metahub/:metahubId/playcanvas/projects/:projectId', writeLimiter, asyncHandler(ctrl.remove))
     router.get('/metahub/:metahubId/playcanvas/projects/:projectId/scenes', readLimiter, asyncHandler(ctrl.listScenes))
     router.get('/metahub/:metahubId/playcanvas/projects/:projectId/scenes/:sceneId', readLimiter, asyncHandler(ctrl.getScene))
-    router.put('/metahub/:metahubId/playcanvas/projects/:projectId/scenes/:sceneId', writeLimiter, asyncHandler(ctrl.writeScene))
+    router.put('/metahub/:metahubId/playcanvas/projects/:projectId/scenes/:sceneId', ...projectJsonWrite(asyncHandler(ctrl.writeScene)))
     router.get('/metahub/:metahubId/playcanvas/projects/:projectId/assets', readLimiter, asyncHandler(ctrl.listAssets))
     router.get('/metahub/:metahubId/playcanvas/projects/:projectId/script-assets', readLimiter, asyncHandler(ctrl.listScriptAssets))
     router.get('/metahub/:metahubId/playcanvas/projects/:projectId/assets/:assetId', readLimiter, asyncHandler(ctrl.getAsset))
-    router.put('/metahub/:metahubId/playcanvas/projects/:projectId/assets/:assetId', writeLimiter, asyncHandler(ctrl.writeAsset))
+    router.put('/metahub/:metahubId/playcanvas/projects/:projectId/assets/:assetId', ...projectJsonWrite(asyncHandler(ctrl.writeAsset)))
     router.get('/metahub/:metahubId/playcanvas/projects/:projectId/assets/:assetId/file', readLimiter, asyncHandler(ctrl.readFile))
-    router.put('/metahub/:metahubId/playcanvas/projects/:projectId/assets/:assetId/file', writeLimiter, asyncHandler(ctrl.writeFile))
+    router.put('/metahub/:metahubId/playcanvas/projects/:projectId/assets/:assetId/file', ...projectJsonWrite(asyncHandler(ctrl.writeFile)))
     router.delete('/metahub/:metahubId/playcanvas/projects/:projectId/assets/:assetId/file', writeLimiter, asyncHandler(ctrl.deleteFile))
     router.put(
         '/metahub/:metahubId/playcanvas/projects/:projectId/script-assets/:scriptAssetId',
-        writeLimiter,
-        asyncHandler(ctrl.writeScriptAsset)
+        ...projectJsonWrite(asyncHandler(ctrl.writeScriptAsset))
     )
     router.put(
         '/metahub/:metahubId/playcanvas/projects/:projectId/script-bindings/:bindingId',
-        writeLimiter,
-        asyncHandler(ctrl.writeBinding)
+        ...projectJsonWrite(asyncHandler(ctrl.writeBinding))
     )
     router.put(
         '/metahub/:metahubId/playcanvas/projects/:projectId/generated-artifacts/:artifactId',
-        writeLimiter,
-        asyncHandler(ctrl.writeGeneratedArtifact)
+        ...projectJsonWrite(asyncHandler(ctrl.writeGeneratedArtifact))
     )
-    router.post('/metahub/:metahubId/playcanvas/projects/:projectId/publish', writeLimiter, asyncHandler(ctrl.publishProjectState))
+    router.post('/metahub/:metahubId/playcanvas/projects/:projectId/publish', ...projectJsonWrite(asyncHandler(ctrl.publishProjectState)))
     router.get('/metahub/:metahubId/playcanvas/published-runtime-manifests', readLimiter, asyncHandler(ctrl.listPublishedRuntimeManifests))
     router.get('/metahub/:metahubId/playcanvas/projects/:projectId/export', readLimiter, asyncHandler(ctrl.exportProjectState))
     router.get('/metahub/:metahubId/playcanvas/projects/:projectId/files', readLimiter, asyncHandler(ctrl.readFile))
-    router.put('/metahub/:metahubId/playcanvas/projects/:projectId/files', writeLimiter, asyncHandler(ctrl.writeFile))
+    router.put('/metahub/:metahubId/playcanvas/projects/:projectId/files', ...projectJsonWrite(asyncHandler(ctrl.writeFile)))
     router.delete('/metahub/:metahubId/playcanvas/projects/:projectId/files', writeLimiter, asyncHandler(ctrl.deleteFile))
 
     return router

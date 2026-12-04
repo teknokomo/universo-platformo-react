@@ -120,7 +120,7 @@ export function createEntityTypePresetSchemas<
         name: vlcSchema,
         description: vlcSchema.optional(),
         localizeCodenameFromName: z.boolean().optional(),
-        config: z.record(z.unknown()).optional(),
+        config: z.record(z.string(), z.unknown()).optional(),
         components: z.array(seedComponentSchema).optional(),
         fixedValues: z.array(seedFixedValueSchema).optional(),
         elements: z.array(seedElementSchema).optional(),
@@ -149,8 +149,8 @@ export function createEntityTypePresetSchemas<
             codename: vlcSchema.optional(),
             capabilities: entityTypeCapabilitiesSchema,
             ui: entityTypeUiSchema,
-            presentation: z.record(z.unknown()).optional(),
-            config: z.record(z.unknown()).optional()
+            presentation: z.record(z.string(), z.unknown()).optional(),
+            config: z.record(z.string(), z.unknown()).optional()
         }),
         defaultInstances: z.array(presetDefaultInstanceSchema).optional()
     })

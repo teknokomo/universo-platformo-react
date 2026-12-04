@@ -117,6 +117,7 @@ export function createApplicationsRoutes(
     router.get('/:applicationId/runtime/marketing-page', readLimiter, asyncHandler(marketingPageRuntime.getMarketingPage))
     router.get('/:applicationId/runtime', readLimiter, asyncHandler(runtime.getRuntime))
     router.get('/:applicationId/runtime/playcanvas-manifests', readLimiter, asyncHandler(playCanvasRuntime.listManifests))
+    router.get('/:applicationId/runtime/playcanvas-browser-adapter', readLimiter, asyncHandler(playCanvasRuntime.getBrowserAdapter))
     router.get('/:applicationId/runtime/interpretation-network', readLimiter, asyncHandler(interpretationNetwork.getRuntime))
     router.get(
         '/:applicationId/runtime/interpretation-network/material-associations',

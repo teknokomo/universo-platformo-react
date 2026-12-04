@@ -21,16 +21,16 @@
     "license": "Omsk Open License",
     "dependencies": {
         "@universo-react/admin-backend": "workspace:*",
-        "@universo-react/database": "workspace:*",
         "@universo-react/applications-backend": "workspace:*",
-        "@universo-react/start-backend": "workspace:*",
+        "@universo-react/database": "workspace:*",
+        "@universo-react/metahubs-backend": "workspace:*",
         "@universo-react/migrations-catalog": "workspace:*",
         "@universo-react/migrations-core": "workspace:*",
-        "@universo-react/metahubs-backend": "workspace:*",
         "@universo-react/profile-backend": "workspace:*",
         "@universo-react/schema-ddl": "workspace:*",
-        "@universo-react/utils": "workspace:*",
+        "@universo-react/start-backend": "workspace:*",
         "@universo-react/types": "workspace:*",
+        "@universo-react/utils": "workspace:*",
         "knex": "catalog:"
     },
     "devDependencies": {
@@ -39,7 +39,7 @@
         "eslint": "catalog:",
         "jest": "^29.7.0",
         "rimraf": "^5.0.5",
-        "ts-jest": "^29.1.2",
+        "ts-jest": "^29.4.15",
         "typescript": "catalog:"
     }
 }

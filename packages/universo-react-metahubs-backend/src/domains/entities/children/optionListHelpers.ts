@@ -64,10 +64,10 @@ type UniqueViolationErrorLike = {
 }
 
 const localizedInputSchema = z
-    .union([z.string(), z.record(z.string())])
+    .union([z.string(), z.record(z.string(), z.string())])
     .transform((value) => (typeof value === 'string' ? { en: value } : value))
 const optionalLocalizedInputSchema = z
-    .union([z.string(), z.record(z.string())])
+    .union([z.string(), z.record(z.string(), z.string())])
     .transform((value) => (typeof value === 'string' ? { en: value } : value))
 
 const booleanishSchema = z.preprocess((value) => {
@@ -384,7 +384,7 @@ export const createOptionValueSchema = z
         description: optionalLocalizedInputSchema.optional(),
         namePrimaryLocale: z.string().optional(),
         descriptionPrimaryLocale: z.string().optional(),
-        presentation: z.record(z.unknown()).optional(),
+        presentation: z.record(z.string(), z.unknown()).optional(),
         sortOrder: z.number().int().optional(),
         isDefault: z.boolean().optional()
     })
@@ -397,7 +397,7 @@ export const updateOptionValueSchema = z
         description: optionalLocalizedInputSchema.optional(),
         namePrimaryLocale: z.string().optional(),
         descriptionPrimaryLocale: z.string().optional(),
-        presentation: z.record(z.unknown()).optional(),
+        presentation: z.record(z.string(), z.unknown()).optional(),
         sortOrder: z.number().int().optional(),
         isDefault: z.boolean().optional(),
         expectedVersion: z.number().int().positive().optional()
@@ -434,7 +434,7 @@ export const copyOptionValueSchema = z
         description: optionalLocalizedInputSchema.optional(),
         namePrimaryLocale: z.string().optional(),
         descriptionPrimaryLocale: z.string().optional(),
-        presentation: z.record(z.unknown()).optional(),
+        presentation: z.record(z.string(), z.unknown()).optional(),
         isDefault: z.boolean().optional()
     })
     .strict()

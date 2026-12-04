@@ -6,11 +6,12 @@ import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import { computeSnapshotHash } from '@universo-react/utils'
 import { seedSnapshotEntityUuidTokens } from './mmoommSnapshotEntityUuidTokens.ts'
+import { MMOOMM_APP_FIXTURE_FILENAME } from './mmoommAppFixtureContract.ts'
 
 type FixtureRecord = Record<string, unknown>
 
 const repoRoot = process.cwd()
-const fixturePath = path.resolve(repoRoot, 'tools', 'fixtures', 'metahubs-mmoomm-app-snapshot.json')
+const fixturePath = path.resolve(repoRoot, 'tools', 'fixtures', MMOOMM_APP_FIXTURE_FILENAME)
 const driftScriptPath = path.resolve(repoRoot, 'tools', 'testing', 'e2e', 'support', 'checkMmoommAppFixtureDrift.ts')
 
 const readFixture = (): FixtureRecord => JSON.parse(fs.readFileSync(fixturePath, 'utf8')) as FixtureRecord
@@ -72,6 +73,44 @@ const writeFixture = (fixture: FixtureRecord, directory: string, filename: strin
     const outputPath = path.join(directory, filename)
     fs.writeFileSync(outputPath, JSON.stringify(fixture))
     return outputPath
+}
+
+const getFirstRuntimeManifestMaterial = (
+    fixture: FixtureRecord
+): { asset: FixtureRecord; material: FixtureRecord; payload: FixtureRecord } => {
+    const snapshot = requireRecord(fixture.snapshot, 'snapshot')
+    const playcanvasProjects = requireRecord(snapshot.playcanvasProjects, 'playcanvasProjects')
+    if (!Array.isArray(playcanvasProjects.runtimeManifests) || playcanvasProjects.runtimeManifests.length === 0) {
+        throw new Error('MMOOMM drift test fixture is missing runtime manifests')
+    }
+    const manifest = requireRecord(playcanvasProjects.runtimeManifests[0], 'first runtime manifest')
+    if (!Array.isArray(manifest.assets) || manifest.assets.length === 0) {
+        throw new Error('MMOOMM drift test fixture is missing runtime manifest assets')
+    }
+    const asset = requireRecord(manifest.assets[0], 'first runtime manifest asset')
+    if (typeof asset.url !== 'string' || !asset.url.startsWith('data:application/json;base64,')) {
+        throw new Error('MMOOMM drift test fixture runtime manifest asset is not JSON data URL')
+    }
+    const payload = JSON.parse(
+        Buffer.from(asset.url.slice('data:application/json;base64,'.length), 'base64').toString('utf8')
+    ) as FixtureRecord
+    if (!Array.isArray(payload.assets)) {
+        throw new Error('MMOOMM drift test fixture runtime manifest payload is missing assets')
+    }
+    const material = payload.assets
+        .map((entry) => requireRecord(entry, 'runtime payload asset'))
+        .find((entry) => {
+            if (entry.type !== 'material') return false
+            return !Object.hasOwn(requireRecord(entry.data, 'material data'), 'alphaDither')
+        })
+    if (!material) {
+        throw new Error('MMOOMM drift test fixture has no material missing alphaDither')
+    }
+    return { asset, material, payload }
+}
+
+const writeRuntimeManifestPayload = (asset: FixtureRecord, payload: FixtureRecord): void => {
+    asset.url = `data:application/json;base64,${Buffer.from(JSON.stringify(payload)).toString('base64')}`
 }
 
 const reorderObjectKeys = (value: unknown): unknown => {
@@ -225,6 +264,60 @@ test('ignores JSON object key order while preserving normalized value relationsh
         const result = runDriftCheck(generatedPath, trackedPath)
 
         assert.equal(result.status, 0, result.stderr || result.stdout)
+    } finally {
+        fs.rmSync(directory, { recursive: true, force: true })
+    }
+})
+
+test('normalizes alphaDither only to its PlayCanvas migration default', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mmoomm-drift-alpha-dither-'))
+    try {
+        const trackedPath = writeFixture(readFixture(), directory, 'tracked.json')
+        const generatedFixture = JSON.parse(fs.readFileSync(trackedPath, 'utf8')) as FixtureRecord
+        const { asset, material, payload } = getFirstRuntimeManifestMaterial(generatedFixture)
+        const data = requireRecord(material.data, 'material data')
+        data.alphaDither = 1
+        writeRuntimeManifestPayload(asset, payload)
+        const generatedPath = writeFixture(generatedFixture, directory, 'generated-default.json')
+
+        const defaultResult = runDriftCheck(generatedPath, trackedPath)
+
+        assert.equal(defaultResult.status, 0, defaultResult.stderr || defaultResult.stdout)
+
+        data.alphaDither = 0.5
+        writeRuntimeManifestPayload(asset, payload)
+        const generatedNondefaultPath = writeFixture(generatedFixture, directory, 'generated-nondefault.json')
+        const nondefaultResult = runDriftCheck(generatedNondefaultPath, trackedPath)
+
+        assert.notEqual(nondefaultResult.status, 0)
+        assert.match(nondefaultResult.stderr, /data\.alphaDither/)
+
+        const trackedDitherFixture = readFixture()
+        const generatedDitherFixture = structuredClone(trackedDitherFixture)
+        const trackedDither = getFirstRuntimeManifestMaterial(trackedDitherFixture)
+        const generatedDither = getFirstRuntimeManifestMaterial(generatedDitherFixture)
+        const trackedDitherData = requireRecord(trackedDither.material.data, 'tracked dither material data')
+        const generatedDitherData = requireRecord(generatedDither.material.data, 'generated dither material data')
+        trackedDitherData.opacityDither = 'bayer8'
+        generatedDitherData.opacityDither = 'bayer8'
+        assert.equal(typeof generatedDitherData.opacity, 'number')
+        generatedDitherData.alphaDither = generatedDitherData.opacity
+        writeRuntimeManifestPayload(trackedDither.asset, trackedDither.payload)
+        writeRuntimeManifestPayload(generatedDither.asset, generatedDither.payload)
+        const trackedDitherPath = writeFixture(trackedDitherFixture, directory, 'tracked-dither.json')
+        const generatedDitherPath = writeFixture(generatedDitherFixture, directory, 'generated-dither-default.json')
+
+        const ditherDefaultResult = runDriftCheck(generatedDitherPath, trackedDitherPath)
+
+        assert.equal(ditherDefaultResult.status, 0, ditherDefaultResult.stderr || ditherDefaultResult.stdout)
+
+        generatedDitherData.alphaDither = 1
+        writeRuntimeManifestPayload(generatedDither.asset, generatedDither.payload)
+        const generatedDitherNondefaultPath = writeFixture(generatedDitherFixture, directory, 'generated-dither-nondefault.json')
+        const ditherNondefaultResult = runDriftCheck(generatedDitherNondefaultPath, trackedDitherPath)
+
+        assert.notEqual(ditherNondefaultResult.status, 0)
+        assert.match(ditherNondefaultResult.stderr, /data\.alphaDither/)
     } finally {
         fs.rmSync(directory, { recursive: true, force: true })
     }

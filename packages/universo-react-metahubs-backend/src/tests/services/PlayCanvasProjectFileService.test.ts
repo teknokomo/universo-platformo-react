@@ -152,7 +152,8 @@ describe('PlayCanvasProjectFileService', () => {
             await writeStartedPromise
 
             let deletionFinished = false
-            const deletionPromise = service.deleteProjectTree(scope, 'project').then(() => {
+            const deletionPromise = service.stageDeleteProjectTree(scope, 'project').then(async (staged) => {
+                if (staged) await service.finalizeStagedProjectTreeDelete(staged)
                 deletionFinished = true
             })
             await Promise.resolve()
@@ -194,6 +195,199 @@ describe('PlayCanvasProjectFileService', () => {
         await expect(service.deleteIfCurrentChecksum(scope, sourcePath, rollbackCandidate.checksum)).resolves.toBe(true)
 
         await expect(service.stat(scope, sourcePath)).resolves.toMatchObject({ exists: false })
+    })
+
+    it('restores staged delete bytes after restart when metadata still references them', async () => {
+        const sourcePath = 'playcanvas-projects/project/sourcefiles/main.mjs'
+        const original = await service.write(scope, sourcePath, 'export default 1')
+        const staged = await service.stageDeleteIfCurrentChecksum(scope, sourcePath, original.checksum)
+        expect(staged).not.toBeNull()
+        expect(path.basename(staged!.manifestPath)).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$/)
+
+        const restartedService = new PlayCanvasProjectFileService(root)
+        await expect(restartedService.recoverStagedDeletes(scope, 'project', async () => 'rolled_back')).resolves.toBe(1)
+
+        await expect(restartedService.read(scope, sourcePath)).resolves.toMatchObject({
+            checksum: original.checksum,
+            content: Buffer.from('export default 1')
+        })
+        await expect(fs.stat(staged!.manifestPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+
+    it('finalizes staged delete bytes after restart when metadata no longer references them', async () => {
+        const sourcePath = 'playcanvas-projects/project/assets/unused.json'
+        const original = await service.write(scope, sourcePath, '{"unused":true}')
+        const staged = await service.stageDeleteIfCurrentChecksum(scope, sourcePath, original.checksum)
+        expect(staged).not.toBeNull()
+
+        const restartedService = new PlayCanvasProjectFileService(root)
+        await expect(restartedService.recoverStagedDeletes(scope, 'project', async () => 'committed')).resolves.toBe(1)
+
+        await expect(restartedService.stat(scope, sourcePath)).resolves.toMatchObject({ exists: false })
+        await expect(fs.stat(staged!.stagedPath)).rejects.toMatchObject({ code: 'ENOENT' })
+        await expect(fs.stat(staged!.manifestPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+
+    it('treats a staged-delete directory removed before enumeration as an already completed recovery pass', async () => {
+        const sourcePath = 'playcanvas-projects/project/assets/raced.json'
+        const original = await service.write(scope, sourcePath, '{"raced":true}')
+        const staged = await service.stageDeleteIfCurrentChecksum(scope, sourcePath, original.checksum)
+        expect(staged).not.toBeNull()
+
+        const readdirSpy = jest
+            .spyOn(fs, 'readdir')
+            .mockRejectedValueOnce(Object.assign(new Error('staged-delete directory disappeared'), { code: 'ENOENT' }))
+
+        try {
+            await expect(service.recoverStagedDeletes(scope, 'project', async () => 'rolled_back')).resolves.toBe(0)
+        } finally {
+            readdirSpy.mockRestore()
+        }
+
+        await expect(service.recoverStagedDeletes(scope, 'project', async () => 'rolled_back')).resolves.toBe(1)
+        await expect(service.read(scope, sourcePath)).resolves.toMatchObject({
+            checksum: original.checksum,
+            content: Buffer.from('{"raced":true}')
+        })
+    })
+
+    it('preserves staged delete bytes when database outcome cannot be determined after restart', async () => {
+        const sourcePath = 'playcanvas-projects/project/sourcefiles/ambiguous.mjs'
+        const original = await service.write(scope, sourcePath, 'export default 2')
+        const staged = await service.stageDeleteIfCurrentChecksum(scope, sourcePath, original.checksum)
+        expect(staged).not.toBeNull()
+
+        const restartedService = new PlayCanvasProjectFileService(root)
+        await expect(restartedService.recoverStagedDeletes(scope, 'project', async () => 'unknown')).rejects.toMatchObject({
+            details: expect.objectContaining({ messageCode: 'playcanvas.files.transactionRecoveryRequired' })
+        })
+
+        await expect(fs.readFile(staged!.stagedPath)).resolves.toEqual(Buffer.from('export default 2'))
+        await expect(fs.stat(staged!.manifestPath)).resolves.toBeDefined()
+    })
+
+    it('persists private before and intended images and restores the before image after a rollback on restart', async () => {
+        const sourcePath = 'playcanvas-projects/project/sourcefiles/main.mjs'
+        const before = await service.write(scope, sourcePath, 'export default 1')
+        const intended = 'export default 2'
+        const writtenChecksum = computePlayCanvasProjectFileChecksum(intended)
+        const result = await service.writeSnapshotRestoreFile(scope, sourcePath, intended, { expectedChecksum: writtenChecksum }, [
+            { state: 'ready', checksum: before.checksum }
+        ])
+        const journalRoot = path.join(service.branchRoot(scope), '.trash', 'playcanvas-project-file-restores')
+        const beforeStat = await fs.stat(path.join(journalRoot, `${result.recoveryOperationId}.before`))
+        const intentStat = await fs.stat(path.join(journalRoot, `${result.recoveryOperationId}.intent`))
+        const manifestStat = await fs.stat(path.join(journalRoot, `${result.recoveryOperationId}.json`))
+        const directoryStat = await fs.stat(journalRoot)
+
+        expect(directoryStat.mode & 0o777).toBe(0o700)
+        expect(beforeStat.mode & 0o777).toBe(0o600)
+        expect(intentStat.mode & 0o777).toBe(0o600)
+        expect(manifestStat.mode & 0o777).toBe(0o600)
+
+        const restartedService = new PlayCanvasProjectFileService(root)
+        await expect(
+            restartedService.recoverSnapshotRestoreWrites(scope, async () => [{ state: 'ready', checksum: before.checksum }], [
+                result.recoveryOperationId
+            ])
+        ).resolves.toBe(1)
+        await expect(restartedService.read(scope, sourcePath)).resolves.toMatchObject({
+            checksum: before.checksum,
+            content: Buffer.from('export default 1')
+        })
+        await expect(fs.stat(path.join(journalRoot, `${result.recoveryOperationId}.json`))).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+
+    it('keeps committed intended bytes and removes its journal after restart', async () => {
+        const sourcePath = 'playcanvas-projects/project/assets/committed.json'
+        const before = await service.write(scope, sourcePath, '{"before":true}')
+        const intended = '{"committed":true}'
+        const writtenChecksum = computePlayCanvasProjectFileChecksum(intended)
+        const result = await service.writeSnapshotRestoreFile(scope, sourcePath, intended, { expectedChecksum: writtenChecksum }, [
+            { state: 'ready', checksum: before.checksum }
+        ])
+        const restartedService = new PlayCanvasProjectFileService(root)
+
+        await expect(
+            restartedService.recoverSnapshotRestoreWrites(scope, async () => [{ state: 'ready', checksum: writtenChecksum }], [
+                result.recoveryOperationId
+            ])
+        ).resolves.toBe(1)
+        await expect(restartedService.read(scope, sourcePath)).resolves.toMatchObject({
+            checksum: writtenChecksum,
+            content: Buffer.from(intended)
+        })
+        await expect(
+            fs.stat(
+                path.join(service.branchRoot(scope), '.trash', 'playcanvas-project-file-restores', `${result.recoveryOperationId}.json`)
+            )
+        ).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+
+    it('replays persisted intended bytes if a crash occurs after commit but before the target write', async () => {
+        const sourcePath = 'playcanvas-projects/project/sourcefiles/replay.mjs'
+        const before = await service.write(scope, sourcePath, 'export default "before"')
+        const intended = 'export default "committed"'
+        const writtenChecksum = computePlayCanvasProjectFileChecksum(intended)
+        const writeSpy = jest.spyOn(service, 'write').mockRejectedValueOnce(new Error('simulated process stop'))
+
+        await expect(
+            service.writeSnapshotRestoreFile(scope, sourcePath, intended, { expectedChecksum: writtenChecksum }, [
+                { state: 'ready', checksum: before.checksum }
+            ])
+        ).rejects.toThrow('simulated process stop')
+        writeSpy.mockRestore()
+
+        const restartedService = new PlayCanvasProjectFileService(root)
+        await expect(
+            restartedService.recoverSnapshotRestoreWrites(scope, async () => [{ state: 'ready', checksum: writtenChecksum }])
+        ).resolves.toBe(1)
+        await expect(restartedService.read(scope, sourcePath)).resolves.toMatchObject({
+            checksum: writtenChecksum,
+            content: Buffer.from(intended)
+        })
+    })
+
+    it('preserves the journal and current file when durable references are ambiguous', async () => {
+        const sourcePath = 'playcanvas-projects/project/assets/ambiguous.json'
+        const before = await service.write(scope, sourcePath, '{"before":true}')
+        const intended = '{"intended":true}'
+        const result = await service.writeSnapshotRestoreFile(
+            scope,
+            sourcePath,
+            intended,
+            { expectedChecksum: computePlayCanvasProjectFileChecksum(intended) },
+            [{ state: 'ready', checksum: before.checksum }]
+        )
+        const restartedService = new PlayCanvasProjectFileService(root)
+
+        await expect(
+            restartedService.recoverSnapshotRestoreWrites(scope, async () => [
+                { state: 'ready', checksum: computePlayCanvasProjectFileChecksum('{"different":true}') }
+            ])
+        ).rejects.toMatchObject({ details: expect.objectContaining({ messageCode: 'playcanvas.files.transactionRecoveryRequired' }) })
+        await expect(restartedService.read(scope, sourcePath)).resolves.toMatchObject({
+            checksum: computePlayCanvasProjectFileChecksum(intended),
+            content: Buffer.from(intended)
+        })
+        await expect(
+            fs.stat(
+                path.join(service.branchRoot(scope), '.trash', 'playcanvas-project-file-restores', `${result.recoveryOperationId}.json`)
+            )
+        ).resolves.toBeDefined()
+    })
+
+    it('fails closed when the snapshot restore journal directory is a symlink', async () => {
+        const branchRoot = service.branchRoot(scope)
+        const journalRoot = path.join(branchRoot, '.trash', 'playcanvas-project-file-restores')
+        const symlinkTarget = path.join(branchRoot, 'journal-target')
+        await fs.mkdir(path.dirname(journalRoot), { recursive: true })
+        await fs.mkdir(symlinkTarget, { recursive: true })
+        await fs.symlink(symlinkTarget, journalRoot, 'dir')
+
+        await expect(service.recoverSnapshotRestoreWrites(scope, async () => [])).rejects.toMatchObject({
+            details: expect.objectContaining({ messageCode: 'playcanvas.files.transactionRecoveryRequired' })
+        })
     })
 
     it('renames files while preserving checksum and refusing to clobber the target', async () => {
@@ -244,46 +438,158 @@ describe('PlayCanvasProjectFileService', () => {
         })
     })
 
-    it('copies and deletes project trees without symlinks', async () => {
-        await service.write(scope, 'playcanvas-projects/project/scenes/main.json', '{}')
-        await service.copyTree(scope, { metahubId: 'metahub-2', branchSlug: 'main' })
-
-        const copied = await service.read({ metahubId: 'metahub-2', branchSlug: 'main' }, 'playcanvas-projects/project/scenes/main.json')
-        expect(copied.content.toString('utf8')).toBe('{}')
-
+    it('deletes metahub project trees safely', async () => {
+        const targetScope = { metahubId: 'metahub-2', branchSlug: 'main' }
+        await service.write(targetScope, 'playcanvas-projects/project/scenes/main.json', '{}')
         await service.deleteMetahubTree('metahub-2')
-        const stat = await service.stat({ metahubId: 'metahub-2', branchSlug: 'main' }, 'playcanvas-projects/project/scenes/main.json')
+        const stat = await service.stat(targetScope, 'playcanvas-projects/project/scenes/main.json')
         expect(stat.exists).toBe(false)
     })
 
-    it('keeps an existing target tree intact when staging the copy fails', async () => {
-        const target = { metahubId: 'metahub-2', branchSlug: 'main' }
-        const sourcePath = 'playcanvas-projects/project/scenes/main.json'
-        const targetPath = 'playcanvas-projects/project/scenes/main.json'
-        await service.write(scope, sourcePath, '{"source":true}')
-        await service.write(target, targetPath, '{"target":true}')
-
-        const copySpy = jest.spyOn(fs, 'cp').mockRejectedValueOnce(new Error('copy failed'))
-        try {
-            await expect(service.copyTree(scope, target)).rejects.toThrow('copy failed')
-        } finally {
-            copySpy.mockRestore()
-        }
-
-        await expect(service.read(target, targetPath)).resolves.toMatchObject({
-            content: Buffer.from('{"target":true}')
-        })
-    })
-
-    it('quarantines project trees before recursive cleanup', async () => {
+    it('keeps deleted project bytes staged until the database transaction commits', async () => {
         const sourcePath = 'playcanvas-projects/project/scenes/main.json'
         await service.write(scope, sourcePath, '{}')
 
-        await service.deleteProjectTree(scope, 'project')
+        const staged = await service.stageDeleteProjectTree(scope, 'project')
+        expect(staged).not.toBeNull()
+        expect(path.basename(staged!.manifestPath)).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$/)
 
         const stat = await service.stat(scope, sourcePath)
         expect(stat.exists).toBe(false)
-        const trashRoot = path.join(service.branchRoot(scope), '.trash', 'playcanvas-projects')
-        await expect(fs.readdir(trashRoot)).resolves.toEqual([])
+        const trashRoot = path.join(service.branchRoot(scope), '.trash', 'playcanvas-project-tree-deletes')
+        await expect(fs.readdir(trashRoot)).resolves.toEqual(
+            expect.arrayContaining([path.basename(staged!.manifestPath), path.basename(staged!.stagedRoot)])
+        )
+
+        await service.finalizeStagedProjectTreeDelete(staged!)
+        await expect(fs.readdir(trashRoot)).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+
+    it('restores a staged project tree on rollback without clobbering a competing target', async () => {
+        const sourcePath = 'playcanvas-projects/project/scenes/main.json'
+        await service.write(scope, sourcePath, '{"before":true}')
+        const staged = await service.stageDeleteProjectTree(scope, 'project')
+        expect(staged).not.toBeNull()
+
+        await service.restoreStagedProjectTreeDelete(staged!)
+
+        await expect(service.read(scope, sourcePath)).resolves.toMatchObject({ content: Buffer.from('{"before":true}') })
+    })
+
+    it('restores a staged project tree after a process restart when its project row still exists', async () => {
+        const sourcePath = 'playcanvas-projects/project/scenes/main.json'
+        await service.write(scope, sourcePath, '{"before":true}')
+        const staged = await service.stageDeleteProjectTree(scope, 'project')
+        expect(staged).not.toBeNull()
+
+        const restartedService = new PlayCanvasProjectFileService(root)
+        await expect(
+            restartedService.recoverStagedProjectTreeDeletes(scope, async (projectId) =>
+                projectId === 'project' ? 'rolled_back' : 'unknown'
+            )
+        ).resolves.toBe(1)
+
+        await expect(restartedService.read(scope, sourcePath)).resolves.toMatchObject({ content: Buffer.from('{"before":true}') })
+        await expect(fs.stat(staged!.manifestPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+
+    it('finalizes a staged project tree after a process restart when its project row is absent', async () => {
+        const sourcePath = 'playcanvas-projects/project/scenes/main.json'
+        await service.write(scope, sourcePath, '{"before":true}')
+        const staged = await service.stageDeleteProjectTree(scope, 'project')
+        expect(staged).not.toBeNull()
+
+        const restartedService = new PlayCanvasProjectFileService(root)
+        await expect(restartedService.recoverStagedProjectTreeDeletes(scope, async () => 'committed')).resolves.toBe(1)
+
+        await expect(restartedService.stat(scope, sourcePath)).resolves.toMatchObject({ exists: false })
+        await expect(fs.stat(staged!.stagedRoot)).rejects.toMatchObject({ code: 'ENOENT' })
+        await expect(fs.stat(staged!.manifestPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+
+    it('resumes committed project tree cleanup after a partial recursive removal', async () => {
+        const sourcePath = 'playcanvas-projects/project/scenes/main.json'
+        await service.write(scope, sourcePath, '{"before":true}')
+        const staged = await service.stageDeleteProjectTree(scope, 'project')
+        expect(staged).not.toBeNull()
+        await fs.rm(path.join(staged!.stagedRoot, 'scenes', 'main.json'))
+
+        const restartedService = new PlayCanvasProjectFileService(root)
+        await expect(restartedService.recoverStagedProjectTreeDeletes(scope, async () => 'committed')).resolves.toBe(1)
+
+        await expect(restartedService.stat(scope, sourcePath)).resolves.toMatchObject({ exists: false })
+        await expect(fs.stat(staged!.stagedRoot)).rejects.toMatchObject({ code: 'ENOENT' })
+        await expect(fs.stat(staged!.manifestPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+
+    it('fails closed and preserves an orphan staged project tree without a journal', async () => {
+        const operationId = '00000000-0000-4000-8000-000000000001'
+        const stagedDirectory = path.join(service.branchRoot(scope), '.trash', 'playcanvas-project-tree-deletes')
+        const orphanStagedRoot = path.join(stagedDirectory, `${operationId}.stage`)
+        await fs.mkdir(orphanStagedRoot, { recursive: true })
+
+        await expect(service.recoverStagedProjectTreeDeletes(scope, async () => 'unknown')).rejects.toMatchObject({
+            statusCode: 503,
+            details: expect.objectContaining({ messageCode: 'playcanvas.files.transactionRecoveryRequired' })
+        })
+        await expect(fs.stat(orphanStagedRoot)).resolves.toBeDefined()
+    })
+
+    it('fails closed and preserves a staged project tree when the database outcome is unknown', async () => {
+        const sourcePath = 'playcanvas-projects/project/scenes/main.json'
+        await service.write(scope, sourcePath, '{"before":true}')
+        const staged = await service.stageDeleteProjectTree(scope, 'project')
+        expect(staged).not.toBeNull()
+
+        const restartedService = new PlayCanvasProjectFileService(root)
+        await expect(restartedService.recoverStagedProjectTreeDeletes(scope, async () => 'unknown')).rejects.toMatchObject({
+            statusCode: 503,
+            details: expect.objectContaining({ messageCode: 'playcanvas.files.transactionRecoveryRequired' })
+        })
+
+        await expect(fs.readFile(path.join(staged!.stagedRoot, 'scenes', 'main.json'), 'utf8')).resolves.toBe('{"before":true}')
+        await expect(fs.stat(staged!.manifestPath)).resolves.toBeDefined()
+    })
+
+    it('fails closed without deleting a staged project tree whose checksum no longer matches its journal', async () => {
+        const sourcePath = 'playcanvas-projects/project/scenes/main.json'
+        await service.write(scope, sourcePath, '{"before":true}')
+        const staged = await service.stageDeleteProjectTree(scope, 'project')
+        expect(staged).not.toBeNull()
+        const stagedFilePath = path.join(staged!.stagedRoot, 'scenes', 'main.json')
+        await fs.writeFile(stagedFilePath, '{"changed":true}')
+
+        const restartedService = new PlayCanvasProjectFileService(root)
+        await expect(restartedService.recoverStagedProjectTreeDeletes(scope, async () => 'rolled_back')).rejects.toMatchObject({
+            statusCode: 503,
+            details: expect.objectContaining({ messageCode: 'playcanvas.files.transactionRecoveryRequired' })
+        })
+
+        await expect(fs.readFile(stagedFilePath, 'utf8')).resolves.toBe('{"changed":true}')
+        await expect(fs.stat(staged!.manifestPath)).resolves.toBeDefined()
+    })
+
+    it('detects a changed tree with the same unframed byte stream as the staged original', async () => {
+        const firstPath = 'playcanvas-projects/project/scenes/a.json'
+        const secondPath = 'playcanvas-projects/project/scenes/b.json'
+        await service.write(scope, firstPath, 'x')
+        await service.write(scope, secondPath, 'y')
+        const staged = await service.stageDeleteProjectTree(scope, 'project')
+        expect(staged).not.toBeNull()
+
+        const stagedFirstPath = path.join(staged!.stagedRoot, 'scenes', 'a.json')
+        const stagedSecondPath = path.join(staged!.stagedRoot, 'scenes', 'b.json')
+        const ambiguousLegacyBytes = Buffer.concat([Buffer.from('x'), Buffer.from('f\0scenes/b.json\0'), Buffer.from('y')])
+        await fs.rm(stagedSecondPath)
+        await fs.writeFile(stagedFirstPath, ambiguousLegacyBytes)
+
+        const restartedService = new PlayCanvasProjectFileService(root)
+        await expect(restartedService.recoverStagedProjectTreeDeletes(scope, async () => 'rolled_back')).rejects.toMatchObject({
+            statusCode: 503,
+            details: expect.objectContaining({ messageCode: 'playcanvas.files.transactionRecoveryRequired' })
+        })
+
+        await expect(fs.readFile(stagedFirstPath)).resolves.toEqual(ambiguousLegacyBytes)
+        await expect(fs.stat(staged!.manifestPath)).resolves.toBeDefined()
     })
 })

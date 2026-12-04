@@ -35,6 +35,16 @@ Non-negotiable runtime UI rules:
 
 When work affects PlayCanvas Editor integrations, asset processing, scripting components, realtime ShareDB servers, or backend controllers, use the project-local skills `.agents/skills/playcanvas-editor-*`.
 
+# MMOOMM Extraction Boundary
+
+MMOOMM product authoring, scenes, scripts, runtime modules, server policy and product contracts live in `universo-mmoomm-playcanvas`. Neutral React/Express/PlayCanvas/extension contracts live in `universo-platformo-react-contracts`. Platformo remains the identity, permission, workspace, PostgreSQL/ledger, publication, Editor compatibility and trusted-adapter host.
+
+-   Do not reintroduce MMOOMM source copies, the former Platformo generator, builtin script copies or a second script-binding writer.
+-   Product sources enter Platformo only through the trusted product adapter with an exact revision, protocol, Schema fingerprint and SHA-256 integrity.
+-   Scene JSON is the only script-binding authority; duplicate or orphan bindings must fail closed.
+-   Use `pnpm test:mmoomm-extraction:shadow-unit`, `pnpm test:e2e:mmoomm-app-gate:local-supabase` or the focused browser specs instead of `pnpm dev`.
+-   Browser evidence requires EN/RU, light/dark, desktop/tablet/mobile, keyboard paths and no page-level horizontal overflow.
+
 # Thermos Review Quality Gate
 
 For all code modifications, code reviews, final QA passes, or when the user requests an autoreview, apply the Thermos Rubrics via the `autoreview` tool with `.agents/skills/thermos*`.
@@ -131,6 +141,7 @@ Issues found are graded as CRITICAL (blocker), HIGH (fix before merge), MEDIUM (
     4.  **Use Request Executor**: In route handlers, obtain the request-scoped executor via `getRequestDbExecutor(req, getDbExecutor())` from `@universo-react/utils`. This ensures RLS context is applied.
 
 <!-- ontoindex:start -->
+
 # OntoIndex — Code Intelligence
 
 This project is indexed by OntoIndex as **universo-platformo-react**. Use the OntoIndex MCP tools to understand code, assess impact, and navigate safely.
@@ -148,30 +159,30 @@ Use OntoIndex in this order:
 
 ## Never Do
 
-- NEVER edit a function, class, or method without first running MCP `impact` or CLI `ontoindex impact` on it.
-- NEVER ignore HIGH or CRITICAL risk warnings from impact analysis.
-- NEVER rename symbols with find-and-replace — use MCP `refactor({action: "rename", ...})` which understands the call graph.
-- NEVER commit changes without step 4 verification.
+-   NEVER edit a function, class, or method without first running MCP `impact` or CLI `ontoindex impact` on it.
+-   NEVER ignore HIGH or CRITICAL risk warnings from impact analysis.
+-   NEVER rename symbols with find-and-replace — use MCP `refactor({action: "rename", ...})` which understands the call graph.
+-   NEVER commit changes without step 4 verification.
 
 ## Resources
 
-| Resource | Use for |
-|----------|---------|
-| `ontoindex://repo/universo-platformo-react/context` | Codebase overview, check index freshness |
-| `ontoindex://repo/universo-platformo-react/clusters` | All functional areas |
-| `ontoindex://repo/universo-platformo-react/processes` | All execution flows |
-| `ontoindex://repo/universo-platformo-react/process/{name}` | Step-by-step execution trace |
+| Resource                                                   | Use for                                  |
+| ---------------------------------------------------------- | ---------------------------------------- |
+| `ontoindex://repo/universo-platformo-react/context`        | Codebase overview, check index freshness |
+| `ontoindex://repo/universo-platformo-react/clusters`       | All functional areas                     |
+| `ontoindex://repo/universo-platformo-react/processes`      | All execution flows                      |
+| `ontoindex://repo/universo-platformo-react/process/{name}` | Step-by-step execution trace             |
 
 ## CLI
 
-| Task | Read this skill file |
-|------|---------------------|
-| Start here, any task | `.claude/skills/ontoindex/ontoindex-navigation/SKILL.md` |
-| Understand architecture / "How does X work?" | `.claude/skills/ontoindex/ontoindex-exploring/SKILL.md` |
-| Blast radius / "What breaks if I change X?" | `.claude/skills/ontoindex/ontoindex-impact-analysis/SKILL.md` |
-| Trace bugs / "Why is X failing?" | `.claude/skills/ontoindex/ontoindex-debugging/SKILL.md` |
-| Rename / extract / split / refactor | `.claude/skills/ontoindex/ontoindex-refactoring/SKILL.md` |
-| Tools, resources, schema reference | `.claude/skills/ontoindex/ontoindex-guide/SKILL.md` |
-| Index, status, clean, wiki CLI commands | `.claude/skills/ontoindex/ontoindex-cli/SKILL.md` |
+| Task                                         | Read this skill file                                          |
+| -------------------------------------------- | ------------------------------------------------------------- |
+| Start here, any task                         | `.claude/skills/ontoindex/ontoindex-navigation/SKILL.md`      |
+| Understand architecture / "How does X work?" | `.claude/skills/ontoindex/ontoindex-exploring/SKILL.md`       |
+| Blast radius / "What breaks if I change X?"  | `.claude/skills/ontoindex/ontoindex-impact-analysis/SKILL.md` |
+| Trace bugs / "Why is X failing?"             | `.claude/skills/ontoindex/ontoindex-debugging/SKILL.md`       |
+| Rename / extract / split / refactor          | `.claude/skills/ontoindex/ontoindex-refactoring/SKILL.md`     |
+| Tools, resources, schema reference           | `.claude/skills/ontoindex/ontoindex-guide/SKILL.md`           |
+| Index, status, clean, wiki CLI commands      | `.claude/skills/ontoindex/ontoindex-cli/SKILL.md`             |
 
 <!-- ontoindex:end -->

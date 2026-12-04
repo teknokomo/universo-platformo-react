@@ -15,29 +15,42 @@ import { PLAYCANVAS_PROJECT_FILE_ROOT } from '@universo-react/types'
 import { compileScriptAssetEsm } from '@universo-react/modules-engine'
 import { MetahubModulesService } from '../../modules/services/MetahubModulesService'
 import { type DbExecutor } from '@universo-react/utils/database'
-import { generateUuidV7 } from '@universo-react/utils'
+import { generateUuidV7, isUuidV7 } from '@universo-react/utils'
 import { MetahubConflictError, MetahubDomainError, MetahubValidationError } from '../../shared/domainErrors'
 import { isUniqueViolation } from '../../shared/errorGuards'
 
 import {
+    findPlayCanvasScriptAsset,
     listPlayCanvasReadyArtifactScriptIds,
+    listPlayCanvasSceneScriptBindings,
     listPlayCanvasScriptAssetsWithSource,
     markPlayCanvasGeneratedArtifactsStale,
     upsertPlayCanvasAsset,
     upsertPlayCanvasGeneratedArtifact,
-    upsertPlayCanvasSceneScriptBinding,
     upsertPlayCanvasScriptAsset,
     type PlayCanvasAssetLifecycleMetadataInput
 } from './playCanvasProjectsStore'
 
 import { PlayCanvasProjectsServiceScenes } from './playCanvasProjectsServiceScenes'
+import { applyDirectSceneScriptBindingToPayload } from './playCanvasProjectsServiceSceneBindings'
+import {
+    notReadyFileReference,
+    readyFileReference,
+    resolvePlayCanvasFileReferenceOutcome,
+    writePlayCanvasFileWithOutcome
+} from './playCanvasProjectsServiceTransactionOutcomes'
 import {
     assertEditorAssetName,
     assertPlayCanvasAssetMetadata,
     assertPlayCanvasParsedAttributes,
     normalizedEditorAssetPath
 } from './playCanvasProjectsServiceHelpers'
-import type { PlayCanvasWrittenFile } from './playCanvasProjectsServiceHelpers'
+
+const assertPlayCanvasWriteId = (id: string, resource: string): void => {
+    if (!isUuidV7(id)) {
+        throw new MetahubValidationError(`PlayCanvas ${resource} IDs must use UUID v7`)
+    }
+}
 
 export class PlayCanvasProjectsServiceScripts extends PlayCanvasProjectsServiceScenes {
     async writeAssetMetadata(
@@ -51,6 +64,7 @@ export class PlayCanvasProjectsServiceScripts extends PlayCanvasProjectsServiceS
         userId: string,
         executor: DbExecutor = this.exec
     ): Promise<PlayCanvasAsset & { version: number }> {
+        assertPlayCanvasWriteId(input.id, 'asset')
         if (executor === this.exec) {
             return this.runProjectLifecycleLocked(metahubId, projectId, (lockedExecutor) =>
                 this.writeAssetMetadataUnlocked(metahubId, projectId, input, userId, lockedExecutor)
@@ -106,6 +120,7 @@ export class PlayCanvasProjectsServiceScripts extends PlayCanvasProjectsServiceS
         input: PlayCanvasScriptAsset & { expectedVersion?: number },
         userId: string
     ): Promise<PlayCanvasScriptAsset & { version: number }> {
+        assertPlayCanvasWriteId(input.id, 'script asset')
         return this.runProjectLifecycleLocked(metahubId, projectId, (executor) =>
             this.resolveScriptAssetUnlocked(metahubId, projectId, input, userId, executor)
         )
@@ -141,6 +156,7 @@ export class PlayCanvasProjectsServiceScripts extends PlayCanvasProjectsServiceS
         input: PlayCanvasSceneScriptBinding & { expectedVersion?: number },
         userId: string
     ): Promise<PlayCanvasSceneScriptBinding & { version: number }> {
+        assertPlayCanvasWriteId(input.id, 'script binding')
         return this.runProjectLifecycleLocked(metahubId, projectId, (executor) =>
             this.writeSceneScriptBindingUnlocked(metahubId, projectId, input, userId, executor)
         )
@@ -155,11 +171,82 @@ export class PlayCanvasProjectsServiceScripts extends PlayCanvasProjectsServiceS
     ): Promise<PlayCanvasSceneScriptBinding & { version: number }> {
         const schemaName = await this.resolveSchemaName(metahubId)
         await this.requireProject(schemaName, projectId, executor)
-        const binding = await upsertPlayCanvasSceneScriptBinding(executor, schemaName, projectId, input, userId)
-        if (!binding) {
+        const current = await this.readEditorScene(metahubId, projectId, input.sceneId, userId, executor)
+        if (!current.payload) {
+            throw new MetahubValidationError('PlayCanvas scene payload is required before writing a script binding', {
+                messageCode: 'playcanvas.runtime.scriptBindingRequired',
+                projectId,
+                sceneId: input.sceneId
+            })
+        }
+
+        const scriptAsset = await findPlayCanvasScriptAsset(executor, schemaName, projectId, input.scriptAssetId)
+        if (!scriptAsset || scriptAsset.scriptName !== input.scriptName) {
+            throw new MetahubValidationError('PlayCanvas scene references a script asset that is not available', {
+                messageCode: 'playcanvas.runtime.scriptBindingRequired',
+                projectId,
+                sceneId: input.sceneId,
+                scriptAssetId: input.scriptAssetId
+            })
+        }
+
+        const existingBindings = await listPlayCanvasSceneScriptBindings(executor, schemaName, projectId, input.sceneId)
+        const bindingsForScript = existingBindings.filter((binding) => binding.scriptAssetId === input.scriptAssetId)
+        if (bindingsForScript.length > 1) {
+            throw new MetahubConflictError('PlayCanvas scene contains duplicate script bindings; save the canonical scene to repair them', {
+                messageCode: 'playcanvas.runtime.duplicateScriptBinding',
+                projectId,
+                sceneId: input.sceneId,
+                scriptAssetId: input.scriptAssetId
+            })
+        }
+        const existingById = existingBindings.find((binding) => binding.id === input.id)
+        const existingForScript = bindingsForScript[0]
+        if (existingById && existingById.scriptAssetId !== input.scriptAssetId) {
+            throw new MetahubValidationError('A PlayCanvas scene binding cannot change its script asset identity', {
+                messageCode: 'playcanvas.runtime.scriptBindingRequired',
+                projectId,
+                sceneId: input.sceneId,
+                bindingId: input.id
+            })
+        }
+        if (existingForScript && existingForScript.id !== input.id) {
+            throw new MetahubConflictError('A PlayCanvas scene binding already exists for this script asset', {
+                messageCode: 'playcanvas.runtime.duplicateScriptBinding',
+                projectId,
+                sceneId: input.sceneId,
+                scriptAssetId: input.scriptAssetId
+            })
+        }
+        if (input.expectedVersion !== undefined && input.expectedVersion !== (existingById?.version ?? existingForScript?.version)) {
             throw this.optimisticError(input.id, input.expectedVersion)
         }
-        return binding
+
+        const payload = applyDirectSceneScriptBindingToPayload(current.payload, input)
+        await this.saveEditorSceneUnlocked(
+            metahubId,
+            projectId,
+            input.sceneId,
+            { payload, expectedCurrentChecksum: current.scene.checksum },
+            userId,
+            executor,
+            {
+                preferredBindingIds: new Map([[input.scriptAssetId, input.id]]),
+                platformoEntityIds: new Map([[input.scriptAssetId, input.platformoEntityId ?? null]])
+            }
+        )
+
+        const savedBindings = await listPlayCanvasSceneScriptBindings(executor, schemaName, projectId, input.sceneId)
+        const saved = savedBindings.find((binding) => binding.id === input.id && binding.scriptAssetId === input.scriptAssetId)
+        if (!saved) {
+            throw new MetahubConflictError('PlayCanvas scene script binding was not reconciled', {
+                messageCode: 'playcanvas.editorCompatibility.replayRejected',
+                projectId,
+                sceneId: input.sceneId,
+                scriptAssetId: input.scriptAssetId
+            })
+        }
+        return saved
     }
 
     async upsertGeneratedArtifact(
@@ -168,6 +255,7 @@ export class PlayCanvasProjectsServiceScripts extends PlayCanvasProjectsServiceS
         input: PlayCanvasGeneratedArtifact & { expectedVersion?: number },
         userId: string
     ): Promise<PlayCanvasGeneratedArtifact & { version: number }> {
+        assertPlayCanvasWriteId(input.id, 'generated artifact')
         return this.runProjectLifecycleLocked(metahubId, projectId, (executor) =>
             this.upsertGeneratedArtifactUnlocked(metahubId, projectId, input, userId, executor)
         )
@@ -197,26 +285,19 @@ export class PlayCanvasProjectsServiceScripts extends PlayCanvasProjectsServiceS
      * fail-closed manifest builder always finds ready artifacts.
      */
     async ensureGeneratedScriptArtifacts(metahubId: string, projectId: string, userId: string): Promise<{ generated: number }> {
-        const writtenArtifacts: PlayCanvasWrittenFile[] = []
-        try {
-            if (typeof this.exec.transaction !== 'function') {
-                return await this.ensureGeneratedScriptArtifactsUnlocked(metahubId, projectId, userId, this.exec, writtenArtifacts)
-            }
-            return await this.runProjectLifecycleLocked(metahubId, projectId, (tx) =>
-                this.ensureGeneratedScriptArtifactsUnlocked(metahubId, projectId, userId, tx, writtenArtifacts)
-            )
-        } catch (error) {
-            await this.cleanupWrittenPlayCanvasFiles(writtenArtifacts, projectId, 'generated script artifact creation')
-            throw error
+        if (typeof this.exec.transaction !== 'function') {
+            return this.ensureGeneratedScriptArtifactsUnlocked(metahubId, projectId, userId, this.exec)
         }
+        return this.runProjectLifecycleLocked(metahubId, projectId, (tx) =>
+            this.ensureGeneratedScriptArtifactsUnlocked(metahubId, projectId, userId, tx)
+        )
     }
 
     protected async ensureGeneratedScriptArtifactsUnlocked(
         metahubId: string,
         projectId: string,
         userId: string,
-        executor: DbExecutor,
-        writtenArtifacts: PlayCanvasWrittenFile[]
+        executor: DbExecutor
     ): Promise<{ generated: number }> {
         const schemaName = await this.resolveSchemaName(metahubId)
         await this.requireProject(schemaName, projectId, executor)
@@ -229,6 +310,14 @@ export class PlayCanvasProjectsServiceScripts extends PlayCanvasProjectsServiceS
         const scope = { metahubId, branchSlug: schemaName }
         let generated = 0
         for (const scriptAsset of scriptAssets) {
+            if (scriptAsset.parseStatus !== 'ready') {
+                throw new MetahubValidationError('PlayCanvas script asset is not ready for compilation', {
+                    messageCode: 'playcanvas.publish.scriptAssetNotReady',
+                    projectId,
+                    scriptAssetId: scriptAsset.id,
+                    scriptName: scriptAsset.scriptName
+                })
+            }
             if (readyArtifactScriptIds.has(scriptAsset.id)) continue
             if (!scriptAsset.assetFilePath || !scriptAsset.assetFileHash) {
                 throw new MetahubValidationError('PlayCanvas script asset source file is missing', {
@@ -262,12 +351,28 @@ export class PlayCanvasProjectsServiceScripts extends PlayCanvasProjectsServiceS
                 artifactId,
                 scriptAsset.scriptKind === 'esm' ? '.mjs' : '.js'
             )
-            const written = await this.fileService.write(scope, artifactPath, compiled.code, {
-                expectedChecksum: null,
-                expectedCurrentChecksum: null,
-                mime: scriptAsset.scriptKind === 'esm' ? 'text/javascript' : 'application/javascript'
+            const written = await writePlayCanvasFileWithOutcome({
+                executor,
+                fileService: this.fileService,
+                scope,
+                sourcePath: artifactPath,
+                content: compiled.code,
+                options: {
+                    expectedChecksum: null,
+                    expectedCurrentChecksum: null,
+                    mime: scriptAsset.scriptKind === 'esm' ? 'text/javascript' : 'application/javascript'
+                },
+                previous: { exists: false },
+                operation: 'generated-script-artifact-write',
+                resolveUnknown: (recoveryExecutor, writtenChecksum) =>
+                    resolvePlayCanvasFileReferenceOutcome(
+                        recoveryExecutor,
+                        schemaName,
+                        projectId,
+                        [notReadyFileReference(artifactPath)],
+                        [readyFileReference(artifactPath, writtenChecksum)]
+                    )
             })
-            writtenArtifacts.push({ scope, sourcePath: written.sourcePath, checksum: written.checksum, label: scriptAsset.id })
             const outputFile = this.assertGeneratedArtifactFileReference(projectId, {
                 provider: 'local',
                 root: PLAYCANVAS_PROJECT_FILE_ROOT,

@@ -1,16 +1,17 @@
 import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
-import { computePlayCanvasRuntimeManifestChecksum } from '@universo-react/applications-backend/shared/playCanvasRuntimeManifest'
+import { computePlayCanvasRuntimeManifestChecksum } from '@universo-react/utils/serialization/playCanvasRuntimeManifest'
 import type { DbExecutor } from '@universo-react/utils'
-import { createLocalizedContent } from '@universo-react/utils'
+import { createLocalizedContent, isUuidV7 } from '@universo-react/utils'
 import {
     PLAYCANVAS_EDITOR_PACKAGE_NAME,
     PLAYCANVAS_PROJECT_FILE_ROOT,
     PLAYCANVAS_RUNTIME_MANIFEST_SCHEMA_VERSION,
     PLAYCANVAS_PROJECT_SNAPSHOT_SCHEMA_VERSION,
     type PlayCanvasFileReference,
-    type PlayCanvasProjectSnapshotSection
+    type PlayCanvasProjectSnapshotSection,
+    type PlayCanvasSceneScriptBinding
 } from '@universo-react/types'
 import {
     computePlayCanvasProjectFileChecksum,
@@ -37,6 +38,33 @@ const makeExec = (responses: Record<string, unknown[]>): DbExecutor =>
 const TEST_SCHEMA = 'mhb_a1b2c3d4e5f67890abcdef1234567890_b1'
 
 const makeSchemaService = () => ({ ensureSchema: jest.fn(async () => TEST_SCHEMA) })
+
+const normalizeTestRuntimeMetadata = (metadata: unknown): Record<string, unknown> | undefined => {
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return undefined
+    const source = metadata as Record<string, unknown>
+    const mmoomm = source.mmoomm as Record<string, unknown> | undefined
+    const visualLab = mmoomm?.visualLab as Record<string, unknown> | undefined
+    const { internalEditorPath: _internalEditorPath, ...portableVisualLab } = visualLab ?? {}
+    if (Array.isArray(portableVisualLab.objects)) {
+        portableVisualLab.objects = portableVisualLab.objects.map((object) => {
+            if (!object || typeof object !== 'object' || Array.isArray(object)) return object
+            const { storageRoot: _storageRoot, ...portableObject } = object as Record<string, unknown>
+            return portableObject
+        })
+    }
+    return {
+        generatedFrom: source.generatedFrom,
+        sourceProjectChecksum: source.sourceProjectChecksum,
+        ...(mmoomm
+            ? {
+                  mmoomm: {
+                      ...(mmoomm.scene ? { scene: mmoomm.scene } : {}),
+                      ...(visualLab ? { visualLab: portableVisualLab } : {})
+                  }
+              }
+            : {})
+    }
+}
 
 const makeRestoreSnapshotForFileReferenceValidation = (): PlayCanvasProjectSnapshotSection => {
     const projectId = '019e8afa-0000-7000-8000-000000000041'
@@ -139,6 +167,45 @@ const makeRestoreSnapshotForFileReferenceValidation = (): PlayCanvasProjectSnaps
     }
 }
 
+const setCanonicalBindingInSnapshot = (
+    snapshot: PlayCanvasProjectSnapshotSection,
+    projection: Partial<PlayCanvasSceneScriptBinding> | null = {}
+): void => {
+    const scene = snapshot.scenes[0]
+    const script = snapshot.scriptAssets[0]
+    if (!scene || !script) throw new Error('Restore snapshot fixture is incomplete')
+    scene.payload = {
+        entities: [
+            {
+                id: 'ship-entity',
+                components: {
+                    script: {
+                        scripts: { [script.scriptName]: { enabled: true, attributes: { speed: 36 } } },
+                        order: [script.scriptName]
+                    }
+                }
+            }
+        ]
+    }
+    snapshot.sceneScriptBindings = projection
+        ? [
+              {
+                  id: '019e8afa-0000-7000-8000-000000000047',
+                  sceneId: scene.id,
+                  sceneEntityStableId: 'ship-entity',
+                  scriptAssetId: script.id,
+                  scriptName: script.scriptName,
+                  attributeValues: { speed: 36 },
+                  bindingSchemaVersion: '1',
+                  platformoEntityId: null,
+                  sortOrder: 0,
+                  enabled: true,
+                  ...projection
+              }
+          ]
+        : []
+}
+
 const expectRestoreRejectedBeforeWrites = async (
     mutate: (snapshot: PlayCanvasProjectSnapshotSection) => void,
     expectedDetails: Record<string, unknown>
@@ -176,7 +243,12 @@ const makeRuntimeScriptSnapshotService = async (
             scriptName: string
             sceneEntityStableId: string
             enabled: boolean
+            sortOrder: number
+            attributeValues: Record<string, unknown>
         }> | null
+        componentEnabled?: boolean
+        entityEnabled?: boolean
+        canonicalScriptEnabled?: boolean
     } = {}
 ) => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pc-snapshot-runtime-script-contract-'))
@@ -184,10 +256,25 @@ const makeRuntimeScriptSnapshotService = async (
     const scenePath = `${PLAYCANVAS_PROJECT_FILE_ROOT}/project-1/scenes/scene.json`
     const sourcePath = `${PLAYCANVAS_PROJECT_FILE_ROOT}/project-1/assets/ship.mjs`
     const artifactPath = `${PLAYCANVAS_PROJECT_FILE_ROOT}/project-1/generated/ship.mjs`
+    const scenePayload = {
+        entities: [
+            {
+                id: 'ship-entity',
+                ...(options.entityEnabled === undefined ? {} : { enabled: options.entityEnabled }),
+                components: {
+                    script: {
+                        enabled: options.componentEnabled ?? true,
+                        scripts: { Ship: { enabled: options.canonicalScriptEnabled ?? true, attributes: {} } },
+                        order: ['Ship']
+                    }
+                }
+            }
+        ]
+    }
     const writtenScene = await fileService.write(
         { metahubId: 'metahub-1', branchSlug: TEST_SCHEMA },
         scenePath,
-        '{"entities":[{"id":"ship-entity"}]}'
+        JSON.stringify(scenePayload)
     )
     const writtenSource = await fileService.write({ metahubId: 'metahub-1', branchSlug: TEST_SCHEMA }, sourcePath, 'export class Ship {}')
     const writtenArtifact = await fileService.write(
@@ -278,9 +365,10 @@ const makeRuntimeScriptSnapshotService = async (
                               sceneEntityStableId: options.binding.sceneEntityStableId ?? 'ship-entity',
                               scriptAssetId: 'script-1',
                               scriptName: options.binding.scriptName ?? 'Ship',
-                              attributeValues: {},
+                              attributeValues: options.binding.attributeValues ?? {},
                               bindingSchemaVersion: '1',
-                              enabled: options.binding.enabled ?? true
+                              sortOrder: options.binding.sortOrder ?? 0,
+                              enabled: options.binding.enabled ?? options.canonicalScriptEnabled ?? true
                           }
                       ]
                     : [],
@@ -309,6 +397,104 @@ const makeRuntimeScriptSnapshotService = async (
 }
 
 describe('PlayCanvasProjectSnapshotService', () => {
+    it('rejects conflicting references to the same destination path before replacing rows', async () => {
+        await expectRestoreRejectedBeforeWrites(
+            (snapshot) => {
+                const asset = snapshot.assets[0]!
+                const sharedPath = `${PLAYCANVAS_PROJECT_FILE_ROOT}/${asset.projectId}/assets/shared.mjs`
+                const firstContent = 'export default 1'
+                const secondContent = 'export default 2'
+                const firstHash = computePlayCanvasProjectFileChecksum(firstContent)
+                const secondHash = computePlayCanvasProjectFileChecksum(secondContent)
+                asset.file = {
+                    provider: 'local',
+                    root: PLAYCANVAS_PROJECT_FILE_ROOT,
+                    path: sharedPath,
+                    mime: 'text/javascript',
+                    status: 'ready',
+                    hash: firstHash,
+                    snapshotContentBase64: Buffer.from(firstContent).toString('base64')
+                }
+                snapshot.assets.push({
+                    ...asset,
+                    id: '019e8afa-0000-7000-8000-000000000048',
+                    stableAssetId: 'snapshot-validation-second-script',
+                    name: 'Second Script',
+                    file: {
+                        ...asset.file,
+                        hash: secondHash,
+                        snapshotContentBase64: Buffer.from(secondContent).toString('base64')
+                    }
+                })
+            },
+            { messageCode: 'playcanvas.snapshot.filePathCollision' }
+        )
+    })
+
+    it('writes identical references to a shared destination path only once', async () => {
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pc-snapshot-duplicate-path-'))
+        const snapshot = makeRestoreSnapshotForFileReferenceValidation()
+        const firstAsset = snapshot.assets[0]!
+        const content = 'export default 1'
+        const hash = computePlayCanvasProjectFileChecksum(content)
+        const sharedFile: PlayCanvasFileReference = {
+            provider: 'local',
+            root: PLAYCANVAS_PROJECT_FILE_ROOT,
+            path: `${PLAYCANVAS_PROJECT_FILE_ROOT}/${firstAsset.projectId}/assets/shared.mjs`,
+            mime: 'text/javascript',
+            status: 'ready',
+            hash,
+            snapshotContentBase64: Buffer.from(content).toString('base64')
+        }
+        firstAsset.file = sharedFile
+        snapshot.assets.push({
+            ...firstAsset,
+            id: '019e8afa-0000-7000-8000-000000000048',
+            stableAssetId: 'snapshot-validation-second-script',
+            name: 'Second Script',
+            file: { ...sharedFile }
+        })
+        const fileService = new PlayCanvasProjectFileService(root)
+        const del = jest.fn(async () => undefined)
+        const insert = jest.fn(async () => undefined)
+        const trx = {
+            raw: jest.fn(async () => ({ rows: [] })),
+            withSchema: jest.fn(() => ({
+                from: jest.fn(() => ({ del })),
+                into: jest.fn(() => ({ insert }))
+            }))
+        }
+        const backups: Array<{
+            sourcePath: string
+            previousContent: Buffer | null
+            writtenChecksum: string
+            mime: string | null
+            recoveryOperationId: string
+        }> = []
+        const service = new PlayCanvasProjectSnapshotService(makeExec({}), makeSchemaService() as never, fileService)
+
+        try {
+            await service.restoreSnapshot({
+                trx: trx as never,
+                metahubId: 'metahub-1',
+                schemaName: TEST_SCHEMA,
+                snapshot,
+                moduleIdMap: new Map(),
+                entityIdMap: new Map(),
+                userId: 'user-1',
+                restoredFileBackups: backups
+            })
+
+            expect(backups).toHaveLength(1)
+            expect(backups[0]?.sourcePath).toMatch(/^playcanvas-projects\/[0-9a-f-]+\/assets\/shared\.mjs$/)
+            await expect(
+                fileService.read({ metahubId: 'metahub-1', branchSlug: TEST_SCHEMA }, backups[0]!.sourcePath)
+            ).resolves.toMatchObject({ content: Buffer.from(content) })
+        } finally {
+            await fs.rm(root, { recursive: true, force: true })
+        }
+    })
+
     it('treats missing PlayCanvas storage tables as an empty export section', async () => {
         const exec = makeExec({ storageTables: [{ exists: false }] })
         const service = new PlayCanvasProjectSnapshotService(exec, makeSchemaService() as never)
@@ -326,11 +512,21 @@ describe('PlayCanvasProjectSnapshotService', () => {
         const assetPath = `${PLAYCANVAS_PROJECT_FILE_ROOT}/project-1/assets/ship.mjs`
         const artifactPath = `${PLAYCANVAS_PROJECT_FILE_ROOT}/project-1/generated/artifact-1.mjs`
         const staleArtifactPath = `${PLAYCANVAS_PROJECT_FILE_ROOT}/project-1/generated/artifact-stale.mjs`
-        const writtenScene = await fileService.write(
-            { metahubId: 'metahub-1', branchSlug: TEST_SCHEMA },
-            scenePath,
-            '{"entities":[{"id":"ship-entity"}]}'
-        )
+        const scenePayload = {
+            entities: [
+                {
+                    id: 'ship-entity',
+                    components: {
+                        script: {
+                            scripts: { Ship: { enabled: true, attributes: { speed: 3 } } },
+                            order: ['Ship']
+                        }
+                    }
+                }
+            ]
+        }
+        const sceneJson = JSON.stringify(scenePayload)
+        const writtenScene = await fileService.write({ metahubId: 'metahub-1', branchSlug: TEST_SCHEMA }, scenePath, sceneJson)
         const writtenAsset = await fileService.write({ metahubId: 'metahub-1', branchSlug: TEST_SCHEMA }, assetPath, 'export class Ship {}')
         await fileService.write({ metahubId: 'metahub-1', branchSlug: TEST_SCHEMA }, artifactPath, 'export default class Ship {}')
         await fileService.write({ metahubId: 'metahub-1', branchSlug: TEST_SCHEMA }, staleArtifactPath, 'export default class OldShip {}')
@@ -442,11 +638,9 @@ describe('PlayCanvasProjectSnapshotService', () => {
 
         expect(snapshot?.schemaVersion).toBe(PLAYCANVAS_PROJECT_SNAPSHOT_SCHEMA_VERSION)
         expect(snapshot?.projects).toHaveLength(1)
-        expect(snapshot?.scenes[0].payload).toEqual({ entities: [{ id: 'ship-entity' }] })
+        expect(snapshot?.scenes[0].payload).toEqual(scenePayload)
         expect(snapshot?.scenes[0].payloadFile?.hash).toBe(writtenScene.checksum)
-        expect(snapshot?.scenes[0].payloadFile?.snapshotContentBase64).toBe(
-            Buffer.from('{"entities":[{"id":"ship-entity"}]}').toString('base64')
-        )
+        expect(snapshot?.scenes[0].payloadFile?.snapshotContentBase64).toBe(Buffer.from(sceneJson).toString('base64'))
         expect(snapshot?.generatedArtifacts[0].outputFile.snapshotContentBase64).toBe(
             Buffer.from('export default class Ship {}').toString('base64')
         )
@@ -458,7 +652,7 @@ describe('PlayCanvasProjectSnapshotService', () => {
                 expect.objectContaining({
                     id: 'scene:scene-1',
                     type: 'scene',
-                    url: `data:application/octet-stream;base64,${Buffer.from('{"entities":[{"id":"ship-entity"}]}').toString('base64')}`,
+                    url: `data:application/octet-stream;base64,${Buffer.from(sceneJson).toString('base64')}`,
                     hash: writtenScene.checksum
                 }),
                 expect.objectContaining({
@@ -483,27 +677,28 @@ describe('PlayCanvasProjectSnapshotService', () => {
         await fs.rm(root, { recursive: true, force: true })
     })
 
-    it('fails runtime publication when a script has no enabled binding on the selected scene', async () => {
+    it('rejects a missing binding projection before runtime publication', async () => {
         const { root, service } = await makeRuntimeScriptSnapshotService({ binding: null })
 
         await expect(service.exportSnapshot('metahub-1', { includeRuntimeManifests: true })).rejects.toMatchObject({
             details: expect.objectContaining({
-                messageCode: 'playcanvas.runtime.scriptBindingRequired',
-                scriptAssetId: 'script-1',
-                sceneId: 'scene-1'
+                messageCode: 'playcanvas.snapshot.sceneScriptBindingProjectionMismatch',
+                sceneId: 'scene-1',
+                scriptName: 'Ship',
+                reason: 'missingProjection'
             })
         })
 
         await fs.rm(root, { recursive: true, force: true })
     })
 
-    it('fails runtime publication when a binding name does not match its script asset', async () => {
+    it('rejects a binding name projection that differs from canonical Scene JSON', async () => {
         const { root, service } = await makeRuntimeScriptSnapshotService({ binding: { scriptName: 'DifferentScript' } })
 
         await expect(service.exportSnapshot('metahub-1', { includeRuntimeManifests: true })).rejects.toMatchObject({
             details: expect.objectContaining({
-                messageCode: 'playcanvas.runtime.scriptBindingMismatch',
-                scriptAssetId: 'script-1',
+                messageCode: 'playcanvas.snapshot.sceneScriptBindingProjectionMismatch',
+                reason: 'scriptName',
                 bindingId: 'binding-1'
             })
         })
@@ -511,15 +706,49 @@ describe('PlayCanvasProjectSnapshotService', () => {
         await fs.rm(root, { recursive: true, force: true })
     })
 
-    it('fails runtime publication when a binding points to an entity absent from the selected scene', async () => {
+    it('rejects a binding entity projection that differs from canonical Scene JSON', async () => {
         const { root, service } = await makeRuntimeScriptSnapshotService({ binding: { sceneEntityStableId: 'missing-entity' } })
 
         await expect(service.exportSnapshot('metahub-1', { includeRuntimeManifests: true })).rejects.toMatchObject({
             details: expect.objectContaining({
-                messageCode: 'playcanvas.runtime.scriptEntityMissing',
-                sceneEntityStableId: 'missing-entity'
+                messageCode: 'playcanvas.snapshot.sceneScriptBindingProjectionMismatch',
+                reason: 'sceneEntityStableId',
+                bindingId: 'binding-1'
             })
         })
+
+        await fs.rm(root, { recursive: true, force: true })
+    })
+
+    it.each([
+        ['sort order', { sortOrder: 1 }, 'sortOrder'],
+        ['attribute values', { attributeValues: { speed: 42 } }, 'attributeValues'],
+        ['enabled flag', { enabled: false }, 'enabled']
+    ] as const)('rejects a binding %s projection that differs from Scene JSON', async (_label, binding, reason) => {
+        const { root, service } = await makeRuntimeScriptSnapshotService({ binding })
+
+        await expect(service.exportSnapshot('metahub-1', { includeRuntimeManifests: true })).rejects.toMatchObject({
+            details: expect.objectContaining({
+                messageCode: 'playcanvas.snapshot.sceneScriptBindingProjectionMismatch',
+                reason,
+                bindingId: 'binding-1'
+            })
+        })
+
+        await fs.rm(root, { recursive: true, force: true })
+    })
+
+    it.each([
+        ['disabled script', { canonicalScriptEnabled: false, binding: { enabled: false } }],
+        ['disabled script component', { componentEnabled: false }],
+        ['disabled entity', { entityEnabled: false }]
+    ] as const)('keeps a %s binding valid and omits its script from runtime output', async (_label, options) => {
+        const { root, service } = await makeRuntimeScriptSnapshotService(options)
+
+        const snapshot = await service.exportSnapshot('metahub-1', { includeRuntimeManifests: true })
+
+        expect(snapshot?.sceneScriptBindings).toHaveLength(1)
+        expect(snapshot?.runtimeManifests?.[0]?.scripts).toEqual([])
 
         await fs.rm(root, { recursive: true, force: true })
     })
@@ -830,7 +1059,7 @@ describe('PlayCanvasProjectSnapshotService', () => {
             ],
             assets: []
         })
-        const service = new PlayCanvasProjectSnapshotService(exec, makeSchemaService() as never, fileService)
+        const service = new PlayCanvasProjectSnapshotService(exec, makeSchemaService() as never, fileService, normalizeTestRuntimeMetadata)
 
         const snapshot = await service.exportSnapshotFromSchema('metahub-1', TEST_SCHEMA, {
             includeRuntimeManifests: true,
@@ -950,6 +1179,42 @@ describe('PlayCanvasProjectSnapshotService', () => {
                         sortOrder: 1,
                         publish: false
                     }
+                ],
+                assets: [
+                    {
+                        id: 'asset-draft-script',
+                        projectId: 'project-1',
+                        stableAssetId: 'draft-script',
+                        type: 'script',
+                        name: 'Draft Script',
+                        virtualPath: ['scripts'],
+                        file: null,
+                        metadata: {},
+                        publish: false
+                    }
+                ],
+                scriptAssets: [
+                    {
+                        id: 'script-draft',
+                        assetId: 'asset-draft-script',
+                        scriptName: 'DraftShip',
+                        scriptKind: 'esm',
+                        parsedAttributes: {},
+                        parseStatus: 'missing'
+                    }
+                ],
+                bindings: [
+                    {
+                        id: '019e8afa-0000-7000-8000-00000000004d',
+                        sceneId: 'scene-draft',
+                        sceneEntityStableId: 'draft-ship',
+                        scriptAssetId: 'script-draft',
+                        scriptName: 'DraftShip',
+                        attributeValues: {},
+                        bindingSchemaVersion: '1',
+                        sortOrder: 0,
+                        enabled: true
+                    }
                 ]
             }),
             makeSchemaService() as never,
@@ -962,6 +1227,7 @@ describe('PlayCanvasProjectSnapshotService', () => {
         expect(snapshot?.runtimeManifests?.[0].sceneId).toBe('scene-published')
         expect(snapshot?.runtimeManifests?.[0].assets.map((asset) => asset.id)).toContain('scene:scene-published')
         expect(snapshot?.runtimeManifests?.[0].assets.map((asset) => asset.id)).not.toContain('scene:scene-draft')
+        expect(snapshot?.sceneScriptBindings).toEqual([])
 
         await fs.rm(root, { recursive: true, force: true })
     })
@@ -1363,7 +1629,18 @@ describe('PlayCanvasProjectSnapshotService', () => {
         const scenePath = `${PLAYCANVAS_PROJECT_FILE_ROOT}/project-1/scenes/scene.json`
         const assetPath = `${PLAYCANVAS_PROJECT_FILE_ROOT}/project-1/assets/ship.mjs`
         const artifactPath = `${PLAYCANVAS_PROJECT_FILE_ROOT}/project-1/generated/ship.mjs`
-        const writtenScene = await fileService.write({ metahubId: 'metahub-1', branchSlug: TEST_SCHEMA }, scenePath, '{"entities":[]}')
+        const writtenScene = await fileService.write(
+            { metahubId: 'metahub-1', branchSlug: TEST_SCHEMA },
+            scenePath,
+            JSON.stringify({
+                entities: [
+                    {
+                        id: 'ship-entity',
+                        components: { script: { scripts: { Ship: { enabled: true, attributes: {} } }, order: ['Ship'] } }
+                    }
+                ]
+            })
+        )
         const writtenAsset = await fileService.write({ metahubId: 'metahub-1', branchSlug: TEST_SCHEMA }, assetPath, 'export class Ship {}')
         const writtenArtifact = await fileService.write(
             { metahubId: 'metahub-1', branchSlug: TEST_SCHEMA },
@@ -1423,6 +1700,19 @@ describe('PlayCanvasProjectSnapshotService', () => {
                         scriptKind: 'esm',
                         parsedAttributes: {},
                         parseStatus: 'ready'
+                    }
+                ],
+                bindings: [
+                    {
+                        id: '019e8afa-0000-7000-8000-00000000004c',
+                        sceneId: 'scene-1',
+                        sceneEntityStableId: 'ship-entity',
+                        scriptAssetId: 'script-1',
+                        scriptName: 'Ship',
+                        attributeValues: {},
+                        bindingSchemaVersion: '1',
+                        sortOrder: 0,
+                        enabled: true
                     }
                 ],
                 generatedArtifacts: [
@@ -1705,6 +1995,7 @@ describe('PlayCanvasProjectSnapshotService', () => {
         const del = jest.fn(async () => undefined)
         const insert = jest.fn(async () => undefined)
         const trx = {
+            raw: jest.fn(async () => ({ rows: [] })),
             withSchema: jest.fn(() => ({
                 from: jest.fn(() => ({ del })),
                 into: jest.fn(() => ({ insert }))
@@ -1780,6 +2071,7 @@ describe('PlayCanvasProjectSnapshotService', () => {
         await fileService.write({ metahubId: 'metahub-1', branchSlug: TEST_SCHEMA }, scenePath, '{"previous":true}')
         const insert = jest.fn(async () => undefined)
         const trx = {
+            raw: jest.fn(async () => ({ rows: [] })),
             withSchema: jest.fn(() => ({
                 from: jest.fn(() => ({ del: jest.fn(async () => undefined) })),
                 into: jest.fn(() => ({ insert }))
@@ -1790,6 +2082,7 @@ describe('PlayCanvasProjectSnapshotService', () => {
             previousContent: Buffer | null
             writtenChecksum: string
             mime: string | null
+            recoveryOperationId: string
         }> = []
         const service = new PlayCanvasProjectSnapshotService(makeExec({}), makeSchemaService() as never, fileService)
         const nextContent = '{"previous":false}'
@@ -2197,6 +2490,113 @@ describe('PlayCanvasProjectSnapshotService', () => {
         expect(insert).not.toHaveBeenCalled()
     })
 
+    it('derives restored binding rows from canonical Scene JSON when the snapshot projection is absent', async () => {
+        const snapshot = makeRestoreSnapshotForFileReferenceValidation()
+        setCanonicalBindingInSnapshot(snapshot, null)
+        const insertedRows: Record<string, unknown>[] = []
+        const insert = jest.fn(async (row: Record<string, unknown>) => {
+            insertedRows.push(row)
+        })
+        const trx = {
+            withSchema: jest.fn(() => ({
+                from: jest.fn(() => ({ del: jest.fn(async () => undefined) })),
+                into: jest.fn(() => ({ insert }))
+            }))
+        }
+        const service = new PlayCanvasProjectSnapshotService(makeExec({}), makeSchemaService() as never)
+
+        await service.restoreSnapshot({
+            trx: trx as never,
+            metahubId: 'metahub-1',
+            schemaName: TEST_SCHEMA,
+            snapshot,
+            moduleIdMap: new Map(),
+            entityIdMap: new Map(),
+            userId: 'user-1'
+        })
+
+        expect(insertedRows.find((row) => row.scene_entity_stable_id)).toMatchObject({
+            scene_entity_stable_id: 'ship-entity',
+            script_name: 'SnapshotValidationScript',
+            attribute_values: { speed: 36 },
+            binding_schema_version: '1',
+            sort_order: 0,
+            enabled: true
+        })
+    })
+
+    it.each([
+        ['entity', (binding: PlayCanvasSceneScriptBinding) => (binding.sceneEntityStableId = 'missing-entity'), 'sceneEntityStableId'],
+        ['name', (binding: PlayCanvasSceneScriptBinding) => (binding.scriptName = 'OtherScript'), 'scriptName'],
+        ['order', (binding: PlayCanvasSceneScriptBinding) => (binding.sortOrder = 1), 'sortOrder'],
+        ['attributes', (binding: PlayCanvasSceneScriptBinding) => (binding.attributeValues = { speed: 42 }), 'attributeValues'],
+        ['enabled flag', (binding: PlayCanvasSceneScriptBinding) => (binding.enabled = false), 'enabled']
+    ] as const)('rejects a contradictory %s binding projection before restore writes', async (_label, mutate, reason) => {
+        await expectRestoreRejectedBeforeWrites(
+            (snapshot) => {
+                setCanonicalBindingInSnapshot(snapshot)
+                const binding = snapshot.sceneScriptBindings[0]
+                if (!binding) throw new Error('Binding projection fixture is incomplete')
+                mutate(binding)
+            },
+            {
+                messageCode: 'playcanvas.snapshot.sceneScriptBindingProjectionMismatch',
+                reason
+            }
+        )
+    })
+
+    it('rejects a cross-project binding projection before restore writes', async () => {
+        const foreignProjectId = '019e8afa-0000-7000-8000-000000000048'
+        const foreignAssetId = '019e8afa-0000-7000-8000-000000000049'
+        const foreignScriptId = '019e8afa-0000-7000-8000-00000000004a'
+        await expectRestoreRejectedBeforeWrites(
+            (snapshot) => {
+                setCanonicalBindingInSnapshot(snapshot)
+                const project = snapshot.projects[0]
+                const asset = snapshot.assets[0]
+                const script = snapshot.scriptAssets[0]
+                const binding = snapshot.sceneScriptBindings[0]
+                if (!project || !asset || !script || !binding) throw new Error('Cross-project fixture is incomplete')
+                snapshot.projects.push({ ...project, id: foreignProjectId, defaultSceneId: null })
+                snapshot.assets.push({
+                    ...asset,
+                    id: foreignAssetId,
+                    projectId: foreignProjectId,
+                    stableAssetId: 'foreign-script-asset',
+                    file: null
+                })
+                snapshot.scriptAssets.push({ ...script, id: foreignScriptId, assetId: foreignAssetId })
+                binding.scriptAssetId = foreignScriptId
+            },
+            { messageCode: 'playcanvas.snapshot.bindingProjectMismatch' }
+        )
+    })
+
+    it('rejects canonical Scene JSON script references with no project script asset before restore writes', async () => {
+        await expectRestoreRejectedBeforeWrites(
+            (snapshot) => {
+                setCanonicalBindingInSnapshot(snapshot, null)
+                const scene = snapshot.scenes[0]
+                if (!scene) throw new Error('Scene fixture is incomplete')
+                scene.payload = {
+                    entities: [
+                        {
+                            id: 'ship-entity',
+                            components: {
+                                script: {
+                                    scripts: { MissingScript: { enabled: true, attributes: {} } },
+                                    order: ['MissingScript']
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            { messageCode: 'playcanvas.runtime.scriptBindingRequired' }
+        )
+    })
+
     it('remaps project and module IDs inside restored runtime manifests', async () => {
         const insertedRows: Record<string, unknown>[] = []
         const projectId = '019e8afa-0000-7000-8000-000000000011'
@@ -2205,7 +2605,15 @@ describe('PlayCanvasProjectSnapshotService', () => {
         const newModuleId = '019e8afa-0000-7000-8000-000000000014'
         const assetId = '019e8afa-0000-7000-8000-000000000015'
         const scriptAssetId = '019e8afa-0000-7000-8000-000000000016'
+        const restoredFileBackups: Array<{
+            sourcePath: string
+            previousContent: Buffer | null
+            writtenChecksum: string
+            mime: string | null
+            recoveryOperationId: string
+        }> = []
         const trx = {
+            raw: jest.fn(async () => ({ rows: [] })),
             withSchema: jest.fn(() => ({
                 from: jest.fn(() => ({ del: jest.fn(async () => undefined) })),
                 into: jest.fn(() => ({
@@ -2246,7 +2654,19 @@ describe('PlayCanvasProjectSnapshotService', () => {
                         codename: createLocalizedContent('en', 'scene_one'),
                         displayName: createLocalizedContent('en', 'Scene One'),
                         payloadSchemaVersion: '1',
-                        payload: {},
+                        payload: {
+                            entities: [
+                                {
+                                    id: 'ship-entity',
+                                    components: {
+                                        script: {
+                                            scripts: { Ship: { enabled: true, attributes: {} } },
+                                            order: ['Ship']
+                                        }
+                                    }
+                                }
+                            ]
+                        },
                         payloadFile: null,
                         checksum: null,
                         sortOrder: 0,
@@ -2286,7 +2706,20 @@ describe('PlayCanvasProjectSnapshotService', () => {
                         parseStatus: 'ready'
                     }
                 ],
-                sceneScriptBindings: [],
+                sceneScriptBindings: [
+                    {
+                        id: '019e8afa-0000-7000-8000-00000000004b',
+                        sceneId,
+                        sceneEntityStableId: 'ship-entity',
+                        scriptAssetId,
+                        scriptName: 'Ship',
+                        attributeValues: {},
+                        bindingSchemaVersion: '1',
+                        platformoEntityId: null,
+                        sortOrder: 0,
+                        enabled: true
+                    }
+                ],
                 generatedArtifacts: [],
                 runtimeManifests: [
                     {
@@ -2309,7 +2742,9 @@ describe('PlayCanvasProjectSnapshotService', () => {
                                 scriptKind: 'esm',
                                 artifactUrl: `${PLAYCANVAS_PROJECT_FILE_ROOT}/${projectId}/generated/ship.mjs`,
                                 moduleId: oldModuleId,
-                                attributes: {}
+                                attributes: {},
+                                attributeValues: {},
+                                sceneEntityStableId: 'ship-entity'
                             }
                         ]
                     }
@@ -2317,7 +2752,8 @@ describe('PlayCanvasProjectSnapshotService', () => {
             },
             moduleIdMap: new Map([[oldModuleId, newModuleId]]),
             entityIdMap: new Map(),
-            userId: 'user-1'
+            userId: 'user-1',
+            restoredFileBackups
         })
 
         const manifestRow = insertedRows.find((row) => row.runtime_manifest)
@@ -2335,6 +2771,12 @@ describe('PlayCanvasProjectSnapshotService', () => {
         expect(runtimeManifest.scripts[0].artifactUrl).toBeNull()
         expect(runtimeManifest.checksum).not.toBe('old-checksum')
         expect(manifestRow?.manifest_checksum).toBe(runtimeManifest.checksum)
+        expect(restoredFileBackups).toHaveLength(1)
+        expect(restoredFileBackups[0]).toMatchObject({
+            previousContent: null,
+            writtenChecksum: computePlayCanvasProjectFileChecksum('export class Ship {}'),
+            mime: 'text/javascript'
+        })
     })
 
     it.each([
@@ -2559,5 +3001,78 @@ describe('PlayCanvasProjectSnapshotService', () => {
         expect(documents).not.toHaveProperty(`project_${oldProjectId}_user-1`)
         expect(documents).not.toHaveProperty(`project-private_${oldProjectId}`)
         expect(documents?.[`project-private_${restoredProjectId}`]?.documentId).toBe(`project-private_${restoredProjectId}`)
+    })
+
+    it('assigns unique UUID v7 identities when re-importing legacy UUID v4 snapshot identities', async () => {
+        const snapshot = makeRestoreSnapshotForFileReferenceValidation()
+        const originalProjectId = snapshot.projects[0]!.id
+        const originalSceneId = snapshot.scenes[0]!.id
+        const legacyIds = {
+            project: '00000000-0000-4000-8000-000000000101',
+            scene: '00000000-0000-4000-8000-000000000102',
+            asset: '00000000-0000-4000-8000-000000000103',
+            scriptAsset: '00000000-0000-4000-8000-000000000104',
+            artifact: '00000000-0000-4000-8000-000000000105',
+            sourceFile: '00000000-0000-4000-8000-000000000106',
+            binding: '00000000-0000-4000-8000-000000000107'
+        }
+        const remapPath = (value: string): string =>
+            value.replaceAll(originalProjectId, legacyIds.project).replaceAll(originalSceneId, legacyIds.scene)
+
+        snapshot.projects[0]!.id = legacyIds.project
+        snapshot.projects[0]!.defaultSceneId = legacyIds.scene
+        snapshot.scenes[0]!.id = legacyIds.scene
+        snapshot.scenes[0]!.projectId = legacyIds.project
+        snapshot.scenes[0]!.payloadFile!.path = remapPath(snapshot.scenes[0]!.payloadFile!.path)
+        snapshot.assets[0]!.id = legacyIds.asset
+        snapshot.assets[0]!.projectId = legacyIds.project
+        snapshot.assets[0]!.file.path = remapPath(snapshot.assets[0]!.file.path)
+        snapshot.scriptAssets[0]!.id = legacyIds.scriptAsset
+        snapshot.scriptAssets[0]!.assetId = legacyIds.asset
+        snapshot.generatedArtifacts[0]!.id = legacyIds.artifact
+        snapshot.generatedArtifacts[0]!.scriptAssetId = legacyIds.scriptAsset
+        snapshot.generatedArtifacts[0]!.outputFile.path = remapPath(snapshot.generatedArtifacts[0]!.outputFile.path)
+        snapshot.sourceFiles![0]!.id = legacyIds.sourceFile
+        snapshot.sourceFiles![0]!.projectId = legacyIds.project
+        snapshot.sourceFiles![0]!.file.path = remapPath(snapshot.sourceFiles![0]!.file.path)
+        setCanonicalBindingInSnapshot(snapshot, { id: legacyIds.binding })
+
+        const insertedRows: Array<{ table: string; row: Record<string, unknown> }> = []
+        const trx = {
+            withSchema: jest.fn(() => ({
+                from: jest.fn(() => ({ del: jest.fn(async () => undefined) })),
+                into: jest.fn((table: string) => ({
+                    insert: jest.fn(async (row: Record<string, unknown>) => {
+                        insertedRows.push({ table, row })
+                    })
+                }))
+            }))
+        }
+        const service = new PlayCanvasProjectSnapshotService(makeExec({}), makeSchemaService() as never)
+        const restoredIdsByCopy: string[][] = []
+
+        for (let copy = 0; copy < 2; copy += 1) {
+            insertedRows.length = 0
+            await service.restoreSnapshot({
+                trx: trx as never,
+                metahubId: 'metahub-1',
+                schemaName: TEST_SCHEMA,
+                snapshot,
+                moduleIdMap: new Map(),
+                entityIdMap: new Map(),
+                userId: 'user-1',
+                restoredFileBackups: []
+            })
+            restoredIdsByCopy.push(insertedRows.map(({ row }) => String(row.id)))
+        }
+
+        const [firstCopy, secondCopy] = restoredIdsByCopy
+        expect(firstCopy).toHaveLength(7)
+        expect(secondCopy).toHaveLength(7)
+        expect([...firstCopy, ...secondCopy].every(isUuidV7)).toBe(true)
+        expect(new Set(firstCopy).size).toBe(firstCopy.length)
+        expect(new Set(secondCopy).size).toBe(secondCopy.length)
+        expect(secondCopy.some((id) => firstCopy.includes(id))).toBe(false)
+        expect(new Set(insertedRows.map(({ table }) => table)).size).toBe(7)
     })
 })

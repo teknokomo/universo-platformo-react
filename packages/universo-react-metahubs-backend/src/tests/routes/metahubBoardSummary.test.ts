@@ -77,7 +77,7 @@ describe('Metahub Board Summary', () => {
         app.use(express.json())
         app.use(
             '/',
-            createMetahubsRoutes(ensureAuth, () => mockExec as any, mockRateLimiter, mockRateLimiter)
+            createMetahubsRoutes(ensureAuth, () => mockExec as any, mockRateLimiter, mockRateLimiter, mockRateLimiter)
         )
         app.use(errorHandler)
         return app

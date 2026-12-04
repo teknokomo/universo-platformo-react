@@ -67,7 +67,7 @@ export const schemas = {
                             primitive: z.string().optional(),
                             color: z.string().optional(),
                             scriptName: z.string().optional(),
-                            props: z.record(z.any()).optional()
+                            props: z.record(z.string(), z.any()).optional()
                         })
                         .passthrough()
                 )

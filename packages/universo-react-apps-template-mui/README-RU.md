@@ -6,6 +6,10 @@
 
 Рантайм-шаблон дашборда для опубликованных приложений в экосистеме Universo Platformo. Предоставляет зонную систему виджетов, управляемый данными рендеринг сетки, создание контента на стороне приложения и переиспользуемые CRUD UI-компоненты без зависимости от легаси-пакета `@universo-react/template-mui`.
 
+## Граница извлечения MMOOMM
+
+Пакет владеет канонической published MUI shell, диалогами, таблицами/карточками и responsive презентацией PlayCanvas widget. Product adapter поставляет только typed data/controllers и не должен создавать второй React shell. Ниже `sm` заголовок widget занимает отдельную строку, поэтому локализованный title и realtime/Lab status читаются на 390 px; browser oracles запрещают overlap header и page-level horizontal overflow.
+
 ## Информация о пакете
 
 | Поле           | Значение                               |
@@ -154,7 +158,7 @@ markers для проверки загрузки скриптов, движен�
     на клиенте нет).
 -   **Эффекты и HUD**: серверные куски появляются как короткоживущие
     low-poly меши с вспышкой лазерного луча (`prefers-reduced-motion` их
-    приглушает); mining HUD (`data-testid='mining-hud'`) показывает груз
+    приглушает); общий HUD холста (`data-testid='playcanvas-widget-hud'`) показывает груз
     `used / max kg` с предупреждением ≥ 90 %, а ошибки рендерятся через
     локализованный словарь `runtime.economyErrors.MINING_*` (EN/RU).
 

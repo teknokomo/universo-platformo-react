@@ -1,4 +1,3 @@
-import type { Response } from 'express'
 import type { DbExecutor } from '@universo-react/utils'
 import { OptimisticLockError, uuidV7Schema } from '@universo-react/utils'
 import type { RateLimitRequestHandler } from 'express-rate-limit'
@@ -31,6 +30,7 @@ export function createThemePresetsRoutes(
 ): Router {
     const router = Router({ mergeParams: true })
     router.use(ensureAuth)
+    // TH-14: validate :metahubId before handler logic to prevent malformed IDs reaching membership SQL.
     router.use((req, res, next) => {
         if (req.params.metahubId && !uuidV7Schema.safeParse(req.params.metahubId).success) {
             res.status(400).json({ error: 'Invalid metahub ID', code: 'THEME_PRESET_INVALID' })
@@ -40,12 +40,6 @@ export function createThemePresetsRoutes(
     })
 
     const createHandler = createMetahubHandlerFactory(getDbExecutor)
-    // TH-14: validate :metahubId before any handler logic (the shared factory
-    // reads it raw; garbage would reach the membership SQL as PG 22P02 → 500).
-    const parseMetahubIdParam = (req: { params: Record<string, string> }): string | null => {
-        const parsed = uuidV7Schema.safeParse(req.params.metahubId)
-        return parsed.success ? parsed.data : null
-    }
     // Preset mutations surface the TZ §11.5 version-conflict code instead of
     // the generic optimistic-lock payload.
     const createManagedHandler = (

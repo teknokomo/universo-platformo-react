@@ -1,16 +1,26 @@
 import type { Request, Response } from 'express'
 import type { DbExecutor } from '@universo-react/utils'
 import { economyMineRequestSchema, economyTradeRequestSchema } from '@universo-react/types'
-import { createQueryHelper, ensureRuntimePermission, resolveRuntimeSchema, UpdateFailure } from '../shared/runtimeHelpers'
+import {
+    createQueryHelper,
+    ensureRuntimePermission,
+    resolveRuntimeSchema,
+    UpdateFailure,
+    type RuntimeSchemaContext
+} from '../shared/runtimeHelpers'
+import type { ProductRuntimeAdapterRegistry } from '../realtime/productRuntimeAdapterRegistry'
 import { dispatchRuntimeLifecycleAfterCommit } from '../services/runtimeLifecycleDispatch'
 import {
     createRuntimeEconomyService,
     fingerprintEconomyTradeBody,
+    fingerprintLegacyEconomyTradeBody,
     hashEconomyIdempotencyKey,
+    hashLegacyEconomyIdempotencyKey,
     parseEconomyIdempotencyKey,
     purgeEconomyIdempotencyFailSoft,
     type EconomyTradeKind
 } from '../services/runtimeEconomyService'
+import { resolveRuntimeEconomyPolicy } from '../services/runtimeEconomyPolicySelection'
 
 /**
  * Runtime economy controller (MMOOMM plan B6), extended with the mining routes
@@ -74,7 +84,11 @@ const respondUnexpectedFailure = (res: Response, error: unknown): void => {
 
 export function createRuntimeEconomyController(getDbExecutor: () => DbExecutor) {
     const query = createQueryHelper(getDbExecutor)
-    const service = createRuntimeEconomyService({ getDbExecutor, query })
+    const createServiceForRequest = async (req: Request, ctx: RuntimeSchemaContext) => {
+        const registry = req.app.locals.productRuntimeAdapterRegistry as ProductRuntimeAdapterRegistry | undefined
+        const economyPolicy = await resolveRuntimeEconomyPolicy(ctx.manager, ctx.schemaName, registry)
+        return createRuntimeEconomyService({ getDbExecutor, query, economyPolicy })
+    }
 
     const getSummary = async (req: Request, res: Response) => {
         const { applicationId } = req.params
@@ -83,6 +97,7 @@ export function createRuntimeEconomyController(getDbExecutor: () => DbExecutor) 
         if (!ctx.userId) return res.status(401).json({ error: 'Current user is required' })
 
         try {
+            const service = await createServiceForRequest(req, ctx)
             const { summary, afterLifecycleRequests } = await service.getEconomySummary(ctx, applicationId)
             // AfterCreate/afterPost hooks run after the commit boundary, mirroring
             // the runtime create handler (`create.ts` dispatch pattern).
@@ -94,7 +109,7 @@ export function createRuntimeEconomyController(getDbExecutor: () => DbExecutor) 
         }
     }
 
-    const createTradeHandler = (kind: EconomyTradeKind) => async (req: Request, res: Response) => {
+    const createTradeHandler = (kind: Exclude<EconomyTradeKind, 'mine'>) => async (req: Request, res: Response) => {
         const { applicationId } = req.params
         const ctx = await resolveRuntimeSchema(getDbExecutor, query, req, res, applicationId)
         if (!ctx) return
@@ -124,18 +139,20 @@ export function createRuntimeEconomyController(getDbExecutor: () => DbExecutor) 
                       applicationId,
                       userId: ctx.userId,
                       workspaceId: ctx.currentWorkspaceId,
-                      keyHash: hashEconomyIdempotencyKey(parsedKey.key),
-                      // Fingerprint is computed over the trade kind + the VALIDATED
-                      // body so semantically equal payloads (different key order)
-                      // replay instead of conflicting, while a key reused across the
-                      // /sell and /buy endpoints always conflicts.
-                      fingerprint: fingerprintEconomyTradeBody(kind, parsedBody.data)
+                      keyHash: hashEconomyIdempotencyKey(parsedKey.key, ctx.currentWorkspaceId),
+                      legacyKeyHash: hashLegacyEconomyIdempotencyKey(parsedKey.key),
+                      // Fingerprint is computed over the workspace + trade kind +
+                      // the VALIDATED body so semantically equal payloads (different
+                      // key order) replay instead of conflicting, while a key reused
+                      // across workspaces or /sell and /buy never crosses scope.
+                      fingerprint: fingerprintEconomyTradeBody(kind, parsedBody.data, ctx.currentWorkspaceId),
+                      legacyFingerprint: fingerprintLegacyEconomyTradeBody(kind, parsedBody.data)
                   }
                 : undefined
 
-        if (idempotency) await purgeEconomyIdempotencyFailSoft(ctx.manager)
-
         try {
+            const service = await createServiceForRequest(req, ctx)
+            if (idempotency) await purgeEconomyIdempotencyFailSoft(ctx.manager)
             const outcome = await service.executeTrade(ctx, applicationId, kind, parsedBody.data, idempotency)
             if (outcome.kind === 'replayed') {
                 return res.status(outcome.status).json(outcome.body)
@@ -157,6 +174,7 @@ export function createRuntimeEconomyController(getDbExecutor: () => DbExecutor) 
         try {
             // Belt snapshot + constants (TZ §8.1): member-only read, no
             // `editContent` required, remainders rounded to 0.1 kg server-side.
+            const service = await createServiceForRequest(req, ctx)
             const state = await service.getMiningState(ctx)
             return res.json(state)
         } catch (error) {
@@ -205,16 +223,19 @@ export function createRuntimeEconomyController(getDbExecutor: () => DbExecutor) 
                       applicationId,
                       userId: ctx.userId,
                       workspaceId: ctx.currentWorkspaceId,
-                      keyHash: hashEconomyIdempotencyKey(parsedKey.key),
-                      // Fingerprint binds kind 'mine' + the VALIDATED body — a
-                      // key reused with a different asteroid always conflicts.
-                      fingerprint: fingerprintEconomyTradeBody('mine', parsedBody.data)
+                      keyHash: hashEconomyIdempotencyKey(parsedKey.key, ctx.currentWorkspaceId),
+                      legacyKeyHash: hashLegacyEconomyIdempotencyKey(parsedKey.key),
+                      // Fingerprint binds workspace + kind 'mine' + the VALIDATED
+                      // body — a key reused in another workspace or with a different
+                      // asteroid never crosses scope.
+                      fingerprint: fingerprintEconomyTradeBody('mine', parsedBody.data, ctx.currentWorkspaceId),
+                      legacyFingerprint: fingerprintLegacyEconomyTradeBody('mine', parsedBody.data)
                   }
                 : undefined
 
-        if (idempotency) await purgeEconomyIdempotencyFailSoft(ctx.manager)
-
         try {
+            const service = await createServiceForRequest(req, ctx)
+            if (idempotency) await purgeEconomyIdempotencyFailSoft(ctx.manager)
             const outcome = await service.executeMiningFire(ctx, applicationId, parsedBody.data, idempotency)
             if (outcome.kind === 'replayed') {
                 return res.status(outcome.status).json(outcome.body)

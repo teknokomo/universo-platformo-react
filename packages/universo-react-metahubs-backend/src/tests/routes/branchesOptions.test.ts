@@ -185,7 +185,7 @@ describe('Branches Options Routes', () => {
             .send({
                 codename: testCodenameVlc('copy-test'),
                 name: { en: 'Copy Test' },
-                sourceBranchId: '00000000-0000-0000-0000-000000000001',
+                sourceBranchId: '018f8a78-7b8f-7c1d-a111-222233334442',
                 fullCopy: false,
                 copyObjects: true,
                 copyEnumerations: false
@@ -210,7 +210,7 @@ describe('Branches Options Routes', () => {
             .send({
                 codename: testCodenameVlc('copy-test-2'),
                 name: { en: 'Copy Test 2' },
-                sourceBranchId: '00000000-0000-0000-0000-000000000001',
+                sourceBranchId: '018f8a78-7b8f-7c1d-a111-222233334442',
                 fullCopy: false,
                 copyHubs: true,
                 copyObjects: false
@@ -238,7 +238,7 @@ describe('Branches Options Routes', () => {
             .send({
                 codename: testCodenameVlc('copy-test-structured'),
                 name: { en: 'Copy Test Structured' },
-                sourceBranchId: '00000000-0000-0000-0000-000000000001',
+                sourceBranchId: '018f8a78-7b8f-7c1d-a111-222233334442',
                 fullCopy: false,
                 copyTreeEntities: true,
                 copyObjectCollections: false

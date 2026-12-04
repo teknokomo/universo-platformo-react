@@ -17,11 +17,13 @@
     "scripts": {
         "clean": "rimraf dist",
         "build": "tsdown",
+        "pretest": "pnpm build",
         "lint": "eslint --ext .ts src/",
         "test": "vitest run --config vitest.config.ts"
     },
     "license": "Omsk Open License",
     "dependencies": {
+        "@colyseus/schema": "catalog:",
         "@colyseus/sdk": "catalog:"
     },
     "devDependencies": {
@@ -30,6 +32,7 @@
         "rimraf": "^5.0.5",
         "tsdown": "catalog:",
         "typescript": "catalog:",
+        "vite": "catalog:",
         "vitest": "catalog:"
     }
 }

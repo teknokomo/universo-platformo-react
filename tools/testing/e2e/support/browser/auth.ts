@@ -57,30 +57,56 @@ export async function loginThroughUi(page: Page, credentials: UserCredentials, o
             return
         }
 
-        await fillWithRetry(page, authSelectors.emailInput, credentials.email)
-        await fillWithRetry(page, authSelectors.passwordInput, credentials.password)
-        await page.getByTestId(authSelectors.submitButton).click()
+        const isOnAuthPage = () => new URL(page.url()).pathname.startsWith('/auth')
 
         try {
-            await page.waitForURL((url) => !url.pathname.startsWith('/auth'), {
-                timeout: 15_000
-            })
-            return
+            await fillWithRetry(page, authSelectors.emailInput, credentials.email)
         } catch (error) {
-            const alertText = await getVisibleAlertText(page)
-            const staysOnAuthPage = new URL(page.url()).pathname.startsWith('/auth')
-            const isRetryableAuthFailure = staysOnAuthPage && Boolean(alertText)
+            if (!isOnAuthPage()) return
+            throw error
+        }
+        if (!isOnAuthPage()) return
 
-            lastError =
-                error instanceof Error ? error : new Error(`Failed to log in as ${credentials.email}${alertText ? `: ${alertText}` : ''}`)
+        try {
+            await fillWithRetry(page, authSelectors.passwordInput, credentials.password)
+        } catch (error) {
+            if (!isOnAuthPage()) return
+            throw error
+        }
 
-            if (!isRetryableAuthFailure || attempt === 3) {
-                throw lastError
-            }
+        const [didNavigate, clickResult] = await Promise.all([
+            page
+                .waitForURL((url) => !url.pathname.startsWith('/auth'), { timeout: 15_000 })
+                .then(
+                    () => true,
+                    () => false
+                ),
+            page
+                .getByTestId(authSelectors.submitButton)
+                .click({ timeout: 10_000 })
+                .then(
+                    () => ({ ok: true as const }),
+                    () => ({ ok: false as const })
+                )
+        ])
+        if (didNavigate) {
+            return
+        }
+
+        const alertText = await getVisibleAlertText(page)
+        const staysOnAuthPage = new URL(page.url()).pathname.startsWith('/auth')
+        const isRetryableAuthFailure = staysOnAuthPage && Boolean(alertText)
+
+        lastError = new Error(
+            clickResult.ok ? 'Login form submission did not leave the authentication page' : 'Login form could not be submitted'
+        )
+
+        if (!isRetryableAuthFailure || attempt === 3) {
+            throw lastError
         }
     }
 
-    throw lastError ?? new Error(`Failed to log in as ${credentials.email}`)
+    throw lastError ?? new Error('Failed to log in through the authentication page')
 }
 
 export async function createLoggedInBrowserContext(

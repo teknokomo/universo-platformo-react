@@ -17,9 +17,18 @@ import { RuntimeLedgerService } from '../../services/runtimeLedgersService'
 import type { DbExecutor } from '@universo-react/utils'
 import type { RuntimeSchemaContext } from '../../shared/runtimeHelpers'
 import { createRecordStateCommandHandlers } from '../../controllers/runtimeRowCommandHandlers/posting'
-import { createRuntimeEconomyService, fingerprintEconomyTradeBody, hashEconomyIdempotencyKey } from '../../services/runtimeEconomyService'
+import {
+    createRuntimeEconomyService,
+    fingerprintEconomyTradeBody,
+    fingerprintLegacyEconomyTradeBody,
+    hashEconomyIdempotencyKey,
+    hashLegacyEconomyIdempotencyKey
+} from '../../services/runtimeEconomyService'
 import { resolveEconomyObjectCollection } from '../../services/runtimeEconomySupport'
+import { runIdempotencyGateInTx, saveIdempotentResponseInTx } from '../../services/runtimeEconomyIdempotency'
+import { findEconomyIdempotency } from '../../persistence/economyIdempotencyStore'
 import { saveEconomyIdempotency } from '../../persistence/economyIdempotencyStore'
+import { createRuntimeEconomyPolicyFixture } from '../fixtures/runtimeEconomyPolicy'
 
 /**
  * PostgreSQL integration for the runtime economy service (plan B8, TZ §14.2),
@@ -849,11 +858,12 @@ describeIntegration('Runtime economy service PostgreSQL integration', () => {
         applicationSettings: {}
     })
 
-    const buildService = (executor: DbExecutor, userId: string) => {
+    const buildService = (executor: DbExecutor, userId: string, economyPolicy = createRuntimeEconomyPolicyFixture()) => {
         postingActorUserId = userId
         return createRuntimeEconomyService({
             getDbExecutor: () => executor,
-            query: async (_req, sql, parameters) => executor.query(sql, parameters)
+            query: async (_req, sql, parameters) => executor.query(sql, parameters),
+            economyPolicy
         })
     }
 
@@ -1272,7 +1282,19 @@ describeIntegration('Runtime economy service PostgreSQL integration', () => {
         await withRollback(knex, async (trx) => {
             const { applicationId, userId } = await setupApplicationUser(trx)
             const executor = createSavepointExecutor(trx, true)
-            const service = buildService(executor, userId)
+            const policyFailures = [
+                'ECONOMY_INVALID_QUANTITY',
+                'ECONOMY_INVALID_QUANTITY',
+                'ECONOMY_UNKNOWN_NOMENCLATURE',
+                'ECONOMY_MARKET_DISABLED'
+            ]
+            const economyPolicy = createRuntimeEconomyPolicyFixture({
+                evaluateTrade: () => {
+                    const code = policyFailures.shift()
+                    return code ? { ok: false, code } : { ok: false, code: 'ECONOMY_MARKET_DISABLED' }
+                }
+            })
+            const service = buildService(executor, userId, economyPolicy)
             const ctx = buildCtx(executor, userId)
 
             await service.getEconomySummary(ctx, applicationId)
@@ -1435,13 +1457,13 @@ describeIntegration('Runtime economy service PostgreSQL integration', () => {
             await service.getEconomySummary(ctx, applicationId)
 
             const tradeBody = { nomenclatureCode: 'ORE', quantity: 2 }
-            const keyHash = hashEconomyIdempotencyKey(generateUuidV7())
+            const keyHash = hashEconomyIdempotencyKey(generateUuidV7(), null)
             await saveEconomyIdempotency(executor, {
                 applicationId,
                 userId,
                 workspaceId: null,
                 keyHash,
-                bodyFingerprint: fingerprintEconomyTradeBody('sell', tradeBody),
+                bodyFingerprint: fingerprintEconomyTradeBody('sell', tradeBody, null),
                 response: { operationId: generateUuidV7(), walletBalance: STARTING_BALANCE, cargo: [] },
                 statusCode: 200,
                 expiresAt: new Date(Date.now() + 60_000).toISOString()
@@ -1454,7 +1476,7 @@ describeIntegration('Runtime economy service PostgreSQL integration', () => {
                 userId,
                 workspaceId: null,
                 keyHash,
-                fingerprint: fingerprintEconomyTradeBody('sell', tradeBody)
+                fingerprint: fingerprintEconomyTradeBody('sell', tradeBody, null)
             })
             expect(replay.kind).toBe('replayed')
             expect(await countRows(executor, `SELECT COUNT(*)::int AS count FROM ${SCHEMA_IDENT}.obj_operation`)).toBe(operationsBefore)
@@ -1470,10 +1492,85 @@ describeIntegration('Runtime economy service PostgreSQL integration', () => {
                         userId,
                         workspaceId: null,
                         keyHash,
-                        fingerprint: fingerprintEconomyTradeBody('sell', { nomenclatureCode: 'ORE', quantity: 3 })
+                        fingerprint: fingerprintEconomyTradeBody('sell', { nomenclatureCode: 'ORE', quantity: 3 }, null)
                     }
                 )
             ).rejects.toMatchObject({ statusCode: 409, body: { code: 'ECONOMY_IDEMPOTENCY_CONFLICT' } })
+        })
+    })
+
+    it('rejects a live pre-workspace idempotency alias from another workspace in PostgreSQL', async () => {
+        await withRollback(knex, async (trx) => {
+            const { applicationId, userId } = await setupApplicationUser(trx)
+            const executor = createSavepointExecutor(trx, true)
+            const idempotencyKey = generateUuidV7()
+            const workspaceA = generateUuidV7()
+            const workspaceB = generateUuidV7()
+            const tradeBody = { nomenclatureCode: 'ORE', quantity: 2 }
+            const legacyKeyHash = hashLegacyEconomyIdempotencyKey(idempotencyKey)
+            const legacyFingerprint = fingerprintLegacyEconomyTradeBody('sell', tradeBody)
+            const keyHash = hashEconomyIdempotencyKey(idempotencyKey, workspaceB)
+            const fingerprint = fingerprintEconomyTradeBody('sell', tradeBody, workspaceB)
+
+            await saveEconomyIdempotency(executor, {
+                applicationId,
+                userId,
+                workspaceId: workspaceA,
+                keyHash: legacyKeyHash,
+                bodyFingerprint: legacyFingerprint,
+                response: { operationId: generateUuidV7() },
+                statusCode: 200,
+                expiresAt: new Date(Date.now() + 60_000).toISOString()
+            })
+
+            await expect(
+                runIdempotencyGateInTx(executor, {
+                    applicationId,
+                    userId,
+                    workspaceId: workspaceB,
+                    keyHash,
+                    fingerprint,
+                    legacyKeyHash,
+                    legacyFingerprint
+                })
+            ).rejects.toMatchObject({ statusCode: 409, body: { code: 'ECONOMY_IDEMPOTENCY_CONFLICT' } })
+        })
+    })
+
+    it('rolls back a second-workspace record when the same new key collides with its legacy alias', async () => {
+        await withRollback(knex, async (trx) => {
+            const { applicationId, userId } = await setupApplicationUser(trx)
+            const executor = createSavepointExecutor(trx, true)
+            const idempotencyKey = generateUuidV7()
+            const workspaceA = generateUuidV7()
+            const workspaceB = generateUuidV7()
+            const legacyKeyHash = hashLegacyEconomyIdempotencyKey(idempotencyKey)
+            const tradeBody = { nomenclatureCode: 'ORE', quantity: 2 }
+            const response = { operationId: generateUuidV7(), accepted: true }
+            const scopeA = {
+                applicationId,
+                userId,
+                workspaceId: workspaceA,
+                keyHash: hashEconomyIdempotencyKey(idempotencyKey, workspaceA),
+                fingerprint: fingerprintEconomyTradeBody('sell', tradeBody, workspaceA),
+                legacyKeyHash,
+                legacyFingerprint: fingerprintLegacyEconomyTradeBody('sell', tradeBody)
+            }
+            const scopeB = {
+                ...scopeA,
+                workspaceId: workspaceB,
+                keyHash: hashEconomyIdempotencyKey(idempotencyKey, workspaceB),
+                fingerprint: fingerprintEconomyTradeBody('sell', tradeBody, workspaceB)
+            }
+
+            await executor.transaction((tx) => saveIdempotentResponseInTx(tx, scopeA, response))
+            await expect(executor.transaction((tx) => saveIdempotentResponseInTx(tx, scopeB, response))).rejects.toMatchObject({
+                statusCode: 409,
+                body: { code: 'ECONOMY_IDEMPOTENCY_CONFLICT' }
+            })
+
+            await expect(findEconomyIdempotency(executor, scopeA)).resolves.toMatchObject({ response })
+            await expect(findEconomyIdempotency(executor, scopeB)).resolves.toBeNull()
         })
     })
 
@@ -1500,9 +1597,15 @@ describeIntegration('Runtime economy service PostgreSQL integration', () => {
             const runBuy = () =>
                 knex.transaction(async (trx) => {
                     const executor = createSavepointExecutor(trx, true)
+                    const basePolicy = createRuntimeEconomyPolicyFixture()
+                    const economyPolicy = createRuntimeEconomyPolicyFixture({
+                        evaluateTrade: (input) =>
+                            input.walletBalance <= 0 ? { ok: false, code: 'ECONOMY_INSUFFICIENT_FUNDS' } : basePolicy.evaluateTrade(input)
+                    })
                     const raceService = createRuntimeEconomyService({
                         getDbExecutor: () => executor,
-                        query: async (_req, sql, parameters) => executor.query(sql, parameters)
+                        query: async (_req, sql, parameters) => executor.query(sql, parameters),
+                        economyPolicy
                     })
                     return raceService.executeTrade(buildCtx(executor, userId), applicationId, 'buy', {
                         nomenclatureCode: 'FUEL',
@@ -1860,7 +1963,14 @@ describeIntegration('Runtime economy service PostgreSQL integration', () => {
             await withRollback(knex, async (trx) => {
                 const { applicationId, userId } = await setupApplicationUser(trx)
                 const executor = createSavepointExecutor(trx, true)
-                const service = buildService(executor, userId)
+                const policyFailures = ['MINING_DEPLETED', 'MINING_OUT_OF_RANGE', 'ECONOMY_CAPACITY_EXCEEDED']
+                const economyPolicy = createRuntimeEconomyPolicyFixture({
+                    evaluateMiningFire: () => {
+                        const code = policyFailures.shift()
+                        return code ? { ok: false, code } : { ok: false, code: 'MINING_POSTING_FAILED' }
+                    }
+                })
+                const service = buildService(executor, userId, economyPolicy)
                 const ctx = buildCtx(executor, userId)
 
                 // Depleted: the FOR UPDATE re-check refuses before any Operation exists.

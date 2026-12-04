@@ -5,11 +5,12 @@ import {
     envFileByTarget,
     firstPresent,
     isMainModule,
-    maskSecret,
+    describeSecretPresence,
     parseArgs,
     readEnvFile,
     runCommand
 } from './shared.mjs'
+import { redactLocalSupabaseOutput } from './output.mjs'
 import { getLocalSupabaseProfile } from './profiles.mjs'
 
 const DEFAULT_TIMEOUT_MS = 10_000
@@ -66,8 +67,7 @@ export async function fetchWithTimeout(url, options = {}, timeoutMs = DEFAULT_TI
 export async function checkHttp({ name, url, headers, acceptedStatuses = [200] }) {
     const response = await fetchWithTimeout(url, { headers })
     if (!acceptedStatuses.includes(response.status)) {
-        const body = await response.text().catch(() => '')
-        throw new Error(`${name} returned HTTP ${response.status}${body ? `: ${body.slice(0, 240)}` : ''}`)
+        throw new Error(`${name} returned HTTP ${response.status}`)
     }
     return response.status
 }
@@ -147,12 +147,12 @@ export function formatDoctorReport(report) {
         `SUPABASE_URL: ${report.env.SUPABASE_URL}`,
         `Studio URL: http://127.0.0.1:${report.profile.ports.studio}`,
         `Database port: ${report.profile.ports.db}`,
-        `SERVICE_ROLE_KEY: ${maskSecret(report.env.SERVICE_ROLE_KEY)}`,
-        `SUPABASE_JWT_SECRET: ${maskSecret(report.env.SUPABASE_JWT_SECRET)}`
+        `SERVICE_ROLE_KEY: ${describeSecretPresence(report.env.SERVICE_ROLE_KEY)}`,
+        `SUPABASE_JWT_SECRET: ${describeSecretPresence(report.env.SUPABASE_JWT_SECRET)}`
     ]
 
     for (const result of report.results) {
-        lines.push(result.ok ? `OK ${result.name}` : `FAIL ${result.name}: ${result.error}`)
+        lines.push(result.ok ? `OK ${result.name}` : `FAIL ${result.name}: ${redactLocalSupabaseOutput(result.error)}`)
     }
 
     return lines.join('\n')
@@ -171,7 +171,7 @@ export async function main(argv = process.argv.slice(2)) {
 
 if (isMainModule(import.meta.url)) {
     main().catch((error) => {
-        console.error(error instanceof Error ? error.message : error)
+        console.error(redactLocalSupabaseOutput(error instanceof Error ? error.message : error))
         process.exitCode = 1
     })
 }

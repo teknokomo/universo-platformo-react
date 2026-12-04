@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { CodenameVLCSchema, LocalizedStringSchema } from '../validation/vlc'
 import {
     PLAYCANVAS_PROJECT_FILE_MAX_BYTES,
     PLAYCANVAS_PROJECT_JSON_MAX_DEPTH,
@@ -28,6 +29,7 @@ export const PLAYCANVAS_EDITOR_COMPATIBILITY_TOKEN_TTL_MS = 5 * 60 * 1000
 
 const uuidSchema = z.string().uuid()
 const requestIdSchema = uuidSchema
+const uuidV7RequestIdSchema = uuidSchema.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i)
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/i)
 type JsonValue = z.infer<typeof playCanvasProjectJsonValueSchema>
 
@@ -112,7 +114,7 @@ export const playCanvasEditorCompatibilityAssetDocumentSchema = z
             context.addIssue({
                 code: z.ZodIssueCode.too_big,
                 maximum: PLAYCANVAS_EDITOR_COMPATIBILITY_MAX_ASSET_DOCUMENT_KEYS,
-                type: 'object',
+                origin: 'object',
                 inclusive: true,
                 message: 'Asset document contains too many fields'
             })
@@ -133,7 +135,7 @@ export const playCanvasEditorCompatibilityAssetDocumentSchema = z
                 code: z.ZodIssueCode.too_big,
                 path: ['scripts'],
                 maximum: PLAYCANVAS_EDITOR_COMPATIBILITY_MAX_SCRIPT_ATTRIBUTES,
-                type: 'object',
+                origin: 'object',
                 inclusive: true,
                 message: 'Asset contains too many script attributes'
             })
@@ -782,8 +784,8 @@ export const playCanvasEditorFullBootConfigSchema = z
                 current: z.object({ version: z.string().min(1) }).passthrough()
             })
             .passthrough(),
-        store: z.record(z.unknown()),
-        aws: z.record(z.unknown()),
+        store: z.record(z.string(), z.unknown()),
+        aws: z.record(z.string(), z.unknown()),
         wasmModules: z.array(
             z
                 .object({
@@ -794,8 +796,8 @@ export const playCanvasEditorFullBootConfigSchema = z
                 })
                 .strict()
         ),
-        sentry: z.record(z.unknown()),
-        metrics: z.record(z.unknown()),
+        sentry: z.record(z.string(), z.unknown()),
+        metrics: z.record(z.string(), z.unknown()),
         selfHosted: z.literal(true),
         universoHosted: z.literal(true),
         universoBridge: z
@@ -827,11 +829,18 @@ export const playCanvasEditorAnyCompatibilityConfigSchema = z.discriminatedUnion
 
 export type PlayCanvasEditorAnyCompatibilityConfig = z.infer<typeof playCanvasEditorAnyCompatibilityConfigSchema>
 
+export const playCanvasEditorCompatibilityLocalizedStringSchema = LocalizedStringSchema.refine(
+    (value) => Object.keys(value.locales).length > 0,
+    { message: 'At least one locale is required', path: ['locales'] }
+)
+
 export const playCanvasEditorCompatibilitySceneSaveRequestSchema = z
     .object({
-        requestId: requestIdSchema,
+        requestId: uuidV7RequestIdSchema,
         payload: playCanvasEditorCompatibilityScenePayloadSchema,
-        expectedCurrentChecksum: sha256Schema.nullable().optional()
+        codename: CodenameVLCSchema.optional(),
+        displayName: playCanvasEditorCompatibilityLocalizedStringSchema.optional(),
+        expectedCurrentChecksum: sha256Schema.nullable()
     })
     .strict()
 

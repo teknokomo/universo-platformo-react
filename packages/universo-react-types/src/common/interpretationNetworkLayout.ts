@@ -98,7 +98,7 @@ const interpretationNetworkStyleColorSchema = z
         return normalized
     })
 
-export const interpretationNetworkCellStylePolicySchema = z
+const interpretationNetworkCellStylePolicyObjectSchema = z
     .object({
         allowedColors: z.array(interpretationNetworkStyleColorSchema),
         allowCustomColors: z.boolean(),
@@ -119,11 +119,11 @@ export const interpretationNetworkCellStylePolicySchema = z
             context.addIssue({ code: z.ZodIssueCode.custom, path: ['allowedColors'], message: 'Allowed colors must be unique.' })
         }
     })
-    .default({
-        allowedColors: [...INTERPRETATION_NETWORK_DEFAULT_CELL_STYLE_COLORS],
-        allowCustomColors: true,
-        editable: { fillColor: true, textColor: true, borderColor: true, borderWidth: true, borderStyle: true }
-    })
+export const interpretationNetworkCellStylePolicySchema = interpretationNetworkCellStylePolicyObjectSchema.default({
+    allowedColors: [...INTERPRETATION_NETWORK_DEFAULT_CELL_STYLE_COLORS],
+    allowCustomColors: true,
+    editable: { fillColor: true, textColor: true, borderColor: true, borderWidth: true, borderStyle: true }
+})
 
 export type InterpretationNetworkCellStylePolicy = z.infer<typeof interpretationNetworkCellStylePolicySchema>
 
@@ -236,7 +236,7 @@ export const interpretationNetworkPositionNumberingSchema = z
     })
     .strict()
 
-const interpretationNetworkWorkspaceWidgetConfigObjectSchema = moduleBackedWidgetConfigSchema
+export const interpretationNetworkWorkspaceWidgetConfigObjectSchema = moduleBackedWidgetConfigSchema
     .extend({
         structureMode: z.enum(interpretationNetworkStructureModes).optional(),
         matrixMode: z.enum(interpretationNetworkMatrixModes).optional(),
@@ -249,7 +249,7 @@ const interpretationNetworkWorkspaceWidgetConfigObjectSchema = moduleBackedWidge
         showHierarchicalTableHeaderCard: z.boolean().optional(),
         showMatrixTreeTotalCells: z.boolean().optional(),
         colorBreadcrumbsByCell: z.boolean().optional(),
-        cellStylePolicy: interpretationNetworkCellStylePolicySchema.optional(),
+        cellStylePolicy: interpretationNetworkCellStylePolicyObjectSchema.optional(),
         splitPane: interpretationNetworkSplitPaneSettingsSchema.optional(),
         templatePanel: interpretationNetworkTemplatePanelSettingsSchema.optional(),
         hierarchyRowMode: z.enum(interpretationNetworkHierarchyRowModes).optional(),
@@ -271,7 +271,9 @@ const interpretationNetworkWorkspaceWidgetConfigObjectSchema = moduleBackedWidge
         tableTemplateMatrixField: z.string().trim().min(1).max(128).optional()
     })
     .strict()
-    .superRefine((config, ctx) => {
+
+export const interpretationNetworkWorkspaceWidgetConfigSchema = interpretationNetworkWorkspaceWidgetConfigObjectSchema.superRefine(
+    (config, ctx) => {
         const matrixMode = config.matrixMode ?? 'hierarchicalCells'
         const allowedMatrixViews = config.allowedMatrixViews ?? (config.defaultMatrixView ? [config.defaultMatrixView] : ['table'])
         const uniqueViews = new Set(allowedMatrixViews)
@@ -304,8 +306,7 @@ const interpretationNetworkWorkspaceWidgetConfigObjectSchema = moduleBackedWidge
                 message: 'Hierarchical table projection is available only for hierarchical matrix cells'
             })
         }
-    })
-
-export const interpretationNetworkWorkspaceWidgetConfigSchema = interpretationNetworkWorkspaceWidgetConfigObjectSchema
+    }
+)
 
 export type InterpretationNetworkWorkspaceWidgetConfig = z.infer<typeof interpretationNetworkWorkspaceWidgetConfigSchema>

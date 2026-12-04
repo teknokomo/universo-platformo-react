@@ -16,7 +16,7 @@ import {
     isPlayCanvasSourceFileReference
 } from '@universo-react/types'
 
-import { withAdvisoryLock, type DbExecutor, acquireAdvisoryXactLock } from '@universo-react/utils/database'
+import { withAdvisoryLock, type DbExecutor, acquireAdvisoryXactLock, acquireAdvisoryXactSharedLock } from '@universo-react/utils/database'
 import { OptimisticLockError } from '@universo-react/utils'
 import type { MetahubSchemaService } from '../../metahubs/services/MetahubSchemaService'
 import { MetahubConflictError, MetahubValidationError } from '../../shared/domainErrors'
@@ -38,23 +38,31 @@ import {
     upsertPlayCanvasSourceFile,
     softDeletePlayCanvasSourceFileByStableId
 } from './playCanvasProjectsStore'
+import {
+    notReadyFileReference,
+    readyFileReference,
+    resolvePlayCanvasFileReferenceOutcome
+} from './playCanvasProjectsServiceTransactionOutcomes'
 
 import {
     EDITOR_DOCUMENT_ID_METADATA_KEY,
     isStoragePlayCanvasAsset,
     readStoredPlayCanvasEditorAssetDocumentId
 } from './playCanvasProjectsServiceHelpers'
+import type { PlayCanvasEditorCompatibilityAssetEntry } from './playCanvasProjectsServiceHelpers'
 import type {
-    PlayCanvasWrittenFile,
-    PlayCanvasDeletedFileBackup,
-    PlayCanvasEditorCompatibilityAssetEntry
-} from './playCanvasProjectsServiceHelpers'
+    PlayCanvasEditorSceneMetadataProjector,
+    PlayCanvasRuntimeManifestMetadataNormalizer
+} from './playCanvasRuntimeManifestMetadata'
+import { PlayCanvasProjectSnapshotService } from './PlayCanvasProjectSnapshotService'
 
 export class PlayCanvasProjectsServiceBase {
     constructor(
         protected readonly exec: DbExecutor,
         protected readonly schemaService: MetahubSchemaService,
-        protected readonly fileService = new PlayCanvasProjectFileService()
+        protected readonly fileService = new PlayCanvasProjectFileService(),
+        protected readonly normalizeRuntimeManifestMetadata?: PlayCanvasRuntimeManifestMetadataNormalizer,
+        protected readonly projectEditorSceneMetadata?: PlayCanvasEditorSceneMetadataProjector
     ) {}
 
     /**
@@ -184,50 +192,73 @@ export class PlayCanvasProjectsServiceBase {
         }
     }
 
-    protected async cleanupWrittenPlayCanvasFiles(
-        writtenFiles: readonly PlayCanvasWrittenFile[],
-        projectId: string,
-        operation: string
-    ): Promise<void> {
-        for (const written of [...writtenFiles].reverse()) {
-            await this.fileService
-                .deleteIfCurrentChecksum(written.scope, written.sourcePath, written.checksum)
-                .catch((cleanupError: unknown) => {
-                    log.warn('Failed to clean up PlayCanvas file after database failure', {
-                        projectId,
-                        operation,
-                        sourcePath: written.sourcePath,
-                        label: written.label,
-                        cleanupError: cleanupError instanceof Error ? cleanupError.message : String(cleanupError)
-                    })
-                })
-        }
-    }
-
-    protected async restoreDeletedPlayCanvasFiles(backups: readonly PlayCanvasDeletedFileBackup[], projectId: string): Promise<void> {
-        for (const backup of [...backups].reverse()) {
-            await this.fileService
-                .write(backup.scope, backup.sourcePath, backup.content, {
-                    expectedChecksum: backup.checksum,
-                    expectedCurrentChecksum: null,
-                    mime: backup.mime
-                })
-                .catch((rollbackError: unknown) => {
-                    log.warn('Failed to restore PlayCanvas asset file after delete rollback', {
-                        projectId,
-                        sourcePath: backup.sourcePath,
-                        rollbackError: rollbackError instanceof Error ? rollbackError.name : typeof rollbackError
-                    })
-                })
-        }
-    }
-
     protected runProjectLifecycleLocked<T>(metahubId: string, projectId: string, work: (executor: DbExecutor) => Promise<T>): Promise<T> {
-        if (typeof this.exec.transaction !== 'function') {
-            return work(this.exec)
+        return this.runProjectLifecycleLockedWithExecutor(this.exec, metahubId, projectId, work)
+    }
+
+    /**
+     * Keeps a file-backed read consistent with lifecycle writes while allowing
+     * other reads from the same metahub/project to proceed concurrently. Read
+     * callers validate current metadata references and file checksums inside
+     * this shared-lock boundary; staged cleanup remains part of write/recovery
+     * operations so a long-lived RLS request does not hold an exclusive lock.
+     */
+    protected async runProjectLifecycleReadLockedWithExecutor<T>(
+        executor: DbExecutor,
+        metahubId: string,
+        projectId: string,
+        work: (executor: DbExecutor) => Promise<T>
+    ): Promise<T> {
+        if (typeof executor.transaction !== 'function') return work(executor)
+
+        return executor.transaction(async (tx) => {
+            await acquireAdvisoryXactSharedLock(tx, buildPlayCanvasMetahubLifecycleLockKey(metahubId))
+            await acquireAdvisoryXactSharedLock(tx, buildPlayCanvasProjectLifecycleLockKey(metahubId, projectId))
+            return work(tx)
+        })
+    }
+
+    /** Holds a shared project lifecycle lock while a realtime scene snapshot is read and published. */
+    withEditorRealtimeSceneReadLock<T>(metahubId: string, projectId: string, work: () => Promise<T>): Promise<T> {
+        return this.runProjectLifecycleReadLockedWithExecutor(this.exec, metahubId, projectId, () => work())
+    }
+
+    protected runProjectLifecycleLockedWithExecutor<T>(
+        executor: DbExecutor,
+        metahubId: string,
+        projectId: string,
+        work: (executor: DbExecutor) => Promise<T>
+    ): Promise<T> {
+        if (typeof executor.transaction !== 'function') {
+            return work(executor)
         }
-        return withAdvisoryLock(this.exec, buildPlayCanvasMetahubLifecycleLockKey(metahubId), async (metahubExecutor) => {
+        return withAdvisoryLock(executor, buildPlayCanvasMetahubLifecycleLockKey(metahubId), async (metahubExecutor) => {
             await acquireAdvisoryXactLock(metahubExecutor, buildPlayCanvasProjectLifecycleLockKey(metahubId, projectId))
+            const schemaName = await this.resolveSchemaName(metahubId)
+            if (typeof this.fileService.recoverStagedDeletes === 'function') {
+                await this.fileService.recoverStagedDeletes({ metahubId, branchSlug: schemaName }, projectId, (sourcePath, checksum) =>
+                    resolvePlayCanvasFileReferenceOutcome(
+                        metahubExecutor,
+                        schemaName,
+                        projectId,
+                        [readyFileReference(sourcePath, checksum)],
+                        [notReadyFileReference(sourcePath)]
+                    )
+                )
+            }
+            if (typeof this.fileService.recoverStagedProjectTreeDeletes === 'function') {
+                await this.fileService.recoverStagedProjectTreeDeletes({ metahubId, branchSlug: schemaName }, async (stagedProjectId) =>
+                    (await findPlayCanvasProject(metahubExecutor, schemaName, stagedProjectId)) ? 'rolled_back' : 'committed'
+                )
+            }
+            if (typeof this.fileService.recoverSnapshotRestoreWrites === 'function') {
+                await new PlayCanvasProjectSnapshotService(
+                    metahubExecutor,
+                    this.schemaService,
+                    this.fileService,
+                    this.normalizeRuntimeManifestMetadata
+                ).recoverSnapshotRestoreWritesWhileLifecycleLocked(metahubId, schemaName, metahubExecutor)
+            }
             return work(metahubExecutor)
         })
     }
@@ -474,38 +505,6 @@ export class PlayCanvasProjectsServiceBase {
             return { exists: false }
         }
         return { exists: true, file: await this.fileService.read(scope, sourcePath) }
-    }
-
-    protected async rollbackFileWrite(
-        scope: PlayCanvasProjectFileScope,
-        sourcePath: string,
-        writtenChecksum: string,
-        previous: { exists: true; file: PlayCanvasProjectFileReadResult } | { exists: false },
-        mime?: string | null
-    ): Promise<void> {
-        if (previous.exists) {
-            await this.fileService.write(scope, sourcePath, previous.file.content, {
-                expectedChecksum: previous.file.checksum,
-                expectedCurrentChecksum: writtenChecksum,
-                mime
-            })
-            return
-        }
-        await this.fileService.deleteIfCurrentChecksum(scope, sourcePath, writtenChecksum)
-    }
-
-    protected async rollbackPhysicalDelete(
-        scope: PlayCanvasProjectFileScope,
-        sourcePath: string,
-        previous: { exists: true; file: PlayCanvasProjectFileReadResult } | { exists: false },
-        mime?: string | null
-    ): Promise<void> {
-        if (!previous.exists) return
-        await this.fileService.write(scope, sourcePath, previous.file.content, {
-            expectedChecksum: previous.file.checksum,
-            expectedCurrentChecksum: null,
-            mime
-        })
     }
 
     protected async rollbackEditorSceneMetadata(

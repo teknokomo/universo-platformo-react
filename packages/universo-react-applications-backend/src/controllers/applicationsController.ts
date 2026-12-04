@@ -5,6 +5,7 @@ import {
     applicationLearningContentSettingsSchema,
     applicationRolePolicySettingsSchema,
     applicationWorkspaceOverridePolicySchema,
+    applicationWorkspaceOverridePolicyObjectSchema,
     normalizeApplicationWorkspaceOverridePolicy,
     sanitizeApplicationRolePolicySettingsForSupportedScopes
 } from '@universo-react/types'
@@ -55,11 +56,11 @@ const NO_APPLICATION_PERMISSIONS: Record<RolePermission, boolean> = {
 // ---------------------------------------------------------------------------
 
 const localizedInputSchema = z
-    .union([z.string().min(1).max(255), z.record(z.string())])
+    .union([z.string().min(1).max(255), z.record(z.string(), z.string())])
     .transform((val) => (typeof val === 'string' ? { en: val } : val))
 
 const optionalLocalizedInputSchema = z
-    .union([z.string(), z.record(z.string())])
+    .union([z.string(), z.record(z.string(), z.string())])
     .transform((val) => (typeof val === 'string' ? { en: val } : val))
 
 const applicationDialogSettingsSchema = z
@@ -75,7 +76,7 @@ const applicationDialogSettingsSchema = z
         schemaDiffLocalizedLabels: z.boolean().optional(),
         learningContent: applicationLearningContentSettingsSchema.optional(),
         rolePolicies: applicationRolePolicySettingsSchema.optional(),
-        workspaceOverrides: applicationWorkspaceOverridePolicySchema.optional(),
+        workspaceOverrides: applicationWorkspaceOverridePolicyObjectSchema.optional(),
         applicationLayouts: z
             .object({
                 readRoles: z

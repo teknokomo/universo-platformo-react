@@ -134,7 +134,7 @@ jest.mock('@universo-react/applications-backend', () => {
                     executor: unknown,
                     publicationId: string
                 ) => Promise<Record<string, unknown> | null>,
-                options?: { getRequestDbExecutor?: (req: express.Request) => unknown }
+                _options?: { getRequestDbExecutor?: (req: express.Request) => unknown }
             ) => {
                 const router = expressModule.Router()
 

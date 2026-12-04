@@ -7,7 +7,11 @@ import { createPlayCanvasEditorNumericIds } from '@universo-react/playcanvas-edi
 import type { PlayCanvasEditorRealtimeAssetDocument } from '@universo-react/playcanvas-editor-backend'
 import { type DbExecutor } from '@universo-react/utils/database'
 
-import { listPlayCanvasAssets } from './playCanvasProjectsStore'
+import {
+    listPlayCanvasAssets,
+    listPlayCanvasAssetsByEditorDocumentIds,
+    listPlayCanvasEditorDocumentIdHistory
+} from './playCanvasProjectsStore'
 
 import { PlayCanvasProjectsServiceScripts } from './playCanvasProjectsServiceScripts'
 import {
@@ -15,6 +19,7 @@ import {
     buildEditorCompatibilityAssetPathContext,
     readPlayCanvasEditorAssetSummaryMetadata,
     createPlayCanvasEditorNumericAssetIdResolver,
+    assertNoHistoricalPlayCanvasEditorAssetDocumentIdCollision,
     normalizePlayCanvasEditorSceneLocalAsset,
     addEditorCompatibilityAssetEntryByDocumentId,
     asRecord
@@ -33,6 +38,39 @@ export class PlayCanvasProjectsServiceAssetQueries extends PlayCanvasProjectsSer
         return listPlayCanvasAssets(executor, schemaName, projectId)
     }
 
+    async listExistingEditorAssetDocumentIds(
+        metahubId: string,
+        projectId: string,
+        userId: string,
+        documentIds: readonly number[],
+        options: {
+            sceneId?: string | null
+            resolveCompatibilityAssetDocumentIds?: () => Promise<ReadonlySet<number>>
+        } = {},
+        executor: DbExecutor = this.exec
+    ): Promise<number[]> {
+        const uniqueDocumentIds = [...new Set(documentIds)]
+        if (uniqueDocumentIds.length === 0) return []
+
+        const schemaName = await this.resolveSchemaName(metahubId)
+        await this.requireProject(schemaName, projectId, executor)
+        const persistedIds = await listPlayCanvasAssetsByEditorDocumentIds(executor, schemaName, projectId, uniqueDocumentIds)
+        if (persistedIds.length === uniqueDocumentIds.length) return persistedIds
+
+        // Scene-local and older unpinned assets still use the collision-safe combined resolver.
+        // Realtime callers can share only the in-flight combined index build across parallel
+        // snapshot batches; ordinary callers continue to build the index locally.
+        const compatibilityAssetDocumentIds = options.resolveCompatibilityAssetDocumentIds
+            ? await options.resolveCompatibilityAssetDocumentIds()
+            : new Set(
+                  (
+                      await this.loadEditorCompatibilityAssetEntries(metahubId, projectId, userId, { sceneId: options.sceneId }, executor)
+                  ).map(({ documentId }) => documentId)
+              )
+        const availableIds = new Set([...persistedIds, ...compatibilityAssetDocumentIds])
+        return uniqueDocumentIds.filter((documentId) => availableIds.has(documentId))
+    }
+
     /**
      * Enumerates the combined project asset universe (storage assets plus scene-local
      * assets) and resolves every editor document id through one batched collision-safe
@@ -46,13 +84,14 @@ export class PlayCanvasProjectsServiceAssetQueries extends PlayCanvasProjectsSer
         options: { sceneId?: string | null } = {},
         executor: DbExecutor = this.exec
     ): Promise<PlayCanvasEditorCompatibilityAssetEntry[]> {
-        const [assets, sceneReads] = await Promise.all([
+        const [assets, sceneReads, historicalDocumentIdEntries] = await Promise.all([
             this.listAssets(metahubId, projectId, userId, executor),
             options.sceneId
                 ? this.readEditorScene(metahubId, projectId, options.sceneId, userId, executor).then((read) => [read])
                 : this.listScenes(metahubId, projectId, userId, executor).then((scenes) =>
                       Promise.all(scenes.map((scene) => this.readEditorScene(metahubId, projectId, scene.id, userId, executor)))
-                  )
+                  ),
+            this.resolveSchemaName(metahubId).then((schemaName) => listPlayCanvasEditorDocumentIdHistory(executor, schemaName, projectId))
         ])
         const candidates: Array<(PlayCanvasAsset & { version: number }) | PlayCanvasEditorSceneLocalAsset> = [...assets]
         for (const read of sceneReads) {
@@ -62,7 +101,9 @@ export class PlayCanvasProjectsServiceAssetQueries extends PlayCanvasProjectsSer
                 candidates.push(normalized)
             }
         }
-        const resolveDocumentId = createPlayCanvasEditorNumericAssetIdResolver(candidates)
+        assertNoHistoricalPlayCanvasEditorAssetDocumentIdCollision(candidates, historicalDocumentIdEntries, projectId)
+        const historicalDocumentIds = new Set(historicalDocumentIdEntries.map(({ documentId }) => documentId))
+        const resolveDocumentId = createPlayCanvasEditorNumericAssetIdResolver(candidates, historicalDocumentIds)
         const byDocumentId = new Map<string, PlayCanvasEditorCompatibilityAssetEntry>()
         for (const asset of candidates) {
             addEditorCompatibilityAssetEntryByDocumentId(byDocumentId, { asset, documentId: resolveDocumentId(asset) })

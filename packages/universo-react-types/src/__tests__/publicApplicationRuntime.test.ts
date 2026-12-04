@@ -6,6 +6,7 @@ import {
     publicInterpretationNetworkRendererConfigSchema,
     publicInterpretationNetworkReadResponseSchema
 } from '../common/publicApplicationRuntime'
+import { interpretationNetworkWorkspaceWidgetConfigSchema } from '../common/interpretationNetworkLayout'
 
 const route = {
     matchedBy: 'uuid' as const,
@@ -132,6 +133,48 @@ describe('public application runtime contracts', () => {
         expect(publicDashboardPlacementSchema.safeParse({ ...network, parentInstanceKey: 'menu', slotKey: null }).success).toBe(false)
     })
 
+    it('accepts only fail-closed published PlayCanvas placements with a minimal public config', () => {
+        const playcanvas = {
+            instanceKey: 'mmoomm-canvas',
+            zone: 'center',
+            sortOrder: 2,
+            parentInstanceKey: null,
+            slotKey: null,
+            widgetKey: 'playcanvasCanvas',
+            config: {
+                title: { en: 'Universo MMOOMM', ru: 'Universo MMOOMM' },
+                minHeight: 560,
+                heightMode: 'fitViewport',
+                runtimeManifest: {
+                    source: 'publishedManifest',
+                    projectId: '0190a9b5-3cde-7abc-8def-0123456789ab',
+                    sceneId: '0190a9b5-3cde-7abc-8def-0123456789ac',
+                    checksum: 'a'.repeat(64),
+                    failClosed: true
+                }
+            }
+        }
+
+        expect(publicDashboardPlacementSchema.safeParse(playcanvas).success).toBe(true)
+        expect(
+            publicDashboardPlacementSchema.safeParse({ ...playcanvas, config: { ...playcanvas.config, serverModuleCodename: 'private' } })
+                .success
+        ).toBe(false)
+        expect(
+            publicDashboardPlacementSchema.safeParse({
+                ...playcanvas,
+                config: { ...playcanvas.config, runtimeManifest: { ...playcanvas.config.runtimeManifest, failClosed: false } }
+            }).success
+        ).toBe(false)
+        expect(
+            publicDashboardPlacementSchema.safeParse({
+                ...playcanvas,
+                config: { ...playcanvas.config, runtimeManifest: { ...playcanvas.config.runtimeManifest, checksum: 'invalid' } }
+            }).success
+        ).toBe(false)
+        expect(publicDashboardPlacementSchema.safeParse({ ...playcanvas, config: { title: 'Missing manifest' } }).success).toBe(false)
+    })
+
     it('allows presentation-only tabs and bounded read-only table payloads without handles or actions', () => {
         const tabs = {
             instanceKey: 'public-tabs',
@@ -256,6 +299,21 @@ describe('public application runtime contracts', () => {
             }).success
         ).toBe(false)
         expect(publicInterpretationNetworkRendererConfigSchema.safeParse({ allowedMatrixViews: ['table', 'table'] }).success).toBe(false)
+    })
+
+    it('retains workspace refinements on its public schema while exposing a composable base object', () => {
+        expect(
+            interpretationNetworkWorkspaceWidgetConfigSchema.safeParse({
+                matrixMode: 'independentRows',
+                allowedMatrixViews: ['verticalTree']
+            }).success
+        ).toBe(false)
+        expect(
+            interpretationNetworkWorkspaceWidgetConfigSchema.safeParse({
+                matrixMode: 'hierarchicalCells',
+                allowedMatrixViews: ['table']
+            }).success
+        ).toBe(true)
     })
 
     it('validates bounded specialized IN reads and rejects persistence identity fields', () => {

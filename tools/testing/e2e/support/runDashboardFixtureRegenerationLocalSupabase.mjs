@@ -25,13 +25,6 @@ const fixtureInventory = [
         spec: 'metahubs-lms-app-export.spec.ts'
     },
     {
-        kind: 'mmoomm',
-        filename: 'metahubs-mmoomm-app-snapshot.json',
-        outputVariable: 'MMOOMM_APP_FIXTURE_OUTPUT_PATH',
-        spec: 'metahubs-mmoomm-app-export.spec.ts',
-        requiresEditorBuild: true
-    },
-    {
         kind: 'quiz',
         filename: 'metahubs-quiz-app-snapshot.json',
         outputVariable: 'QUIZ_FIXTURE_OUTPUT_PATH',
@@ -148,7 +141,7 @@ const preserveArtifacts = async (status, error) => {
         path.join(artifactRoot, 'status.json'),
         `${JSON.stringify(
             {
-                gate: 'dashboard-six-fixture-regeneration',
+                gate: 'dashboard-five-fixture-regeneration',
                 status,
                 fixtures: fixtureInventory.map(({ kind, filename }) => ({ kind, filename })),
                 generatorAndRuntimeSpecs: [...fixtureInventory.map((item) => item.spec), ...runtimeSpecs],
@@ -267,7 +260,7 @@ let fixtureRestoreSucceeded = true
 try {
     runLockLease = await acquireE2eRunLock({
         lockPath: e2eRunLockPath,
-        metadata: { gate: 'dashboard-six-fixture-regeneration' }
+        metadata: { gate: 'dashboard-five-fixture-regeneration' }
     })
     fixtureDirectoryState = await captureFixtureDirectoryState()
     await assertBaselineUnchanged()
@@ -283,7 +276,6 @@ try {
 
     const generatedPaths = new Map()
     for (const fixture of fixtureInventory) {
-        if (fixture.requiresEditorBuild) await run(['--filter', '@universo-react/playcanvas-editor-frontend', 'editor:build'])
         const generatedPath = path.join(generatedRoot, fixture.filename)
         const generatorSpec = path.join('tools/testing/e2e/specs/generators', fixture.spec)
         await runPlaywright(

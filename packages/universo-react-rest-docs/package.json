@@ -16,12 +16,11 @@
     },
     "license": "Omsk Open License",
     "dependencies": {
-        "@asteasolutions/zod-to-openapi": "^8.1.0",
         "@universo-react/types": "workspace:*",
         "express": "^4.18.2",
         "swagger-ui-express": "^5.0.1",
         "yaml": "2.8.3",
-        "zod": "^4.1.12"
+        "zod": "catalog:"
     },
     "devDependencies": {
         "@redocly/openapi-cli": "^1.0.0-beta.95",

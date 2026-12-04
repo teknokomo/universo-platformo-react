@@ -4,11 +4,20 @@ import type { Locator, Page } from '@playwright/test'
 import {
     expectNoDataGridTechnicalLeakage,
     expectNoTechnicalLeakage,
+    runtimeBoundingBoxesOverlap,
     isExpectedConflictResourceFailure,
     isExpectedValidationResourceFailure
 } from './runtimeUx.ts'
 
 const expectedUrl = 'http://127.0.0.1:3100/api/v1/applications/app-id/layouts/layout-id/zone-widget/widget-id/toggle-active'
+
+describe('runtime bounding-box overlap oracle', () => {
+    it('rejects intersecting elements and allows separated or edge-touching elements', () => {
+        assert.equal(runtimeBoundingBoxesOverlap({ x: 0, y: 0, width: 100, height: 40 }, { x: 50, y: 10, width: 100, height: 40 }), true)
+        assert.equal(runtimeBoundingBoxesOverlap({ x: 0, y: 0, width: 100, height: 40 }, { x: 100, y: 0, width: 100, height: 40 }), false)
+        assert.equal(runtimeBoundingBoxesOverlap({ x: 0, y: 0, width: 100, height: 40 }, { x: 0, y: 40, width: 100, height: 40 }), false)
+    })
+})
 
 describe('browser runtime issue filtering', () => {
     it('allows only an explicitly expected 409 resource error at its exact URL', () => {

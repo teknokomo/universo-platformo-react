@@ -1,14 +1,22 @@
-import type { PlayCanvasEditorScenePayload } from '@universo-react/types'
+import type { PlayCanvasEditorScenePayload, PlayCanvasScene } from '@universo-react/types'
 import { PLAYCANVAS_PROJECT_SCHEMA_VERSION, playCanvasEditorCompatibilityScenePayloadSchema } from '@universo-react/types'
 
 import stableStringify from 'json-stable-stringify'
 import { MetahubValidationError } from '../../shared/domainErrors'
+import { projectPlayCanvasEditorSceneMetadata, type PlayCanvasEditorSceneMetadataProjector } from './playCanvasRuntimeManifestMetadata'
 
 export const areEditorScenePayloadsEqual = (left: PlayCanvasEditorScenePayload | null, right: PlayCanvasEditorScenePayload): boolean => {
     const leftComparable = normalizeEditorScenePayloadForComparison(left)
     const rightComparable = normalizeEditorScenePayloadForComparison(right)
     return Boolean(leftComparable && stableStringify(leftComparable) === stableStringify(rightComparable))
 }
+
+export const areEditorSceneMetadataEqual = (
+    scene: Pick<PlayCanvasScene, 'codename' | 'displayName'>,
+    expected: Partial<Pick<PlayCanvasScene, 'codename' | 'displayName'>>
+): boolean =>
+    (expected.codename === undefined || stableStringify(scene.codename) === stableStringify(expected.codename)) &&
+    (expected.displayName === undefined || stableStringify(scene.displayName) === stableStringify(expected.displayName))
 
 export type PlayCanvasEditorVector3Tuple = [number, number, number]
 
@@ -201,124 +209,27 @@ export const isRenderableEditorEntity = (entity: PlayCanvasEditorScenePayload['e
     return entity.enabled !== false && Object.keys(render).length > 0 && render.enabled !== false
 }
 
-export const toMmoommVector = (tuple: PlayCanvasEditorVector3Tuple) => ({ x: tuple[0], y: tuple[1], z: tuple[2] })
-
-export const stripMmoommRuntimeSceneMetadata = (metadata: Record<string, unknown> | undefined): Record<string, unknown> | undefined => {
-    if (!metadata) return undefined
-    const mmoomm = asRecord(metadata.mmoomm)
-    if (Object.keys(mmoomm).length === 0) return metadata
-    const { scene: _scene, provenance, ...mmoommRest } = mmoomm
-    const provenanceRecord = asRecord(provenance)
-    const { authoringFlow: _authoringFlow, ...provenanceRest } = provenanceRecord
-    const nextMmoomm = {
-        ...mmoommRest,
-        ...(Object.keys(provenanceRest).length > 0 ? { provenance: provenanceRest } : {})
-    }
-    const { mmoomm: _mmoomm, ...metadataRest } = metadata
-    return Object.keys(nextMmoomm).length > 0 ? { ...metadataRest, mmoomm: nextMmoomm } : metadataRest
-}
-
-export const deriveMmoommMetadataFromEditorEntities = (
+export const projectEditorSceneMetadataForSave = (
     metadata: Record<string, unknown> | undefined,
-    entities: PlayCanvasEditorScenePayload['entities']
-): Record<string, unknown> | undefined => {
-    const ship = entities.find((entity) => entity.name === 'MMOOMM Ship' && isRenderableEditorEntity(entity))
-    const station = entities.find((entity) => entity.name === 'MMOOMM Station' && isRenderableEditorEntity(entity))
-    const camera = entities.find((entity) => entity.name === 'MMOOMM Follow Camera' && entity.enabled !== false)
-    if (!ship || !station) return stripMmoommRuntimeSceneMetadata(metadata)
-
-    const shipPosition = readPlayCanvasEditorVector3Tuple(ship.position, [0, 0, 0]) ?? [0, 0, 0]
-    const stationPosition = readPlayCanvasEditorVector3Tuple(station.position, [72, 0, -48]) ?? [72, 0, -48]
-    const shipScale = readPlayCanvasEditorVector3Tuple(ship.scale, [12, 4, 4]) ?? [12, 4, 4]
-    const stationScale = readPlayCanvasEditorVector3Tuple(station.scale, [48, 16, 16]) ?? [48, 16, 16]
-    const cameraPosition = readPlayCanvasEditorVector3Tuple(camera?.position, [0, 28, 48]) ?? [0, 28, 48]
-
-    return {
-        ...metadata,
-        mmoomm: {
-            ...asRecord(metadata?.mmoomm),
-            scene: {
-                ...asRecord(asRecord(metadata?.mmoomm).scene),
-                controlledObjectId: ship.id,
-                targetObjectId: station.id,
-                cruiseSpeed: 36,
-                intentDistance: 720,
-                objects: [
-                    {
-                        id: ship.id,
-                        position: toMmoommVector(shipPosition),
-                        scale: toMmoommVector(shipScale),
-                        selectable: true
-                    },
-                    {
-                        id: station.id,
-                        position: toMmoommVector(stationPosition),
-                        scale: toMmoommVector(stationScale),
-                        selectable: true,
-                        guard: true
-                    },
-                    ...(camera
-                        ? [
-                              {
-                                  id: camera.id,
-                                  role: 'camera',
-                                  position: toMmoommVector(cameraPosition),
-                                  scale: { x: 1, y: 1, z: 1 },
-                                  selectable: false
-                              }
-                          ]
-                        : [])
-                ]
-            },
-            provenance: {
-                ...asRecord(asRecord(metadata?.mmoomm).provenance),
-                authoringFlow: 'playcanvas-editor-native-scene'
+    entities: PlayCanvasEditorScenePayload['entities'],
+    projector?: PlayCanvasEditorSceneMetadataProjector
+): Record<string, unknown> | undefined =>
+    projectPlayCanvasEditorSceneMetadata(
+        metadata,
+        entities.map((entity) => {
+            const position = readPlayCanvasEditorVector3Tuple(entity.position)
+            const scale = readPlayCanvasEditorVector3Tuple(entity.scale)
+            return {
+                id: entity.id,
+                name: typeof entity.name === 'string' ? entity.name : '',
+                enabled: entity.enabled !== false,
+                renderable: isRenderableEditorEntity(entity),
+                ...(position ? { position } : {}),
+                ...(scale ? { scale } : {})
             }
-        }
-    }
-}
-
-export const syncMmoommMetadataWithEditorEntities = (
-    metadata: Record<string, unknown> | undefined,
-    entities: PlayCanvasEditorScenePayload['entities']
-): Record<string, unknown> | undefined => {
-    const derivedMetadata = deriveMmoommMetadataFromEditorEntities(metadata, entities)
-    if (!derivedMetadata) return undefined
-    const mmoomm =
-        derivedMetadata?.mmoomm && typeof derivedMetadata.mmoomm === 'object' && !Array.isArray(derivedMetadata.mmoomm)
-            ? (derivedMetadata.mmoomm as Record<string, unknown>)
-            : null
-    const scene =
-        mmoomm?.scene && typeof mmoomm.scene === 'object' && !Array.isArray(mmoomm.scene) ? (mmoomm.scene as Record<string, unknown>) : null
-    if (!mmoomm || !scene) return derivedMetadata
-    const entityById = new Map(entities.map((entity) => [entity.id, entity]))
-    const objects = Array.isArray(scene.objects) ? scene.objects : []
-    return {
-        ...derivedMetadata,
-        mmoomm: {
-            ...mmoomm,
-            scene: {
-                ...scene,
-                objects: objects
-                    .filter((item): item is Record<string, unknown> => item != null && typeof item === 'object' && !Array.isArray(item))
-                    .map((item) => {
-                        const entity = typeof item.id === 'string' ? entityById.get(item.id) : undefined
-                        const position = entity ? readPlayCanvasEditorVector3Tuple(entity.position) : undefined
-                        const scale = entity ? readPlayCanvasEditorVector3Tuple(entity.scale) : undefined
-                        return {
-                            ...item,
-                            ...(position ? { position: { x: position[0], y: position[1], z: position[2] } } : {}),
-                            ...(scale ? { scale: { x: scale[0], y: scale[1], z: scale[2] } } : {})
-                        }
-                    })
-            },
-            provenance: {
-                ...asRecord(mmoomm.provenance),
-                authoringFlow: 'playcanvas-editor-native-scene'
-            }
-        }
-    }
-}
+        }),
+        projector
+    )
 
 export const createDefaultEditorScenePayload = (): PlayCanvasEditorScenePayload => ({
     schemaVersion: PLAYCANVAS_PROJECT_SCHEMA_VERSION,
@@ -401,7 +312,10 @@ export function normalizeEditorScenePayloadForComparison(
     })
 }
 
-export const normalizeEditorCompatibilityScenePayloadForSave = (payload: PlayCanvasEditorScenePayload): PlayCanvasEditorScenePayload => {
+export const normalizeEditorCompatibilityScenePayloadForSave = (
+    payload: PlayCanvasEditorScenePayload,
+    projectSceneMetadata?: PlayCanvasEditorSceneMetadataProjector
+): PlayCanvasEditorScenePayload => {
     const metadata =
         payload.metadata && typeof payload.metadata === 'object' && !Array.isArray(payload.metadata)
             ? (payload.metadata as Record<string, unknown>)
@@ -411,6 +325,6 @@ export const normalizeEditorCompatibilityScenePayloadForSave = (payload: PlayCan
         ...payload,
         settings: normalizeEditorSceneSettings(payload.settings),
         entities,
-        metadata: syncMmoommMetadataWithEditorEntities(metadata, entities)
+        metadata: projectEditorSceneMetadataForSave(metadata, entities, projectSceneMetadata)
     })
 }

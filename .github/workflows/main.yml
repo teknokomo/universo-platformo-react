@@ -19,16 +19,37 @@ jobs:
             PUPPETEER_SKIP_DOWNLOAD: true
             TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
             TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+            MMOOMM_PRODUCT_REPO_PATH: ${{ github.workspace }}/.products/universo-mmoomm-playcanvas
         steps:
-            - uses: actions/checkout@v5
-            - uses: pnpm/action-setup@v4
+            - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+            - uses: pnpm/action-setup@7088e561eb65bb68695d245aa206f005ef30921d # v4.1.0
             - name: Use Node.js ${{ matrix.node-version }}
-              uses: actions/setup-node@v5
+              uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
               with:
                   node-version: ${{ matrix.node-version }}
                   cache: 'pnpm'
                   cache-dependency-path: 'pnpm-lock.yaml'
+            - name: Resolve pinned MMOOMM product revision
+              id: mmoomm-product-revision
+              run: node tools/testing/resolveMmoommProductSource.mjs
+            - name: Test pinned MMOOMM product source configuration
+              run: pnpm test:mmoomm-product-source
+            - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+              with:
+                  repository: ${{ steps.mmoomm-product-revision.outputs.repository }}
+                  ref: ${{ steps.mmoomm-product-revision.outputs.sha }}
+                  path: .products/universo-mmoomm-playcanvas
+                  fetch-depth: 1
+                  persist-credentials: false
+            - name: Verify MMOOMM product checkout matches the fixed SHA
+              env:
+                  MMOOMM_PRODUCT_SHA: ${{ steps.mmoomm-product-revision.outputs.sha }}
+              run: |
+                  node -e 'const { execFileSync } = require("node:child_process"); const actual = execFileSync("git", ["rev-parse", "HEAD"], { cwd: process.env.MMOOMM_PRODUCT_REPO_PATH, encoding: "utf8" }).trim(); if (actual.toLowerCase() !== String(process.env.MMOOMM_PRODUCT_SHA).toLowerCase()) { console.error("MMOOMM product checkout did not resolve to MMOOMM_PRODUCT_SHA."); process.exit(1); }'
             - run: pnpm install
+            - name: Install pinned MMOOMM product dependencies
+              working-directory: .products/universo-mmoomm-playcanvas
+              run: pnpm install --frozen-lockfile
             - name: Check catalog versions
               run: pnpm check:catalog-versions
             - name: Check MUI v9 migration policy
@@ -80,7 +101,7 @@ jobs:
               run: pnpm run test:e2e:interpretation-network:verify:local-supabase
             - name: Upload Interpretation Network verification evidence
               if: always()
-              uses: actions/upload-artifact@v4
+              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
               with:
                   name: interpretation-network-verification-evidence
                   path: |
@@ -94,7 +115,7 @@ jobs:
                   retention-days: 7
             - name: Upload Dashboard browser verification evidence
               if: always()
-              uses: actions/upload-artifact@v4
+              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
               with:
                   name: dashboard-entity-backed-verification-evidence
                   path: tools/testing/e2e/.artifacts/dashboard-entity-backed/
@@ -106,7 +127,7 @@ jobs:
               run: pnpm run test:e2e:marketing-page:verify:local-supabase
             - name: Upload Marketing Hero verification evidence
               if: success()
-              uses: actions/upload-artifact@v4
+              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
               with:
                   name: marketing-page-verification-evidence
                   path: tools/testing/e2e/.artifacts/marketing-page/
@@ -123,7 +144,7 @@ jobs:
               run: node tools/testing/e2e/support/stopLocalSupabaseWithRunLock.mjs
             - name: Upload browser reports, traces, and screenshots
               if: always()
-              uses: actions/upload-artifact@v4
+              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
               with:
                   name: marketing-hero-browser-evidence
                   path: |

@@ -23,6 +23,8 @@ const ids = {
     optionsMenu: '0190a9b5-3cde-7abc-8def-0123456789a5',
     userProfile: '0190a9b5-3cde-7abc-8def-0123456789a6',
     detailsTabs: '0190a9b5-3cde-7abc-8def-0123456789a7',
+    playcanvasCanvas: '0190a9b5-3cde-7abc-8def-0123456789b3',
+    playcanvasCanvasSecond: '0190a9b5-3cde-7abc-8def-0123456789b4',
     learnerTable: '0190a9b5-3cde-7abc-8def-0123456789a8',
     libraryTable: '0190a9b5-3cde-7abc-8def-0123456789a9',
     publicTable: '0190a9b5-3cde-7abc-8def-0123456789b1'
@@ -435,6 +437,124 @@ describe('public Dashboard projection', () => {
         expect(JSON.stringify(result)).not.toContain(layoutId)
         for (const id of Object.values(ids)) expect(JSON.stringify(result)).not.toContain(id)
         expect(JSON.stringify(result)).not.toContain('runtime-workspaces')
+    })
+
+    it('omits the PlayCanvas placement for older clients that do not advertise the capability', async () => {
+        const result = await projectPublicDashboardRuntime({
+            executor: {} as DbExecutor,
+            resolved: { application: { id: applicationId, schemaName: 'app_test', workspacesEnabled: false } } as never,
+            workspaceId: null,
+            workspaceAvailable: true,
+            locale: 'en',
+            includePlayCanvasCanvas: false,
+            effectiveLayout: canonicalLayout([
+                widget(
+                    'playcanvasCanvas',
+                    'mmoomm-canvas',
+                    {
+                        runtimeManifest: {
+                            source: 'publishedManifest',
+                            projectId: '0190a9b5-3cde-7abc-8def-0123456789b5',
+                            sceneId: '0190a9b5-3cde-7abc-8def-0123456789b6',
+                            checksum: 'a'.repeat(64),
+                            failClosed: true
+                        }
+                    },
+                    ids.playcanvasCanvas,
+                    { zone: 'center', sortOrder: 1 }
+                )
+            ])
+        })
+
+        expect(result.placements).toEqual([])
+    })
+
+    it('projects multiple PlayCanvas placements with only their fail-closed published manifest bindings', async () => {
+        const projectId = '0190a9b5-3cde-7abc-8def-0123456789b5'
+        const firstSceneId = '0190a9b5-3cde-7abc-8def-0123456789b6'
+        const secondSceneId = '0190a9b5-3cde-7abc-8def-0123456789b7'
+        const privateModuleSentinel = 'PRIVATE_SERVER_MODULE_SENTINEL'
+        const config = (sceneId: string) => ({
+            title: { en: 'Universo MMOOMM', ru: 'Universo MMOOMM' },
+            minHeight: 560,
+            heightMode: 'fitViewport',
+            moduleCodename: 'internal-client-module',
+            attachedToKind: 'metahub',
+            mountMethodName: 'mount',
+            serverModuleCodename: privateModuleSentinel,
+            emptyStateTitle: 'Private fallback title',
+            runtimeManifest: {
+                source: 'publishedManifest',
+                projectId,
+                sceneId,
+                checksum: 'a'.repeat(64),
+                failClosed: true
+            }
+        })
+        const resolveRuntimeData = jest.fn(async () => new Map())
+
+        const result = await projectPublicDashboardRuntime({
+            executor: {} as DbExecutor,
+            resolved: { application: { id: applicationId, schemaName: 'app_test', workspacesEnabled: false } } as never,
+            workspaceId: null,
+            workspaceAvailable: true,
+            locale: 'en',
+            effectiveLayout: canonicalLayout([
+                widget('playcanvasCanvas', 'mmoomm-canvas', config(firstSceneId), ids.playcanvasCanvas, { zone: 'center', sortOrder: 1 }),
+                widget('playcanvasCanvas', 'visual-linkup-canvas', config(secondSceneId), ids.playcanvasCanvasSecond, {
+                    zone: 'center',
+                    sortOrder: 2
+                })
+            ]),
+            resolveRuntimeData
+        })
+
+        expect(result.placements).toEqual([
+            {
+                instanceKey: 'mmoomm-canvas',
+                zone: 'center',
+                sortOrder: 1,
+                parentInstanceKey: null,
+                slotKey: null,
+                widgetKey: 'playcanvasCanvas',
+                config: {
+                    title: { en: 'Universo MMOOMM', ru: 'Universo MMOOMM' },
+                    minHeight: 560,
+                    heightMode: 'fitViewport',
+                    runtimeManifest: {
+                        source: 'publishedManifest',
+                        projectId,
+                        sceneId: firstSceneId,
+                        checksum: 'a'.repeat(64),
+                        failClosed: true
+                    }
+                }
+            },
+            {
+                instanceKey: 'visual-linkup-canvas',
+                zone: 'center',
+                sortOrder: 2,
+                parentInstanceKey: null,
+                slotKey: null,
+                widgetKey: 'playcanvasCanvas',
+                config: {
+                    title: { en: 'Universo MMOOMM', ru: 'Universo MMOOMM' },
+                    minHeight: 560,
+                    heightMode: 'fitViewport',
+                    runtimeManifest: {
+                        source: 'publishedManifest',
+                        projectId,
+                        sceneId: secondSceneId,
+                        checksum: 'a'.repeat(64),
+                        failClosed: true
+                    }
+                }
+            }
+        ])
+        expect(JSON.stringify(result)).not.toContain(privateModuleSentinel)
+        expect(JSON.stringify(result)).not.toContain('internal-client-module')
+        expect(JSON.stringify(result)).not.toContain('Private fallback title')
+        expect(resolveRuntimeData).not.toHaveBeenCalled()
     })
 
     it('omits validated personal shell widgets but rejects unknown active placements before data reads', async () => {

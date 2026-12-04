@@ -1,0 +1,22 @@
+{
+    "extends": "../../tsconfig.json",
+    "compilerOptions": {
+        "outDir": "./dist",
+        "rootDir": "./src",
+        "module": "CommonJS",
+        "moduleResolution": "Node",
+        "target": "ES2022",
+        "lib": ["ES2022", "DOM", "DOM.Iterable"],
+        "paths": {
+            "@teknokomo/platformo-react-contracts/playcanvas/host": [
+                "./node_modules/@teknokomo/platformo-react-contracts/dist/types/playcanvas/host/index.d.ts"
+            ]
+        },
+        "types": ["node"],
+        "strict": true,
+        "declaration": true,
+        "skipLibCheck": true
+    },
+    "include": ["src/**/*.ts"],
+    "exclude": ["src/**/__tests__/**", "node_modules", "dist"]
+}

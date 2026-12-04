@@ -22,6 +22,10 @@ import { createCodenameVLC, createLocalizedContent, generateUuidV7, OptimisticLo
 import { MetahubValidationError } from '../../shared/domainErrors'
 
 import { PlayCanvasProjectSnapshotService } from './PlayCanvasProjectSnapshotService'
+import {
+    createPlayCanvasRuntimeManifestMetadataProjectionError,
+    projectPlayCanvasRuntimeManifestsInSnapshot
+} from './playCanvasRuntimeManifestMetadata'
 import { buildPlayCanvasMetahubLifecycleLockKey } from './playCanvasLifecycleLocks'
 import {
     clearPlayCanvasDefaultProjectPointers,
@@ -41,6 +45,7 @@ import {
 
 import { PlayCanvasProjectsServiceFileOperations } from './playCanvasProjectsServiceFileOperations'
 import { log } from './playCanvasProjectsServiceCommon'
+import { stagePlayCanvasProjectTreeDeleteWithOutcome } from './playCanvasProjectsServiceTransactionOutcomes'
 import {
     REALTIME_SETTINGS_KEY,
     CLOUD_ONLY_SURFACE_REASON,
@@ -322,16 +327,41 @@ export class PlayCanvasProjectsServiceProject extends PlayCanvasProjectsServiceF
 
     async listPublishedRuntimeManifests(metahubId: string) {
         const schemaName = await this.resolveSchemaName(metahubId)
-        return listPlayCanvasPublicationManifests(this.exec, schemaName)
+        const manifests = await listPlayCanvasPublicationManifests(this.exec, schemaName)
+        if (manifests.some((manifest) => !manifest.runtimeManifest || manifest.checksum !== manifest.runtimeManifest.checksum)) {
+            throw createPlayCanvasRuntimeManifestMetadataProjectionError('stored publication checksum does not match its manifest')
+        }
+
+        const projection = projectPlayCanvasRuntimeManifestsInSnapshot(
+            { playcanvasRuntimeManifests: manifests.map(({ runtimeManifest }) => runtimeManifest) },
+            this.normalizeRuntimeManifestMetadata
+        )
+        const projectedManifests = projection.snapshot.playcanvasRuntimeManifests ?? []
+        if (projectedManifests.length !== manifests.length) {
+            throw createPlayCanvasRuntimeManifestMetadataProjectionError('published manifest projection changed the result count')
+        }
+
+        return manifests.map((manifest, index) => {
+            const runtimeManifest = projectedManifests[index]
+            const projectedChecksum = projection.originalToProjectedChecksums.get(manifest.checksum)
+            if (!runtimeManifest || !projectedChecksum || runtimeManifest.checksum !== projectedChecksum) {
+                throw createPlayCanvasRuntimeManifestMetadataProjectionError(
+                    'published manifest projection produced inconsistent checksums'
+                )
+            }
+            return { ...manifest, checksum: projectedChecksum, runtimeManifest }
+        })
     }
 
     async exportProjectState(metahubId: string, projectId: string, _userId: string) {
         const schemaName = await this.resolveSchemaName(metahubId)
         await this.requireProject(schemaName, projectId)
-        const snapshot = await new PlayCanvasProjectSnapshotService(this.exec, this.schemaService, this.fileService).exportSnapshot(
-            metahubId,
-            { projectIds: [projectId] }
-        )
+        const snapshot = await new PlayCanvasProjectSnapshotService(
+            this.exec,
+            this.schemaService,
+            this.fileService,
+            this.normalizeRuntimeManifestMetadata
+        ).exportSnapshot(metahubId, { projectIds: [projectId] })
         if (!snapshot) return null
         return snapshot
     }
@@ -409,8 +439,11 @@ export class PlayCanvasProjectsServiceProject extends PlayCanvasProjectsServiceF
         input: { expectedVersion: number },
         userId: string
     ): Promise<PlayCanvasProjectSummary> {
-        if (typeof this.exec.transaction !== 'function') {
-            return this.deleteProjectUnlocked(metahubId, projectId, input, userId, this.exec)
+        if (typeof this.exec.transaction !== 'function' || typeof this.exec.registerTransactionOutcomeHook !== 'function') {
+            throw new MetahubValidationError('PlayCanvas project deletion requires transaction outcome hooks', {
+                messageCode: 'playcanvas.files.transactionOutcomeHookRequired',
+                projectId
+            })
         }
         // Project deletion and every editor tree mutation share one
         // transaction-scoped lifecycle lock. This closes the window where a
@@ -445,7 +478,16 @@ export class PlayCanvasProjectsServiceProject extends PlayCanvasProjectsServiceF
         try {
             clearedPackagePointers = await clearPlayCanvasDefaultProjectPointers(executor, metahubId, projectId, userId)
             fileCleanupStarted = true
-            await this.fileService.deleteProjectTree({ metahubId, branchSlug: schemaName }, projectId)
+            const scope = { metahubId, branchSlug: schemaName }
+            await stagePlayCanvasProjectTreeDeleteWithOutcome({
+                executor,
+                fileService: this.fileService,
+                scope,
+                projectId,
+                operation: 'project-tree-delete',
+                resolveUnknown: async (recoveryExecutor) =>
+                    (await findPlayCanvasProject(recoveryExecutor, schemaName, projectId)) ? 'rolled_back' : 'committed'
+            })
         } catch (error) {
             if (!fileCleanupStarted) {
                 await restoreSoftDeletedPlayCanvasProject(executor, schemaName, projectId, userId, deleted.deletionToken).catch(

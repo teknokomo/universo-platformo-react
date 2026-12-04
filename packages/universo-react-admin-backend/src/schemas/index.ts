@@ -107,7 +107,7 @@ export type ListQueryInput = z.infer<typeof ListQuerySchema>
  * Format Zod error for API response
  */
 export function formatZodError(error: z.ZodError): string {
-    return error.errors[0]?.message ?? 'Validation error'
+    return error.issues[0]?.message ?? 'Validation error'
 }
 
 /**
@@ -157,7 +157,7 @@ const PermissionRuleSchema = z
     .object({
         subject: z.enum(PermissionSubjects),
         action: z.enum(PermissionActions),
-        conditions: z.record(z.unknown()).optional(),
+        conditions: z.record(z.string(), z.unknown()).optional(),
         fields: z.array(z.string()).optional()
     })
     .superRefine((permission, ctx) => {

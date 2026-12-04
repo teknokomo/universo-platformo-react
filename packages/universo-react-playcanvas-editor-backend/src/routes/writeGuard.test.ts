@@ -1,4 +1,5 @@
-import type { Request, Response } from 'express'
+import express, { type ErrorRequestHandler, type Request, type RequestHandler, type Response } from 'express'
+import request from 'supertest'
 import { describe, expect, it, vi } from 'vitest'
 import { PLAYCANVAS_EDITOR_FULL_BOOT_MODE } from '@universo-react/types'
 import {
@@ -7,7 +8,8 @@ import {
     encodeTokenPart,
     signTokenPart
 } from '../tokens/index'
-import { createEditorCompatibilityWriteGuard } from './index'
+import { createEditorCompatibilityTokenGuard, createEditorCompatibilityWriteGuard } from './index'
+import { createEditorSceneJsonBodyParser } from './bodyParser'
 
 const projectId = '019e9146-fd1b-7d1d-a858-d1e96485d901'
 const routePath = `/metahub/metahub-1/playcanvas/editor-compatible/projects/${projectId}/assets`
@@ -46,6 +48,34 @@ const makeResponse = () => {
 }
 
 describe('PlayCanvas Editor compatibility write guard', () => {
+    it('rejects an invalid Editor token before the large JSON parser runs', async () => {
+        const app = express()
+        let parserReached = false
+        const sceneJsonBodyParser = createEditorSceneJsonBodyParser('1kb')
+        const trackedParser: RequestHandler = (req, res, next) => {
+            parserReached = true
+            sceneJsonBodyParser(req, res, next)
+        }
+        const bodyParserErrorHandler: ErrorRequestHandler = (error, _req, res, _next) =>
+            res.status(typeof error?.status === 'number' ? error.status : 500).end()
+        app.put(
+            '/api/v1/metahub/:metahubId/playcanvas/editor-compatible/projects/:projectId/scenes/:sceneId',
+            createEditorCompatibilityTokenGuard({ tokenService }),
+            trackedParser,
+            (_req, res) => res.sendStatus(200)
+        )
+        app.use(bodyParserErrorHandler)
+
+        await request(app)
+            .put(`/api/v1/metahub/metahub-1/playcanvas/editor-compatible/projects/${projectId}/scenes/${projectId}`)
+            .set('Origin', 'https://platform.example.test')
+            .set('X-PlayCanvas-Editor-Token', 'invalid-token')
+            .send({ payload: 'x'.repeat(2_000) })
+            .expect(401)
+
+        expect(parserReached).toBe(false)
+    })
+
     it('fails closed instead of falling back to session CSRF for an origin-mismatched REST token', () => {
         const { token } = tokenService.create({
             metahubId: 'metahub-1',

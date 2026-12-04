@@ -8,10 +8,47 @@ jest.mock('../../utils/rlsContext', () => ({
     applyRlsContext: jest.fn()
 }))
 
+jest.mock('@universo-react/utils', () => {
+    const manager = jest.requireActual('../../../../universo-react-utils/src/database/manager')
+    const errors = jest.requireActual('../../../../universo-react-utils/src/database/errors')
+    const publicGetPatterns = [
+        /^\/api\/v1\/locales\/(?:content|ui)\/?$/,
+        /^\/api\/v1\/public\/metahub\/[a-z0-9-]{1,100}(?:\/tree-entities|\/tree-entity\/[^/]+(?:\/objects|\/object\/[^/]+(?:\/(?:components|records|record\/[^/]+))?)?)?\/?$/
+    ]
+    const publicPathPatterns = [
+        /^\/api\/v1\/ping/,
+        /^\/api\/v1\/metahub\/[^/]+\/packages\/[^/]+\/editor-artifact-token\/[^/]+\//,
+        /^\/api\/v1\/public\/applications\/[^/]+\/runtime\/widgets\/[^/]+\/interpretation-network$/,
+        /^\/api\/v1\/public\/applications\/[^/]+\/attribution\/[A-Za-z0-9_-]{22}$/
+    ]
+
+    return {
+        ...manager,
+        isDatabaseConnectTimeoutError: errors.isDatabaseConnectTimeoutError,
+        isWhitelistedApiPath: (path: string, method?: string) => {
+            const pathname = path.split('?')[0]
+            if (publicGetPatterns.some((pattern) => pattern.test(pathname))) return method?.toUpperCase() === 'GET'
+            return publicPathPatterns.some((pattern) => pattern.test(path))
+        }
+    }
+})
+
+jest.mock('@universo-react/utils/database', () => jest.requireActual('../../../../universo-react-utils/src/database/statementTimeout'))
+
 jest.mock('@universo-react/database', () => ({
-    convertPgBindings: jest.requireActual('@universo-react/database').convertPgBindings,
-    releaseKnexConnection: jest.requireActual('@universo-react/database').releaseKnexConnection,
-    runInRlsOperationScope: jest.requireActual('@universo-react/database').runInRlsOperationScope,
+    convertPgBindings: jest.requireActual('../../../../universo-react-database/src/pgBindings').convertPgBindings,
+    createKnexExecutor: jest.requireActual('../../../../universo-react-database/src/knexExecutor').createKnexExecutor,
+    releaseKnexConnection: async (
+        knex: { client: { releaseConnection: (connection: unknown) => Promise<void> } },
+        connection: unknown,
+        options?: { discard?: boolean }
+    ) => {
+        if (options?.discard && connection && typeof connection === 'object') {
+            ;(connection as { __knex__disposed?: string }).__knex__disposed = 'Connection transaction state is unknown'
+        }
+        await knex.client.releaseConnection(connection)
+    },
+    runInRlsOperationScope: jest.requireActual('../../../../universo-react-database/src/rlsOperationScope').runInRlsOperationScope,
     createRlsExecutor: jest.fn(() => ({
         query: jest.fn(),
         transaction: jest.fn(),
@@ -92,6 +129,39 @@ describe('createEnsureAuthWithRls', () => {
 
         expect(next).toHaveBeenCalledTimes(1)
         expect(mockedEnsureAuth).not.toHaveBeenCalled()
+        expect(getKnex).not.toHaveBeenCalled()
+    })
+
+    it.each(['/api/v1/locales/content', '/api/v1/public/metahub/my-project/tree-entities'])(
+        'skips auth and RLS for anonymous GET %s requests across both auth middleware layers',
+        async (originalUrl) => {
+            const next = jest.fn()
+            const getKnex = jest.fn()
+            const middleware = createEnsureAuthWithRls({ getKnex: getKnex as never })
+            const req = { originalUrl, url: originalUrl, path: originalUrl, method: 'GET' } as unknown as Request
+            const res = createResponse()
+
+            await middleware(req, res, next)
+
+            expect(next).toHaveBeenCalledTimes(1)
+            expect(mockedEnsureAuth).not.toHaveBeenCalled()
+            expect(getKnex).not.toHaveBeenCalled()
+        }
+    )
+
+    it('keeps state-changing requests to public content routes behind authentication', async () => {
+        const next = jest.fn()
+        const getKnex = jest.fn()
+        mockedEnsureAuth.mockImplementationOnce(() => undefined)
+        const middleware = createEnsureAuthWithRls({ getKnex: getKnex as never })
+        const originalUrl = '/api/v1/public/metahub/my-project/tree-entities'
+        const req = { originalUrl, url: originalUrl, path: originalUrl, method: 'POST' } as unknown as Request
+        const res = createResponse()
+
+        await middleware(req, res, next)
+
+        expect(mockedEnsureAuth).toHaveBeenCalledTimes(1)
+        expect(next).not.toHaveBeenCalled()
         expect(getKnex).not.toHaveBeenCalled()
     })
 
@@ -399,6 +469,315 @@ describe('createEnsureAuthWithRls', () => {
         expect(releaseConnection).toHaveBeenCalledWith(connection)
     })
 
+    it('preserves the successful response when releasing a confirmed committed connection fails', async () => {
+        const next = jest.fn()
+        const connection = { id: 'conn-release-after-commit-failure' }
+        const rawCalls: string[] = []
+        const raw = jest.fn((sql: string) => {
+            rawCalls.push(sql)
+            return { connection: jest.fn(async () => ({ rows: [] })) }
+        })
+        const releaseFailure = new Error('pool release failed')
+        const releaseConnection = jest.fn(async () => {
+            throw releaseFailure
+        })
+        const knex = {
+            raw,
+            client: {
+                acquireConnection: jest.fn(async () => connection),
+                releaseConnection
+            }
+        }
+        mockedCreateRlsExecutor.mockReturnValue({
+            query: jest.fn(),
+            transaction: jest.fn(),
+            isReleased: jest.fn(() => false)
+        } as never)
+        mockedApplyRlsContext.mockResolvedValue(undefined)
+
+        const middleware = createEnsureAuthWithRls({ getKnex: jest.fn(() => knex) as never })
+        const req = {
+            originalUrl: '/api/private',
+            url: '/api/private',
+            path: '/api/private',
+            method: 'POST',
+            session: { tokens: { access: 'token' } },
+            user: { id: 'user-1' }
+        } as unknown as RequestWithDbContext
+        const res = createResponse()
+        let markResponseSent!: (body: unknown) => void
+        const responseSent = new Promise<unknown>((resolve) => {
+            markResponseSent = resolve
+        })
+        res.end.mockImplementation((body) => {
+            markResponseSent(body)
+            return res
+        })
+        const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+
+        try {
+            await middleware(req, res, next)
+            res.end('committed success body')
+
+            await expect(responseSent).resolves.toBe('committed success body')
+            expect(rawCalls).toContain('COMMIT')
+            expect(res.statusCode).toBe(200)
+            expect(releaseConnection).toHaveBeenCalledTimes(1)
+            expect(releaseConnection).toHaveBeenCalledWith(connection)
+            expect(errorLog).toHaveBeenCalledWith('[RLS] Error releasing connection after confirmed commit', {
+                method: 'POST',
+                errorType: 'Error'
+            })
+        } finally {
+            errorLog.mockRestore()
+        }
+    })
+
+    it('finalizes request hooks after the outer COMMIT and after releasing the pinned connection', async () => {
+        const next = jest.fn()
+        const connection = { id: 'conn-outcome-hooks' }
+        const order: string[] = []
+        const rawCalls: string[] = []
+        const raw = jest.fn((sql: string) => {
+            rawCalls.push(sql)
+            return { connection: jest.fn(async () => ({ rows: [] })) }
+        })
+        const releaseConnection = jest.fn(async () => {
+            order.push('release')
+        })
+        const knex = {
+            raw,
+            client: {
+                acquireConnection: jest.fn(async () => connection),
+                releaseConnection
+            }
+        }
+        const { createRlsExecutor: actualCreateRlsExecutor } = jest.requireActual(
+            '../../../../universo-react-database/src/knexExecutor'
+        ) as typeof import('@universo-react/database')
+        mockedCreateRlsExecutor.mockImplementation((_knex, pinnedConnection, executorOptions) =>
+            actualCreateRlsExecutor(knex as never, pinnedConnection, executorOptions)
+        )
+        mockedApplyRlsContext.mockResolvedValue(undefined)
+
+        const middleware = createEnsureAuthWithRls({ getKnex: jest.fn(() => knex) as never })
+        const req = {
+            originalUrl: '/api/private',
+            url: '/api/private',
+            path: '/api/private',
+            method: 'POST',
+            session: { tokens: { access: 'token' } },
+            user: { id: 'user-1' }
+        } as unknown as RequestWithDbContext
+        const res = createResponse()
+        let markResponseSent!: () => void
+        const responseSent = new Promise<void>((resolve) => {
+            markResponseSent = resolve
+        })
+        res.end.mockImplementation(() => {
+            markResponseSent()
+            return res
+        })
+
+        await middleware(req, res, next)
+        const hook = jest.fn((outcome) => {
+            order.push('hook')
+            expect(outcome.recoveryExecutor).toEqual(expect.objectContaining({ query: expect.any(Function) }))
+        })
+        await req.dbContext!.executor.transaction(async (tx) => {
+            tx.registerTransactionOutcomeHook?.(hook, 'request:asset-1')
+        })
+        expect(hook).not.toHaveBeenCalled()
+
+        res.end('success body')
+        await responseSent
+
+        expect(rawCalls).toContain('COMMIT')
+        expect(releaseConnection).toHaveBeenCalledWith(connection)
+        expect(hook).toHaveBeenCalledWith(expect.objectContaining({ status: 'committed' }))
+        expect(order).toEqual(['release', 'hook'])
+    })
+
+    it('preserves a success response when committed request outcome hooks fail', async () => {
+        const next = jest.fn()
+        const connection = { id: 'conn-outcome-hook-failure' }
+        const raw = jest.fn(() => ({ connection: jest.fn(async () => ({ rows: [] })) }))
+        const releaseConnection = jest.fn(async () => undefined)
+        const knex = {
+            raw,
+            client: {
+                acquireConnection: jest.fn(async () => connection),
+                releaseConnection
+            }
+        }
+        const { createRlsExecutor: actualCreateRlsExecutor } = jest.requireActual(
+            '../../../../universo-react-database/src/knexExecutor'
+        ) as typeof import('../../../../universo-react-database/src/knexExecutor')
+        mockedCreateRlsExecutor.mockImplementation((_knex, pinnedConnection, executorOptions) =>
+            actualCreateRlsExecutor(knex as never, pinnedConnection, executorOptions)
+        )
+        mockedApplyRlsContext.mockResolvedValue(undefined)
+
+        const middleware = createEnsureAuthWithRls({ getKnex: jest.fn(() => knex) as never })
+        const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+        const req = {
+            originalUrl: '/api/private',
+            url: '/api/private',
+            path: '/api/private',
+            method: 'POST',
+            session: { tokens: { access: 'token' } },
+            user: { id: 'user-1' }
+        } as unknown as RequestWithDbContext
+        const res = createResponse()
+        let markResponseSent!: (body: unknown) => void
+        const responseSent = new Promise<unknown>((resolve) => {
+            markResponseSent = resolve
+        })
+        res.end.mockImplementation((body) => {
+            markResponseSent(body)
+            return res
+        })
+
+        await middleware(req, res, next)
+        const hookFailure = new Error('file compensation failed')
+        const hook = jest.fn(() => {
+            throw hookFailure
+        })
+        req.dbContext!.executor.registerTransactionOutcomeHook?.(hook, 'request:failed-compensation')
+        res.end('success body')
+
+        await expect(responseSent).resolves.toBe('success body')
+        expect(raw).toHaveBeenCalledWith('COMMIT')
+        expect(hook).toHaveBeenCalledWith(expect.objectContaining({ status: 'committed' }))
+        expect(res.statusCode).toBe(200)
+        expect(releaseConnection).toHaveBeenCalledWith(connection)
+        expect(errorLog).toHaveBeenCalledWith('[Database] Transaction outcome hooks failed after confirmed commit', {
+            failureCount: 1,
+            errorTypes: ['Error']
+        })
+        errorLog.mockRestore()
+    })
+
+    it('finalizes request hooks as rolled back after the outer ROLLBACK', async () => {
+        const next = jest.fn()
+        const connection = { id: 'conn-request-rollback-hooks' }
+        const rawCalls: string[] = []
+        const raw = jest.fn((sql: string) => {
+            rawCalls.push(sql)
+            return { connection: jest.fn(async () => ({ rows: [] })) }
+        })
+        const releaseConnection = jest.fn(async () => undefined)
+        const knex = {
+            raw,
+            client: {
+                acquireConnection: jest.fn(async () => connection),
+                releaseConnection
+            }
+        }
+        const { createRlsExecutor: actualCreateRlsExecutor } = jest.requireActual(
+            '../../../../universo-react-database/src/knexExecutor'
+        ) as typeof import('../../../../universo-react-database/src/knexExecutor')
+        mockedCreateRlsExecutor.mockImplementation((_knex, pinnedConnection, executorOptions) =>
+            actualCreateRlsExecutor(knex as never, pinnedConnection, executorOptions)
+        )
+        mockedApplyRlsContext.mockResolvedValue(undefined)
+
+        const middleware = createEnsureAuthWithRls({ getKnex: jest.fn(() => knex) as never })
+        const req = {
+            originalUrl: '/api/private',
+            url: '/api/private',
+            path: '/api/private',
+            method: 'POST',
+            session: { tokens: { access: 'token' } },
+            user: { id: 'user-1' }
+        } as unknown as RequestWithDbContext
+        const res = createResponse()
+        let markResponseSent!: (body: unknown) => void
+        const responseSent = new Promise<unknown>((resolve) => {
+            markResponseSent = resolve
+        })
+        res.end.mockImplementation((body) => {
+            markResponseSent(body)
+            return res
+        })
+
+        await middleware(req, res, next)
+        const hook = jest.fn()
+        req.dbContext!.executor.registerTransactionOutcomeHook?.(hook, 'request:rollback-1')
+        res.statusCode = 409
+        res.end('{"error":"Conflict"}')
+        await expect(responseSent).resolves.toBe('{"error":"Conflict"}')
+
+        expect(rawCalls).toContain('ROLLBACK')
+        expect(rawCalls).not.toContain('COMMIT')
+        expect(releaseConnection).toHaveBeenCalledWith(connection)
+        expect(hook).toHaveBeenCalledWith(expect.objectContaining({ status: 'rolled_back' }))
+    })
+
+    it('finalizes request hooks as unknown when COMMIT fails even if fallback ROLLBACK succeeds', async () => {
+        const next = jest.fn()
+        const connection = { id: 'conn-outcome-unknown' }
+        const commitFailure = new Error('commit response lost')
+        const rawCalls: string[] = []
+        const raw = jest.fn((sql: string) => {
+            rawCalls.push(sql)
+            return {
+                connection: jest.fn(async () => {
+                    if (sql === 'COMMIT') throw commitFailure
+                    return { rows: [] }
+                })
+            }
+        })
+        const releaseConnection = jest.fn()
+        const knex = {
+            raw,
+            client: {
+                acquireConnection: jest.fn(async () => connection),
+                releaseConnection
+            }
+        }
+        const { createRlsExecutor: actualCreateRlsExecutor } = jest.requireActual(
+            '../../../../universo-react-database/src/knexExecutor'
+        ) as typeof import('@universo-react/database')
+        mockedCreateRlsExecutor.mockImplementation((_knex, pinnedConnection, executorOptions) =>
+            actualCreateRlsExecutor(knex as never, pinnedConnection, executorOptions)
+        )
+        mockedApplyRlsContext.mockResolvedValue(undefined)
+
+        const middleware = createEnsureAuthWithRls({ getKnex: jest.fn(() => knex) as never })
+        const req = {
+            originalUrl: '/api/private',
+            url: '/api/private',
+            path: '/api/private',
+            method: 'POST',
+            session: { tokens: { access: 'token' } },
+            user: { id: 'user-1' }
+        } as unknown as RequestWithDbContext
+        const res = createResponse()
+        let markResponseSent!: (body: unknown) => void
+        const responseSent = new Promise<unknown>((resolve) => {
+            markResponseSent = resolve
+        })
+        res.end.mockImplementation((body) => {
+            markResponseSent(body)
+            return res
+        })
+
+        await middleware(req, res, next)
+        const hook = jest.fn()
+        await req.dbContext!.executor.transaction(async (tx) => {
+            tx.registerTransactionOutcomeHook?.(hook)
+        })
+        res.end('success body')
+        await expect(responseSent).resolves.toBe('{"error":"Database transaction failed"}')
+
+        expect(rawCalls).toContain('COMMIT')
+        expect(rawCalls).toContain('ROLLBACK')
+        expect(hook).toHaveBeenCalledWith(expect.objectContaining({ status: 'unknown', error: commitFailure }))
+        expect(res.statusCode).toBe(500)
+        expect(releaseConnection).toHaveBeenCalledWith(connection)
+    })
+
     it('rolls back work admitted before a client disconnect and suppresses the buffered success body', async () => {
         const next = jest.fn()
         const connection = { id: 'conn-disconnect-during-drain' }
@@ -666,7 +1045,7 @@ describe('createEnsureAuthWithRls', () => {
             }
         }))
         const { createRlsExecutor: actualCreateRlsExecutor } = jest.requireActual(
-            '@universo-react/database'
+            '../../../../universo-react-database/src/knexExecutor'
         ) as typeof import('@universo-react/database')
         mockedCreateRlsExecutor.mockImplementation((knex, pinnedConnection, executorOptions) =>
             actualCreateRlsExecutor(knex, pinnedConnection, executorOptions)
@@ -840,11 +1219,12 @@ describe('createEnsureAuthWithRls', () => {
         const next = jest.fn()
         const connection = { id: 'conn-rollback-failure' }
         const rawCalls: string[] = []
+        const rollbackFailure = new Error('rollback failed')
         let rollbackCount = 0
         const connectionRaw = jest.fn().mockImplementation((sql: string) => {
             if (sql === 'ROLLBACK') {
                 rollbackCount += 1
-                if (rollbackCount === 2) return Promise.reject(new Error('rollback failed'))
+                if (rollbackCount === 2) return Promise.reject(rollbackFailure)
             }
             return Promise.resolve({ rows: [] })
         })
@@ -853,21 +1233,22 @@ describe('createEnsureAuthWithRls', () => {
             return { connection: () => connectionRaw(sql) }
         })
         const releaseConnection = jest.fn()
-        const getKnex = jest.fn(() => ({
+        const knex = {
             raw,
             client: {
                 acquireConnection: jest.fn(async () => connection),
                 releaseConnection
             }
-        }))
-        mockedCreateRlsExecutor.mockReturnValue({
-            query: jest.fn(),
-            transaction: jest.fn(),
-            isReleased: jest.fn(() => false)
-        } as never)
+        }
+        const { createRlsExecutor: actualCreateRlsExecutor } = jest.requireActual(
+            '../../../../universo-react-database/src/knexExecutor'
+        ) as typeof import('../../../../universo-react-database/src/knexExecutor')
+        mockedCreateRlsExecutor.mockImplementation((_knex, pinnedConnection, executorOptions) =>
+            actualCreateRlsExecutor(knex as never, pinnedConnection, executorOptions)
+        )
         mockedApplyRlsContext.mockResolvedValue(undefined)
 
-        const middleware = createEnsureAuthWithRls({ getKnex: getKnex as never })
+        const middleware = createEnsureAuthWithRls({ getKnex: jest.fn(() => knex) as never })
         const req = {
             originalUrl: '/api/private',
             url: '/api/private',
@@ -889,9 +1270,12 @@ describe('createEnsureAuthWithRls', () => {
         })
 
         await middleware(req, res, next)
+        const hook = jest.fn()
+        ;(req as RequestWithDbContext).dbContext!.executor.registerTransactionOutcomeHook?.(hook)
         res.end('client error body')
 
         await expect(responseSent).resolves.toBe('{"error":"Database transaction failed"}')
+        expect(hook).toHaveBeenCalledWith(expect.objectContaining({ status: 'unknown', error: rollbackFailure }))
         expect(rawCalls.filter((sql) => sql === 'ROLLBACK')).toHaveLength(2)
         expect(res.statusCode).toBe(500)
         expect(originalEnd).not.toHaveBeenCalledWith('client error body')

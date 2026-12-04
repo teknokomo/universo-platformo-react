@@ -1,5 +1,5 @@
 import { OptimisticLockError, type DbExecutor } from '@universo-react/utils'
-import type { PlayCanvasAsset } from '@universo-react/types'
+import type { PlayCanvasAsset, PlayCanvasFileRecoveryStatus } from '@universo-react/types'
 import { qSchemaTable } from '@universo-react/database'
 import { assetSelect, normalizePlayCanvasAssetMetadata, type UpsertPlayCanvasAssetInput } from './playCanvasProjectsStoreShared'
 
@@ -15,6 +15,41 @@ export async function listPlayCanvasAssets(
           ORDER BY name ASC, id ASC`,
         [projectId]
     )
+}
+
+/** Returns active assets that already carry one of the requested stable Editor document ids. */
+export async function listPlayCanvasAssetsByEditorDocumentIds(
+    exec: DbExecutor,
+    schemaName: string,
+    projectId: string,
+    documentIds: readonly number[]
+): Promise<number[]> {
+    const uniqueDocumentIds = [...new Set(documentIds)]
+    if (uniqueDocumentIds.length === 0) return []
+    if (uniqueDocumentIds.some((id) => !Number.isSafeInteger(id) || id <= 0 || id > 2_147_483_647)) {
+        throw new Error('PlayCanvas Editor asset document ids are outside the supported integer range')
+    }
+
+    const requestedIds = new Set(uniqueDocumentIds)
+    const rows = await exec.query<{ documentId: string; assetCount: number | string }>(
+        `SELECT metadata->>'editorDocumentId' AS "documentId",
+                COUNT(*)::integer AS "assetCount"
+           FROM ${qSchemaTable(schemaName, '_mhb_playcanvas_assets')}
+          WHERE project_id = $1
+            AND _upl_deleted = false
+            AND _mhb_deleted = false
+            AND metadata->>'editorDocumentId' = ANY($2::text[])
+          GROUP BY metadata->>'editorDocumentId'`,
+        [projectId, uniqueDocumentIds.map(String)]
+    )
+
+    return rows.map(({ documentId, assetCount }) => {
+        const parsedId = Number(documentId)
+        if (!Number.isSafeInteger(parsedId) || !requestedIds.has(parsedId) || Number(assetCount) !== 1) {
+            throw new Error('PlayCanvas Editor asset document identity is ambiguous')
+        }
+        return parsedId
+    })
 }
 
 /**
@@ -42,6 +77,37 @@ export async function listPlayCanvasEditorDocumentIds(exec: DbExecutor, schemaNa
             (documentId): documentId is number =>
                 typeof documentId === 'number' && Number.isSafeInteger(documentId) && documentId > 0 && documentId <= 2_147_483_647
         )
+}
+
+export type PlayCanvasEditorDocumentIdHistoryEntry = { assetId: string; documentId: number }
+
+/** Reads every persisted Editor document identity, including soft-deleted assets. */
+export async function listPlayCanvasEditorDocumentIdHistory(
+    exec: DbExecutor,
+    schemaName: string,
+    projectId: string
+): Promise<PlayCanvasEditorDocumentIdHistoryEntry[]> {
+    const rows = await exec.query<{ assetId: string; documentId: number | null }>(
+        `SELECT id::text AS "assetId",
+                CASE
+                    WHEN metadata->>'editorDocumentId' ~ '^[1-9][0-9]{0,9}$'
+                     AND (length(metadata->>'editorDocumentId') < 10
+                          OR metadata->>'editorDocumentId' <= '2147483647')
+                    THEN (metadata->>'editorDocumentId')::integer
+                    ELSE NULL
+                END AS "documentId"
+           FROM ${qSchemaTable(schemaName, '_mhb_playcanvas_assets')}
+          WHERE project_id = $1`,
+        [projectId]
+    )
+    return rows.filter(
+        (row): row is PlayCanvasEditorDocumentIdHistoryEntry =>
+            typeof row.assetId === 'string' &&
+            typeof row.documentId === 'number' &&
+            Number.isSafeInteger(row.documentId) &&
+            row.documentId > 0 &&
+            row.documentId <= 2_147_483_647
+    )
 }
 
 export async function findPlayCanvasAsset(
@@ -507,6 +573,52 @@ export async function updatePlayCanvasAssetMetadata(
     return rows[0] ?? null
 }
 
+/** Updates only the durable file state of an existing asset under its optimistic version. */
+export async function updatePlayCanvasAssetFileState(
+    exec: DbExecutor,
+    schemaName: string,
+    projectId: string,
+    assetId: string,
+    input: {
+        file: PlayCanvasAsset['file']
+        status: PlayCanvasFileRecoveryStatus
+        expectedVersion: number
+    },
+    userId: string
+): Promise<(PlayCanvasAsset & { version: number }) | null> {
+    const rows = await exec.query<PlayCanvasAsset & { version: number }>(
+        `UPDATE ${qSchemaTable(schemaName, '_mhb_playcanvas_assets')}
+            SET file_ref = $4::jsonb,
+                file_hash = $5,
+                mime = $6,
+                size = $7,
+                provider = $8,
+                status = $9,
+                _upl_updated_at = NOW(),
+                _upl_updated_by = $10::uuid,
+                _upl_version = _upl_version + 1
+          WHERE project_id = $1
+            AND id = $2
+            AND _upl_deleted = false
+            AND _mhb_deleted = false
+            AND _upl_version = $3
+        RETURNING ${assetSelect}`,
+        [
+            projectId,
+            assetId,
+            input.expectedVersion,
+            JSON.stringify(input.file ?? null),
+            input.file?.hash ?? null,
+            input.file?.mime ?? null,
+            input.file?.size ?? null,
+            input.file?.provider ?? 'local',
+            input.status,
+            userId
+        ]
+    )
+    return rows[0] ?? null
+}
+
 /**
  * Persists the numeric document id assigned to an editor asset in its metadata.
  * This deliberately uses the existing JSONB metadata column instead of a schema
@@ -590,6 +702,81 @@ export async function deletePlayCanvasAssetsByIds(
     if (expectedVersions && expectedVersions.length !== assetIds.length) {
         throw new Error('PlayCanvas asset delete expectations must cover every asset id')
     }
+
+    const scriptRows = await exec.query<{ id: string }>(
+        `SELECT sa.id
+           FROM ${qSchemaTable(schemaName, '_mhb_playcanvas_script_assets')} sa
+           JOIN ${qSchemaTable(schemaName, '_mhb_playcanvas_assets')} a ON a.id = sa.asset_id
+          WHERE a.project_id = $1
+            AND a.id = ANY($2::uuid[])
+            AND sa._upl_deleted = false
+            AND sa._mhb_deleted = false
+            AND a._upl_deleted = false
+            AND a._mhb_deleted = false`,
+        [projectId, [...assetIds]]
+    )
+    const scriptAssetIds = scriptRows.map((row) => row.id)
+
+    if (scriptAssetIds.length > 0) {
+        await exec.query(
+            `UPDATE ${qSchemaTable(schemaName, '_mhb_playcanvas_scene_script_bindings')} b
+                SET _upl_deleted = true,
+                    _mhb_deleted = true,
+                    _upl_updated_at = NOW(),
+                    _upl_updated_by = $3,
+                    _upl_version = b._upl_version + 1
+               FROM ${qSchemaTable(schemaName, '_mhb_playcanvas_scenes')} s
+              WHERE b.scene_id = s.id
+                AND s.project_id = $1
+                AND b.script_asset_id = ANY($2::uuid[])
+                AND b._upl_deleted = false
+                AND b._mhb_deleted = false
+                AND s._upl_deleted = false
+                AND s._mhb_deleted = false
+              RETURNING b.id`,
+            [projectId, scriptAssetIds, userId]
+        )
+        await exec.query(
+            `UPDATE ${qSchemaTable(schemaName, '_mhb_playcanvas_generated_artifacts')}
+                SET _upl_deleted = true,
+                    _mhb_deleted = true,
+                    _upl_updated_at = NOW(),
+                    _upl_updated_by = $2,
+                    _upl_version = _upl_version + 1
+              WHERE script_asset_id = ANY($1::uuid[])
+                AND _upl_deleted = false
+                AND _mhb_deleted = false
+              RETURNING id`,
+            [scriptAssetIds, userId]
+        )
+        await exec.query(
+            `UPDATE ${qSchemaTable(schemaName, '_mhb_playcanvas_script_assets')}
+                SET _upl_deleted = true,
+                    _mhb_deleted = true,
+                    _upl_updated_at = NOW(),
+                    _upl_updated_by = $2,
+                    _upl_version = _upl_version + 1
+              WHERE id = ANY($1::uuid[])
+                AND _upl_deleted = false
+                AND _mhb_deleted = false
+              RETURNING id`,
+            [scriptAssetIds, userId]
+        )
+        await exec.query(
+            `UPDATE ${qSchemaTable(schemaName, '_mhb_playcanvas_publication_manifests')}
+                SET published = false,
+                    _upl_updated_at = NOW(),
+                    _upl_updated_by = $2,
+                    _upl_version = _upl_version + 1
+              WHERE project_id = $1
+                AND published = true
+                AND _upl_deleted = false
+                AND _mhb_deleted = false
+              RETURNING id`,
+            [projectId, userId]
+        )
+    }
+
     const expectedVersionClause = expectedVersions
         ? `
             AND EXISTS (
@@ -611,7 +798,7 @@ export async function deletePlayCanvasAssetsByIds(
             AND _upl_deleted = false
             AND _mhb_deleted = false
             ${expectedVersionClause}
-          RETURNING id, file_ref`,
+        RETURNING id, file_ref`,
         expectedVersions ? [projectId, [...assetIds], userId, JSON.stringify(expectedVersions)] : [projectId, [...assetIds], userId]
     )
 }

@@ -497,8 +497,26 @@ describe('PlayCanvasEditorHostPage', () => {
     })
 
     it('does not pass removed MMOOMM authoring capability through the iframe bootstrap descriptor', async () => {
-        renderHostPage()
+        const { queryClient } = renderHostPage()
         const iframe = (await screen.findByTestId('playcanvas-editor-frame')) as HTMLIFrameElement
+        await waitFor(() => {
+            const configQueries = queryClient
+                .getQueryCache()
+                .getAll()
+                .filter(
+                    ({ queryKey, state }) =>
+                        queryKey.includes('playcanvas-editor-compatibility-config') &&
+                        state.status === 'success' &&
+                        (queryKey.at(-1) === PLAYCANVAS_EDITOR_FULL_BOOT_MODE ||
+                            queryKey.at(-1) === PLAYCANVAS_EDITOR_COMPATIBILITY_REST_MODE)
+                )
+            expect(configQueries).toHaveLength(2)
+            const csrfQuery = queryClient
+                .getQueryCache()
+                .getAll()
+                .find(({ queryKey, state }) => queryKey.includes('playcanvas-editor-compatibility-csrf') && state.status === 'success')
+            expect(csrfQuery).toBeDefined()
+        })
         const postMessage = vi.fn()
         Object.defineProperty(iframe, 'contentWindow', {
             configurable: true,

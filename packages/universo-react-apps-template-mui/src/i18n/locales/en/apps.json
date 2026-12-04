@@ -760,6 +760,8 @@
         "scriptLoadFailed": "Published script assets failed to load",
         "manifestUnavailable": "The published 3D scene is unavailable.",
         "manifestSceneUnavailable": "The published 3D scene does not contain a runtime scene.",
+        "productAdapterUnavailable": "The published 3D product runtime is unavailable or incompatible.",
+        "staticMode": "Static scene",
         "openEconomy": "Economy",
         "mining": {
             "fire": "Fire mining laser",
@@ -783,7 +785,7 @@
         "viewOnly": "View only",
         "participantsStatus": "Ships: {{total}} (you + {{remote}} remote)",
         "participantsViewOnlyStatus": "Ships: {{total}} (view only)",
-        "canvasLabel": "Interactive 3D flight scene",
+        "canvasLabel": "Interactive 3D scene",
         "visualLab": {
             "staticMode": "Static visual lab",
             "variants": "Visual variants",

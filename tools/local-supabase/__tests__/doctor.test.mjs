@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { validateDoctorEnv } from '../doctor.mjs'
+import { formatDoctorReport, validateDoctorEnv } from '../doctor.mjs'
+import { redactLocalSupabaseOutput } from '../output.mjs'
 
 const validEnv = {
     SUPABASE_URL: 'http://127.0.0.1:54321',
@@ -45,5 +46,28 @@ describe('local Supabase doctor env validation', () => {
         expect(() => validateDoctorEnv({ ...validEnv, CORS_ORIGINS: '*' })).toThrow(
             'CORS_ORIGINS must include the strict local application origins'
         )
+    })
+})
+
+describe('local Supabase doctor report', () => {
+    it('reports only secret presence and redacts provider error details', () => {
+        const report = {
+            envPath: '/tmp/e2e.env',
+            profile: { target: 'e2e', projectId: 'universo-e2e', ports: { studio: 55323, db: 55322 } },
+            env: {
+                SUPABASE_URL: validEnv.SUPABASE_URL,
+                SERVICE_ROLE_KEY: validEnv.SERVICE_ROLE_KEY,
+                SUPABASE_JWT_SECRET: validEnv.SUPABASE_JWT_SECRET
+            },
+            results: [{ name: 'auth-admin', ok: false, error: 'service_role_key=service-role-local-key' }]
+        }
+        const output = formatDoctorReport(report)
+        const sanitizedError = redactLocalSupabaseOutput(report.results[0].error)
+
+        expect(output).toContain('SERVICE_ROLE_KEY: present')
+        expect(output).toContain('SUPABASE_JWT_SECRET: present')
+        expect(output).not.toContain(validEnv.SERVICE_ROLE_KEY)
+        expect(output).not.toContain(validEnv.SUPABASE_JWT_SECRET)
+        expect(sanitizedError).not.toContain('service-role-local-key')
     })
 })

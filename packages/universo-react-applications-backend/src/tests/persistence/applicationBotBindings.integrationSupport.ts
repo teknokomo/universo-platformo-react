@@ -1,5 +1,6 @@
 import type { Knex } from 'knex'
 import { generateUuidV7 } from '@universo-react/utils'
+import { createRlsExecutor } from '@universo-react/database'
 import { createMessengerBotBindingShortId } from '../../shared/messengerBotBindingIdentity'
 
 export const DATABASE_TEST_URL = process.env.DATABASE_TEST_URL?.trim()
@@ -23,6 +24,12 @@ const databaseTestRole = DATABASE_TEST_URL ? decodeURIComponent(new URL(DATABASE
 const rollbackSignal = new Error('rollback Application bot binding integration fixture')
 export const createTestShortId = (): string => createMessengerBotBindingShortId()
 export const inactiveApplicationMembershipColumns = ['_upl_archived', '_upl_deleted', '_app_archived', '_app_deleted'] as const
+
+/** Reuses an integration test's open transaction and request claims. */
+export const createTransactionBoundExecutor = async (knex: Knex, trx: Knex.Transaction) => {
+    const connection = await trx.client.acquireConnection()
+    return createRlsExecutor(knex, connection, { inTransaction: true })
+}
 
 export const withRollback = async <T>(knex: Knex, callback: (trx: Knex.Transaction) => Promise<T>): Promise<T> => {
     let result!: T

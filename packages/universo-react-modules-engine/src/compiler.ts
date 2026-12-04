@@ -58,7 +58,7 @@ const METHOD_DECORATORS = {
     onEvent: 'OnEvent'
 } as const
 
-const ALLOWED_MODULE_IMPORTS = new Set(['@universo-react/extension-sdk'])
+const ALLOWED_MODULE_IMPORTS = new Set(['@universo-react/extension-sdk', '@teknokomo/platformo-react-contracts/extension-sdk'])
 const SHARED_LIBRARY_IMPORT_PREFIX = '@shared/'
 const ROOT_SHARED_LIBRARY_NODE = '__root__'
 const SUPPORTED_RUNTIME_PACKAGE_EXPORTS: Record<string, Partial<Record<BundleTarget, ReadonlySet<string>>>> = {
@@ -101,10 +101,11 @@ const SUPPORTED_RUNTIME_PACKAGE_EXPORTS: Record<string, Partial<Record<BundleTar
         ])
     }
 }
-const MODULE_RESOLVE_PATHS = [
-    path.resolve(process.cwd(), 'node_modules'),
-    path.resolve(process.cwd(), 'packages/universo-react-modules-engine/node_modules')
-]
+// tsdown emits this package as both CJS and ESM. Its ESM shim and the test
+// module runner provide __dirname, so resolution is anchored to the installed
+// package instead of whichever checkout happens to invoke the compiler.
+const MODULE_ENGINE_PACKAGE_DIR = path.resolve(__dirname, '..')
+const SCRIPT_ASSET_ISOLATED_RESOLVE_DIR = '/__universo_script_asset__'
 
 const isSharedLibraryImport = (value: string): boolean => value.startsWith(SHARED_LIBRARY_IMPORT_PREFIX)
 
@@ -969,7 +970,10 @@ const applyBundleTransform = (sourceCode: string, methods: readonly DecoratedMet
     return transformed
 }
 
-const createSharedLibraryPlugin = (sharedLibraries?: Record<string, ModuleCompilationLibraryInput>): Plugin => ({
+const createSharedLibraryPlugin = (
+    sharedLibraries: Record<string, ModuleCompilationLibraryInput> | undefined,
+    resolveDir: string
+): Plugin => ({
     name: 'universo-shared-library',
     setup(buildApi) {
         buildApi.onResolve({ filter: /^@shared\// }, (args) => ({
@@ -991,7 +995,7 @@ const createSharedLibraryPlugin = (sharedLibraries?: Record<string, ModuleCompil
             return {
                 contents: library.sourceCode,
                 loader: resolveEsbuildLoader(library.diagnosticFileName),
-                resolveDir: process.cwd()
+                resolveDir
             }
         })
     }
@@ -1054,7 +1058,7 @@ const bundleSource = async (
             contents: sourceCode,
             sourcefile: sourceFileName,
             loader: resolveEsbuildLoader(sourceFileName),
-            resolveDir: process.cwd()
+            resolveDir: MODULE_ENGINE_PACKAGE_DIR
         },
         write: false,
         bundle: true,
@@ -1067,8 +1071,10 @@ const bundleSource = async (
         format: 'cjs',
         target: 'es2022',
         logLevel: 'silent',
-        nodePaths: MODULE_RESOLVE_PATHS,
-        plugins: [createPackageExternalPlugin(packageImports, bundleTarget), createSharedLibraryPlugin(sharedLibraries)],
+        plugins: [
+            createPackageExternalPlugin(packageImports, bundleTarget),
+            createSharedLibraryPlugin(sharedLibraries, MODULE_ENGINE_PACKAGE_DIR)
+        ],
         tsconfigRaw: {
             compilerOptions: {
                 experimentalDecorators: true,
@@ -1140,8 +1146,6 @@ export interface ScriptAssetEsmCompilationInput {
     /** Metahub shared libraries available through the allowlisted `@shared/` imports. */
     sharedLibraries?: Record<string, ModuleCompilationLibraryInput>
 }
-
-const SCRIPT_ASSET_ISOLATED_RESOLVE_DIR = '/__universo_script_asset__'
 
 // Esbuild emits a source comment for stdin inputs. The parent-directory prefix
 // is derived from its temporary output location and therefore differs between
@@ -1259,31 +1263,27 @@ const createScriptAssetExternalPlugin = (): Plugin => ({
         // (`SharedLibraryModule`) so they can be validated and published as
         // regular metahub modules. When such a library is inlined into a
         // PlayCanvas script asset, the marker has no runtime meaning and must
-        // not leak an `@universo-react/extension-sdk` import into the browser
-        // blob. Resolve that import to a side-effect-free virtual stub only
-        // from the shared-library namespace; root script imports remain
-        // fail-closed below.
-        buildApi.onResolve({ filter: /^@universo-react\/extension-sdk$/ }, (args) => {
-            if (args.namespace === 'universo-shared-library') {
-                return {
-                    path: args.path,
-                    namespace: 'universo-script-asset-shared-sdk'
-                }
+        // not leak either supported `ExtensionModule` SDK import into the
+        // browser blob. Resolve those imports to a side-effect-free virtual
+        // stub only from the shared-library namespace; root script imports and
+        // all other bare packages remain fail-closed below.
+        buildApi.onResolve({ filter: /^[^./]/ }, (args) => {
+            if (!ALLOWED_MODULE_IMPORTS.has(args.path)) {
+                throw new Error(
+                    `Unsupported import in PlayCanvas script asset: "${args.path}". Only "playcanvas" and "@shared/<codename>" imports are allowed.`
+                )
             }
-
-            throw new Error(
-                `Unsupported import in PlayCanvas script asset: "${args.path}". Only "playcanvas" and "@shared/<codename>" imports are allowed.`
-            )
+            if (args.namespace !== 'universo-shared-library') {
+                throw new Error(
+                    `Unsupported import in PlayCanvas script asset: "${args.path}". Only "playcanvas" and "@shared/<codename>" imports are allowed.`
+                )
+            }
+            return { path: args.path, namespace: 'universo-script-asset-shared-sdk' }
         })
-        buildApi.onLoad({ filter: /^@universo-react\/extension-sdk$/, namespace: 'universo-script-asset-shared-sdk' }, () => ({
+        buildApi.onLoad({ filter: /.*/, namespace: 'universo-script-asset-shared-sdk' }, () => ({
             contents: 'export class SharedLibraryModule {}',
             loader: 'js'
         }))
-        buildApi.onResolve({ filter: /^[^./]/ }, (args) => {
-            throw new Error(
-                `Unsupported import in PlayCanvas script asset: "${args.path}". Only "playcanvas" and "@shared/<codename>" imports are allowed.`
-            )
-        })
         buildApi.onResolve({ filter: /^(?:\.\.?\/|\/|[A-Za-z]:[\\/])/ }, (args) => {
             throw new Error(
                 `Unsupported import in PlayCanvas script asset: "${args.path}". Relative and absolute imports are not allowed; only "playcanvas" and "@shared/<codename>" imports are allowed.`
@@ -1317,8 +1317,7 @@ export const compileScriptAssetEsm = async (input: ScriptAssetEsmCompilationInpu
         format: 'esm',
         target: 'es2022',
         logLevel: 'silent',
-        nodePaths: MODULE_RESOLVE_PATHS,
-        plugins: [createSharedLibraryPlugin(input.sharedLibraries), createScriptAssetExternalPlugin()],
+        plugins: [createSharedLibraryPlugin(input.sharedLibraries, SCRIPT_ASSET_ISOLATED_RESOLVE_DIR), createScriptAssetExternalPlugin()],
         tsconfigRaw: {
             compilerOptions: {
                 experimentalDecorators: true,

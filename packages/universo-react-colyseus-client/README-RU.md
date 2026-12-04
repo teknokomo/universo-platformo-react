@@ -9,3 +9,7 @@ export * from '@colyseus/sdk'
 ```
 
 Upstream SDK совместим с browser и Node-окружениями, но реестр пакетов метахаба сейчас предоставляет эту обёртку как client/browser-targeted runtime package.
+
+## Совместимость Schema runtime
+
+Wrapper напрямую объявляет `@colyseus/schema@4.0.31`. Root PNPM override и Vite dedupe/prebundle конфигурация core frontend удерживают внутренности SDK и прямые Schema imports на одном физическом browser runtime. Focused tests покрывают golden encode/decode bytes, collections, incremental `StateView` growth, `ArraySchema` reindex/append patches, физическое разрешение модулей и real browser bundle single-copy audit.

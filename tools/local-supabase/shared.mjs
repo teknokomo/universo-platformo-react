@@ -140,10 +140,8 @@ export function assertLocalPostgresUrl(rawUrl, label) {
     return parsed
 }
 
-export function maskSecret(value) {
-    if (!value) return ''
-    if (value.length <= 12) return '***'
-    return `${value.slice(0, 6)}...${value.slice(-4)}`
+export function describeSecretPresence(value) {
+    return value ? 'present' : 'missing'
 }
 
 export function isMainModule(importMetaUrl) {

@@ -53,7 +53,7 @@ export function createInstancesRoutes({ globalAccessService, permissionService, 
                 res.status(400).json({
                     success: false,
                     error: 'Invalid query parameters',
-                    details: parsed.error.errors
+                    details: parsed.error.issues
                 })
                 return
             }
@@ -116,7 +116,7 @@ export function createInstancesRoutes({ globalAccessService, permissionService, 
                 res.status(400).json({
                     success: false,
                     error: 'Invalid request body',
-                    details: parsed.error.errors
+                    details: parsed.error.issues
                 })
                 return
             }

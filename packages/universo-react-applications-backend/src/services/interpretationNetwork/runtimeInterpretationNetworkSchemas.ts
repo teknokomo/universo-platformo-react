@@ -15,7 +15,7 @@ export const getMaterialBodyByteLength = (value: unknown): number | null => {
     }
 }
 
-const materialDataSchema = z.record(z.unknown()).superRefine((data, context) => {
+const materialDataSchema = z.record(z.string(), z.unknown()).superRefine((data, context) => {
     for (const [key, value] of Object.entries(data)) {
         if (key.toLowerCase() !== 'body') continue
         const byteLength = getMaterialBodyByteLength(value)
@@ -170,7 +170,7 @@ const interpretationNetworkCellPlacementSchema = z
 export const interpretationNetworkMatrixCellCreateRequestSchema = z
     .object({
         interpretationId: z.string().uuid(),
-        data: z.record(z.unknown()),
+        data: z.record(z.string(), z.unknown()),
         placement: interpretationNetworkCellPlacementSchema
     })
     .strict()
@@ -178,7 +178,7 @@ export const interpretationNetworkMatrixCellCreateRequestSchema = z
 export const interpretationNetworkMatrixCellUpdateRequestSchema = z
     .object({
         interpretationId: uuidV7Schema,
-        data: z.record(z.unknown()).refine((data) => Object.keys(data).length > 0),
+        data: z.record(z.string(), z.unknown()).refine((data) => Object.keys(data).length > 0),
         expectedCellVersion: z.number().int().positive()
     })
     .strict()
@@ -200,7 +200,7 @@ export const interpretationNetworkMatrixCellsMoveRequestSchema = z
                         cellId: uuidV7Schema,
                         expectedVersion: z.number().int().positive(),
                         placement: interpretationNetworkCellPlacementSchema,
-                        data: z.record(z.unknown()).optional()
+                        data: z.record(z.string(), z.unknown()).optional()
                     })
                     .strict()
             )

@@ -21,7 +21,15 @@
     ],
     "oclif": {
         "bin": "universo",
-        "commands": "./dist/commands"
+        "commands": {
+            "target": "./dist/commands",
+            "strategy": "pattern",
+            "globPatterns": [
+                "**/*.+(js|cjs|mjs|ts|tsx|mts|cts)",
+                "!index.js",
+                "!**/*.+(d.ts|test.ts|test.js|spec.ts|spec.js|d.mts|d.cts)?(x)"
+            ]
+        }
     },
     "scripts": {
         "build": "tsc",
@@ -53,6 +61,7 @@
         "@universo-react/database": "workspace:*",
         "@universo-react/metahubs-backend": "workspace:*",
         "@universo-react/migrations-platform": "workspace:*",
+        "@universo-react/modules-engine": "workspace:*",
         "@universo-react/playcanvas-editor-backend": "workspace:*",
         "@universo-react/profile-backend": "workspace:*",
         "@universo-react/start-backend": "workspace:*",
@@ -62,10 +71,10 @@
         "csrf": "^3.1.0",
         "dotenv": "^16.0.0",
         "express": "^4.17.3",
-        "express-rate-limit": "^6.9.0",
+        "express-rate-limit": "catalog:",
         "express-session": "^1.18.2",
         "global-agent": "catalog:",
-        "helmet": "^7.1.0",
+        "helmet": "catalog:",
         "http-status-codes": "^2.3.0",
         "passport": "^0.7.0",
         "passport-local": "^1.0.0",
@@ -73,8 +82,7 @@
         "reflect-metadata": "^0.1.13",
         "s3-streamlogger": "^1.11.0",
         "sanitize-html": "catalog:",
-        "winston": "^3.9.0",
-        "@universo-react/modules-engine": "workspace:*"
+        "winston": "^3.9.0"
     },
     "devDependencies": {
         "@types/cookie-parser": "^1.4.8",
@@ -86,11 +94,11 @@
         "@types/sanitize-html": "^2.9.5",
         "jest": "^29.7.0",
         "nodemon": "^2.0.22",
-        "oclif": "^3",
+        "oclif": "^6.0.15",
         "rimraf": "^5.0.5",
         "run-script-os": "^1.1.6",
         "shx": "^0.3.3",
-        "ts-jest": "^29.1.2",
+        "ts-jest": "^29.4.15",
         "ts-node": "^10.7.0",
         "tsc-watch": "^6.0.4",
         "typescript": "catalog:"

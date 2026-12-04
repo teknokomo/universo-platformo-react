@@ -2,6 +2,8 @@ import type { Request, Response } from 'express'
 import {
     PUBLIC_APPLICATION_RUNTIME_ERROR_CODE,
     MAX_PUBLIC_APPLICATION_RUNTIME_RESPONSE_BYTES,
+    PUBLIC_APPLICATION_RUNTIME_CAPABILITIES_HEADER,
+    PUBLIC_APPLICATION_RUNTIME_CAPABILITY_PLAYCANVAS_CANVAS,
     publicApplicationInstanceKeySchema,
     publicInterpretationNetworkHandleSchema,
     type PublicApplicationRuntime,
@@ -38,6 +40,9 @@ import {
 
 const PUBLIC_RUNTIME_QUERY_KEYS = new Set(['locale', 'targetKind', 'entityTypeId', 'entityTypeCodename'])
 const DAMAGED_PUBLIC_MATERIALIZATION_SQLSTATES = new Set(['42P01', '3F000', '42703'])
+
+const requestSupportsPublicRuntimeCapability = (req: Request, capability: string): boolean =>
+    (req.get(PUBLIC_APPLICATION_RUNTIME_CAPABILITIES_HEADER) ?? '').split(',').some((candidate) => candidate.trim() === capability)
 
 /**
  * A published application whose schema, table or column disappeared is an
@@ -227,6 +232,7 @@ const resolvePublicInterpretationNetworkTarget = (query: ParsedPublicInterpretat
 export function createPublicApplicationRuntimeController(getDbExecutor: () => DbExecutor) {
     const getRuntime = async (req: Request, res: Response) => {
         res.set('Cache-Control', 'no-store')
+        res.vary(PUBLIC_APPLICATION_RUNTIME_CAPABILITIES_HEADER)
 
         try {
             const applicationRef = req.params.applicationRef
@@ -288,7 +294,11 @@ export function createPublicApplicationRuntimeController(getDbExecutor: () => Db
                             workspaceAvailable: !resolved.application.workspacesEnabled || dashboardWorkspace !== null,
                             locale: query.locale,
                             effectiveLayout,
-                            pageBlockContent
+                            pageBlockContent,
+                            includePlayCanvasCanvas: requestSupportsPublicRuntimeCapability(
+                                req,
+                                PUBLIC_APPLICATION_RUNTIME_CAPABILITY_PLAYCANVAS_CANVAS
+                            )
                         })
                     } satisfies PublicApplicationRuntime
                 }

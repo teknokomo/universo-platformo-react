@@ -15,7 +15,9 @@ const startFrontendI18nDir = path.resolve(__dirname, '../universo-react-start-fr
 const applicationsFrontendI18nDir = path.resolve(__dirname, '../universo-react-applications-frontend/src/i18n/index.ts')
 const sharedSetupFiles = (baseConfig.test?.setupFiles ?? []) as string[]
 const tsconfigAliases = loadTsconfigAliases(path.resolve(__dirname, 'tsconfig.json'), __dirname)
-const coverageEnabled = process.env.VITEST_COVERAGE !== 'false'
+// This DOM-heavy suite can exhaust worker memory when V8 coverage is collected
+// alongside other workspace tests. Coverage remains explicitly opt-in.
+const coverageEnabled = process.env.VITEST_COVERAGE === 'true'
 const enforceCoverageThresholds = process.env.VITEST_ENFORCE_COVERAGE === 'true'
 
 // Merge with baseConfig (now uses happy-dom from base)
@@ -70,6 +72,8 @@ export default mergeConfig(
         },
         test: {
             globals: true,
+            fileParallelism: false,
+            maxWorkers: 1,
             include: ['src/**/*.{test,spec}.{ts,tsx,js,jsx}'],
             setupFiles: [...sharedSetupFiles, path.resolve(__dirname, 'setupTests.ts')],
             server: {

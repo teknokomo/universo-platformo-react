@@ -52,8 +52,8 @@ export const createGlobalQueryClient = (): QueryClient =>
                 refetchOnWindowFocus: false,
 
                 // Retry strategy: be smart about which errors to retry
-                retry: (failureCount: number, error: { response?: { status?: number } }) => {
-                    const status = error?.response?.status
+                retry: (failureCount: number, error: { status?: number; response?: { status?: number } }) => {
+                    const status = error?.response?.status ?? error?.status
                     if (!status) return failureCount < 1
 
                     // Never retry these status codes

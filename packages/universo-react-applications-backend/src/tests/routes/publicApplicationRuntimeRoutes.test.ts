@@ -315,10 +315,28 @@ describe('public application runtime routes', () => {
             workspaceId,
             workspaceAvailable: true,
             locale: 'ru',
-            effectiveLayout: dashboardLayout()
+            effectiveLayout: dashboardLayout(),
+            includePlayCanvasCanvas: false
         })
         expect(mockSerializePublicMarketingRuntime).not.toHaveBeenCalled()
         expect(mockResolveEffectiveLayout).not.toHaveBeenCalled()
+    })
+
+    it('negotiates the PlayCanvas public-runtime placement for updated clients', async () => {
+        const { executor } = createExecutor()
+        mockResolvePublicApplication.mockResolvedValue(resolvedApplication())
+        mockResolvePublicLayoutStructure.mockResolvedValue(dashboardLayout())
+        mockProjectPublicDashboardRuntime.mockResolvedValue({ locale: 'en', workspaceAvailability: 'available', placements: [] })
+        const app = express()
+        app.use(createPublicApplicationRuntimeRoutes(() => executor, readLimiter))
+
+        const response = await request(app)
+            .get(`/public/applications/${applicationId}/runtime?locale=en`)
+            .set('X-Universo-Runtime-Capabilities', 'playcanvas-canvas-v1')
+            .expect(200)
+
+        expect(response.headers.vary).toContain('x-universo-runtime-capabilities')
+        expect(mockProjectPublicDashboardRuntime).toHaveBeenCalledWith(expect.objectContaining({ includePlayCanvasCanvas: true }))
     })
 
     it('renders a public Dashboard empty state when no shared workspace is available', async () => {

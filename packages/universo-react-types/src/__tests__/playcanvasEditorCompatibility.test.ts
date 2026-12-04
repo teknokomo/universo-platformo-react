@@ -2,8 +2,84 @@ import { describe, expect, it } from 'vitest'
 import {
     PLAYCANVAS_EDITOR_COMPATIBILITY_MAX_ASSET_DOCUMENT_KEYS,
     isSafePlayCanvasEditorScriptAttributeName,
-    playCanvasEditorCompatibilityAssetDocumentSchema
+    playCanvasEditorCompatibilityAssetDocumentSchema,
+    playCanvasEditorCompatibilitySceneSaveRequestSchema
 } from '../common/playcanvasEditorCompatibility'
+
+const sceneSaveRequestId = '019e9147-27e7-7ad4-b4e4-02174d3bcfad'
+const localizedString = (en: string, ru?: string) => ({
+    _schema: '1' as const,
+    _primary: 'en',
+    locales: {
+        en: {
+            content: en,
+            version: 1,
+            isActive: true,
+            createdAt: '2026-06-05T00:00:00.000Z',
+            updatedAt: '2026-06-05T00:00:00.000Z'
+        },
+        ...(ru === undefined
+            ? {}
+            : {
+                  ru: {
+                      content: ru,
+                      version: 1,
+                      isActive: true,
+                      createdAt: '2026-06-05T00:00:00.000Z',
+                      updatedAt: '2026-06-05T00:00:00.000Z'
+                  }
+              })
+    }
+})
+
+describe('PlayCanvas Editor compatibility scene save requests', () => {
+    const payloadOnlyRequest = {
+        requestId: sceneSaveRequestId,
+        expectedCurrentChecksum: null,
+        payload: { schemaVersion: '1', entities: [] }
+    }
+
+    it('keeps payload-only saves valid and accepts localized scene metadata', () => {
+        expect(playCanvasEditorCompatibilitySceneSaveRequestSchema.safeParse(payloadOnlyRequest).success).toBe(true)
+
+        const codename = localizedString('flight_deck')
+        const displayName = localizedString('Flight Deck', 'Полётная палуба')
+        const parsed = playCanvasEditorCompatibilitySceneSaveRequestSchema.parse({
+            ...payloadOnlyRequest,
+            codename,
+            displayName
+        })
+
+        expect(parsed.codename).toEqual(codename)
+        expect(parsed.displayName).toEqual(displayName)
+    })
+
+    it('requires a UUIDv7 request id and an explicit current checksum precondition', () => {
+        expect(
+            playCanvasEditorCompatibilitySceneSaveRequestSchema.safeParse({
+                requestId: sceneSaveRequestId.replace('-7', '-4'),
+                expectedCurrentChecksum: null,
+                payload: payloadOnlyRequest.payload
+            }).success
+        ).toBe(false)
+        expect(
+            playCanvasEditorCompatibilitySceneSaveRequestSchema.safeParse({
+                requestId: sceneSaveRequestId,
+                payload: payloadOnlyRequest.payload
+            }).success
+        ).toBe(false)
+    })
+
+    it.each([
+        ['plain codename', { codename: 'flight_deck' }],
+        ['blank primary codename', { codename: localizedString('   ') }],
+        ['legacy display name map', { displayName: { en: 'Flight Deck', ru: 'Полётная палуба' } }],
+        ['empty localized display name', { displayName: localizedString('') }],
+        ['display name without locales', { displayName: { ...localizedString('Flight Deck'), locales: {} } }]
+    ])('rejects malformed scene metadata: %s', (_label, metadata) => {
+        expect(playCanvasEditorCompatibilitySceneSaveRequestSchema.safeParse({ ...payloadOnlyRequest, ...metadata }).success).toBe(false)
+    })
+})
 
 describe('PlayCanvas Editor compatibility asset documents', () => {
     it('accepts bounded editor documents and safe script attribute names', () => {

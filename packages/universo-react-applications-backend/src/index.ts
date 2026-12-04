@@ -16,7 +16,35 @@ export type { GuestSessionIdempotencyCleanupHandle } from './services/guestSessi
 export { runEconomyIdempotencyCleanup, startEconomyIdempotencyCleanup } from './services/economyIdempotencyMaintenance'
 export type { EconomyIdempotencyCleanupHandle } from './services/economyIdempotencyMaintenance'
 export { attachApplicationsRealtimeRuntime } from './realtime/applicationsRealtimeRuntime'
-export type { ApplicationsRealtimeRuntimeHandle } from './realtime/applicationsRealtimeRuntime'
+export type { ApplicationsRealtimeRuntimeHandle, ApplicationsRealtimeRuntimeUpgradeOptions } from './realtime/applicationsRealtimeRuntime'
+export {
+    MAX_MATCHMAKE_BODY_BYTES,
+    createSharedServerMatchmakingOriginMiddleware,
+    isRealtimeMatchmakingBearerRequest,
+    isRealtimeMatchmakingRequestPath
+} from './realtime/realtimeMatchmaking'
+export { ProductRuntimeAdapterError, ProductRuntimeAdapterRegistry } from './realtime/productRuntimeAdapterRegistry'
+export type {
+    ProductRuntimeAdapter,
+    ProductRuntimeAdapterManifest,
+    ProductRuntimeBrowserAdapterArtifact,
+    ResolvedProductRuntimeScene,
+    PlayCanvasRuntimeRoomCapabilities,
+    PlayCanvasRuntimeRoomClient,
+    PlayCanvasRuntimeRoomContext,
+    PlayCanvasRuntimeRoomPolicy,
+    PlayCanvasRuntimeRoomPolicyFactory,
+    PlayCanvasRuntimeSceneConfig,
+    PlayCanvasVector3Like
+} from './realtime/productRuntimeAdapterRegistry'
+export { computeProductRuntimeArtifactIntegrity, verifyProductRuntimeArtifact } from './realtime/productRuntimeArtifactIntegrity'
+export type { VerifiedProductRuntimeArtifact } from './realtime/productRuntimeArtifactIntegrity'
+export { loadProductRuntimeAdapter, readProductRuntimeAdapterEnvironment } from './realtime/productRuntimeAdapterLoader'
+export type {
+    LoadProductRuntimeAdapterOptions,
+    ProductRuntimeAdapterEnvironment,
+    ProductRuntimeAdapterSource
+} from './realtime/productRuntimeAdapterLoader'
 
 // Guard exports
 export { ensureApplicationAccess, ensureConnectorAccess, assertNotOwner } from './routes/guards'

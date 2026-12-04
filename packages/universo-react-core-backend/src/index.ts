@@ -12,14 +12,12 @@ const globalAgent = require('global-agent') as { bootstrap: () => boolean }
 import { getNodeModulesPackagePath } from './utils'
 import logger, { expressRequestLogger } from './utils/logger'
 import { sanitizeMiddleware, getCorsOptions, getAllowedIframeOrigins, allowPrivateNetworkAccess } from './utils/XSS'
-import apiV1Router, { configureApiRouteCsrfProtection } from './routes'
-import {
-    passport,
-    createAuthRouter,
-    assertSupabaseJwtVerificationConfig,
-    verifySupabaseJwt,
-    type VerifiedSupabaseJwtClaims
-} from '@universo-react/auth-backend'
+import apiV1Router, {
+    configureApiRouteCsrfProtection,
+    configureApiRouteRuntimeManifestMetadataNormalizer,
+    shouldDeferApiRouteBodyParsing
+} from './routes'
+import { passport, createAuthRouter, assertSupabaseJwtVerificationConfig } from '@universo-react/auth-backend'
 import { createGlobalAccessService } from '@universo-react/admin-backend'
 import {
     attachMetahubPlayCanvasEditorFullBootRuntime,
@@ -31,6 +29,12 @@ import { isPlayCanvasEditorFullBootUpgradeRequest } from '@universo-react/playca
 import { getKnex, destroyKnex, checkDatabaseHealth, registerGracefulShutdown, getPoolExecutor } from '@universo-react/database'
 import {
     attachApplicationsRealtimeRuntime,
+    MAX_MATCHMAKE_BODY_BYTES,
+    isRealtimeMatchmakingBearerRequest,
+    isRealtimeMatchmakingRequestPath,
+    loadProductRuntimeAdapter,
+    ProductRuntimeAdapterRegistry,
+    readProductRuntimeAdapterEnvironment,
     initializeRateLimiters as initializeApplicationsRateLimiters,
     startEconomyIdempotencyCleanup,
     startGuestSessionIdempotencyCleanup,
@@ -53,7 +57,9 @@ import {
 } from '@universo-react/migrations-platform'
 import { initializeRateLimiters as initializeStartRateLimiters } from '@universo-react/start-backend'
 import errorHandlerMiddleware from './middlewares/errors'
-import { isGlobalMigrationObjectEnabled, isWhitelistedApiPath, parsePositiveInt, resolveRateLimitKey } from '@universo-react/utils'
+import { installRequestBodyParsers } from './middlewares/bodyParser'
+import { isGlobalMigrationObjectEnabled, parsePositiveInt, resolveRateLimitKey } from '@universo-react/utils'
+import { createSupabaseJwtMiddleware } from './middlewares/supabaseJwt'
 import { bootstrapStartupSuperuser } from './bootstrap/bootstrapSuperuser'
 import { executeStartupFullReset } from './bootstrap/startupReset'
 import { createSupabaseAdminClient } from './utils/supabaseAdmin'
@@ -234,27 +240,10 @@ export const configureUiStaticFiles = (app: express.Application, uiBuildPath: st
     })
 }
 
-interface SessionTokens {
-    access?: string
-}
-
-type SessionWithTokens = session.Session &
-    Partial<session.SessionData> & {
-        tokens?: SessionTokens
-    }
-
-type VerifiedJwtClaims = VerifiedSupabaseJwtClaims & {
-    user_id?: string
-    uid?: string
-}
-
-type AuthenticatedRequest = Request & {
-    user?: VerifiedJwtClaims & { id?: string }
-}
-
 export class App {
     app: express.Application
     realtimeMatchmakeMiddleware?: RequestHandler
+    realtimeMatchmakeOriginMiddleware?: RequestHandler
     private guestSessionIdempotencyCleanup?: GuestSessionIdempotencyCleanupHandle
     private economyIdempotencyCleanup?: EconomyIdempotencyCleanupHandle
 
@@ -409,10 +398,13 @@ export class App {
             throw error
         }
 
-        // Limit is needed to allow sending/receiving base64 encoded string
-        const fileSizeLimit = process.env.FILE_SIZE_LIMIT || '50mb'
-        this.app.use(express.json({ limit: fileSizeLimit }))
-        this.app.use(express.urlencoded({ limit: fileSizeLimit, extended: true }))
+        if (this.realtimeMatchmakeOriginMiddleware) this.app.use(this.realtimeMatchmakeOriginMiddleware)
+        installRequestBodyParsers(this.app, {
+            standardBodySizeLimit: '1mb',
+            matchmakingBodySizeLimit: this.realtimeMatchmakeMiddleware ? MAX_MATCHMAKE_BODY_BYTES : undefined,
+            isMatchmakingRequest: (request) => isRealtimeMatchmakingRequestPath(request.path),
+            shouldDeferStandardBodyParsing: shouldDeferApiRouteBodyParsing
+        })
         if (process.env.NUMBER_OF_PROXIES && parseInt(process.env.NUMBER_OF_PROXIES) > 0)
             this.app.set('trust proxy', parseInt(process.env.NUMBER_OF_PROXIES))
 
@@ -541,78 +533,30 @@ export class App {
             res.status(health.connected ? 200 : 503).json(health)
         })
 
-        const urlCaseInsensitiveRegex = /\/api\/v1\//i
-        const urlCaseSensitiveRegex = /\/api\/v1\//
-
-        // ═══════════════════════════════════════════════════════════════
-        // JWT Authentication Middleware (Supabase)
-        // ═══════════════════════════════════════════════════════════════
-        this.app.use('/api/v1', async (req: Request, res: Response, next: NextFunction) => {
-            // If the path does not contain /api/v1, skip
-            if (!urlCaseInsensitiveRegex.test(req.path)) {
-                return next()
-            }
-            // If the path case doesn't match, reject
-            if (!urlCaseSensitiveRegex.test(req.path)) {
-                return res.status(401).json({ error: 'Unauthorized Access' })
-            }
-            // If URL in whitelist, skip
-            if (isWhitelistedApiPath(req.path)) {
-                return next()
-            }
-
-            // Try session-based auth first
-            const sessionTokens = (req.session as SessionWithTokens | undefined)?.tokens
-            const sessionAccessToken = sessionTokens?.access ?? null
-            const hasSession = Boolean(req.isAuthenticated?.() && sessionAccessToken)
-            if (hasSession) {
-                req.headers.authorization = `Bearer ${sessionAccessToken}`
-            }
-
-            const headerValue = req.headers['authorization'] || req.headers['Authorization']
-            const hasBearerToken = typeof headerValue === 'string' && headerValue.startsWith('Bearer ')
-            const bearerToken = hasBearerToken ? headerValue.substring(7) : null
-            const tokenToVerify = bearerToken ?? (hasSession ? sessionAccessToken : null)
-
-            if (!tokenToVerify) {
-                return res.status(401).json({ error: 'Unauthorized Access: Missing token' })
-            }
-
-            try {
-                const { payload } = await verifySupabaseJwt(tokenToVerify)
-                const decoded: VerifiedJwtClaims = payload
-                const supabaseUserId = decoded.sub || decoded.user_id || decoded.uid || null
-                const authenticatedRequest = req as AuthenticatedRequest
-                if (supabaseUserId) {
-                    authenticatedRequest.user = { id: supabaseUserId, ...decoded }
-                } else {
-                    authenticatedRequest.user = decoded
-                }
-                return next()
-            } catch (error) {
-                logger.warn('[auth] JWT verification error', error as Error)
-                if (error instanceof Error && error.message.startsWith('Auth configuration error:')) {
-                    return res.status(500).json({ error: 'Server auth configuration error' })
-                }
-                return res.status(401).json({ error: 'Unauthorized Access: Invalid or expired token' })
-            }
-        })
+        // Supabase JWT gate with a narrow route-local defer for signed Editor compatibility requests.
+        this.app.use('/api/v1', createSupabaseJwtMiddleware())
 
         // Initialize rate limiters for services
         await initializeMetahubsRateLimiters()
         await initializeApplicationsRateLimiters()
         await initializeStartRateLimiters()
 
-        // Mount API v1 routes with CSRF protection applied globally. The middleware
-        // still validates every ordinary mutation; the narrowly scoped Editor
-        // compatibility defer requires both signed-editor and CSRF headers, after
-        // which the compatibility route guard validates the origin-bound proof.
-        this.app.use('/api/v1', csrfProtection, apiV1Router)
+        // Keep CSRF global for ordinary mutations. Exact large write routes defer
+        // body parsing and CSRF together, then validate CSRF after their bounded
+        // route-local parser (or through the Editor compatibility write guard).
+        this.app.use(
+            '/api/v1',
+            (req: Request, res: Response, next: NextFunction) =>
+                shouldDeferApiRouteBodyParsing(req) ? next() : csrfProtection(req, res, next),
+            apiV1Router
+        )
 
         if (this.realtimeMatchmakeMiddleware) {
             this.app.use(
                 (req: Request, res: Response, next: NextFunction) =>
-                    req.path.startsWith('/matchmake/') ? csrfProtection(req, res, next) : next(),
+                    isRealtimeMatchmakingRequestPath(req.path) && !isRealtimeMatchmakingBearerRequest(req)
+                        ? csrfProtection(req, res, next)
+                        : next(),
                 this.realtimeMatchmakeMiddleware
             )
         }
@@ -651,9 +595,21 @@ export async function start(): Promise<void> {
 
     await serverApp.initDatabase()
     serverApp.startBackgroundMaintenance()
+    const productAdapterRegistry = new ProductRuntimeAdapterRegistry()
+    const productAdapterEnvironment = readProductRuntimeAdapterEnvironment(process.env)
+    let loadedProductRuntimeAdapter: Awaited<ReturnType<typeof loadProductRuntimeAdapter>> | undefined
+    if (productAdapterEnvironment) {
+        loadedProductRuntimeAdapter = await loadProductRuntimeAdapter(productAdapterRegistry, productAdapterEnvironment)
+    }
+    serverApp.app.locals.productRuntimeAdapterRegistry = productAdapterRegistry
+    configureApiRouteRuntimeManifestMetadataNormalizer(
+        loadedProductRuntimeAdapter?.normalizePlayCanvasRuntimeManifestMetadata,
+        loadedProductRuntimeAdapter?.projectEditorSceneMetadata
+    )
     const realtimeRuntime = await attachApplicationsRealtimeRuntime(server, {
         shouldHandleUpgrade: (request) => !isPlayCanvasEditorFullBootUpgradeRequest(request),
-        isOriginAllowed: isApplicationRealtimeUpgradeOriginAllowed
+        isOriginAllowed: isApplicationRealtimeUpgradeOriginAllowed,
+        productAdapterRegistry
     })
     attachMetahubPlayCanvasEditorFullBootRuntime({
         server,
@@ -661,6 +617,7 @@ export async function start(): Promise<void> {
         tokenService: playCanvasEditorCompatibilityTokenService
     })
     serverApp.realtimeMatchmakeMiddleware = realtimeRuntime.matchmakeMiddleware
+    serverApp.realtimeMatchmakeOriginMiddleware = realtimeRuntime.matchmakeOriginMiddleware
     await serverApp.config()
 
     server.listen(port, host, () => {

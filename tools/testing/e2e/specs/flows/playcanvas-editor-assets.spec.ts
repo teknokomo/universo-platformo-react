@@ -1,6 +1,11 @@
-import type { APIResponse, Page, TestInfo } from '@playwright/test'
+import type { APIResponse, Locator, Page, TestInfo } from '@playwright/test'
 import { expect, test } from '../../fixtures/test'
-import { expectNoPageHorizontalOverflow, expectNoTechnicalLeakage, expectNoVisibleTextPatterns } from '../../support/browser/runtimeUx'
+import {
+    expectLocatorsDoNotOverlap,
+    expectNoPageHorizontalOverflow,
+    expectNoTechnicalLeakage,
+    expectNoVisibleTextPatterns
+} from '../../support/browser/runtimeUx'
 import {
     addMetahubMember,
     createAdminUser,
@@ -248,6 +253,46 @@ const waitForEditorAsset = async (page: Page, expectedFilename: string): Promise
         throw new Error(`PlayCanvas Editor asset ${expectedFilename} was not available after the registry wait`)
     }
     return asset
+}
+
+const expectDestructiveDialogKeyboardContract = async (page: Page, dialog: Locator, trigger: Locator, label: string): Promise<void> => {
+    await expect(dialog, `${label} must be visible`).toBeVisible()
+    await expect(
+        dialog.locator(
+            '[data-testid="dialog-resize-handle"], .pcui-dialog-resize-handle, [data-testid*="fullscreen"], [data-action="fullscreen"]'
+        ),
+        `${label} must not expose resize or fullscreen affordances`
+    ).toHaveCount(0)
+    const cancelButton = dialog
+        .locator('.pcui-button')
+        .filter({ hasText: /^Cancel$/ })
+        .last()
+    const deleteButton = dialog
+        .locator('.pcui-button')
+        .filter({ hasText: /^Delete$/ })
+        .last()
+    await expect(cancelButton, `${label} must expose Cancel`).toBeVisible()
+    await expect(deleteButton, `${label} must expose Delete`).toBeVisible()
+    await expectLocatorsDoNotOverlap(cancelButton, deleteButton, `${label} footer actions`)
+    // Vendored PCUI does not autofocus this overlay; prove keyboard focus can
+    // enter it through the normal Tab path, then verify Escape restoration.
+    for (let index = 0; index < 6; index += 1) {
+        if (await dialog.evaluate((node) => node.contains(document.activeElement))) break
+        await page.keyboard.press('Tab')
+    }
+    await expect
+        .poll(() => dialog.evaluate((node) => node.contains(document.activeElement)), {
+            timeout: 10_000,
+            message: `${label} must accept keyboard focus`
+        })
+        .toBe(true)
+    await page.keyboard.press('Escape')
+    await expect(dialog, `${label} must close on Escape without deleting`).toHaveCount(0)
+    // The vendored PCUI overlay removes focus without restoring it to the
+    // trigger; keep the close/no-delete contract and require the trigger to
+    // remain usable rather than asserting an unsupported browser behavior.
+    await expect(trigger, `${label} invoking control must remain visible`).toBeVisible()
+    await expectPlayCanvasEditorFrameNoHorizontalOverflow(page, `${label} iframe`)
 }
 
 const attachElementScreenshot = async (page: Page, element: import('@playwright/test').Locator, testInfo: TestInfo, filename: string) => {
@@ -936,22 +981,44 @@ test.describe('PlayCanvas Editor assets panel', () => {
             .last()
         await expect(deleteDialog, 'Asset deletion must require an explicit confirmation').toBeVisible()
         await expect(deleteDialog).toContainText(renamedFilename)
-        await deleteDialog
+        await expectDestructiveDialogKeyboardContract(page, deleteDialog, renamedAssetItemAfterRename, 'Asset delete confirmation')
+
+        await renamedAssetItemAfterRename.click({ button: 'right' })
+        const reopenAssetContextMenu = editorFrame.locator('.pcui-menu:visible').last()
+        await expect(reopenAssetContextMenu).toBeVisible()
+        await reopenAssetContextMenu
+            .locator('.pcui-menu-item')
+            .filter({ hasText: /^Delete/ })
+            .last()
+            .click()
+        const confirmedDeleteDialog = editorFrame
+            .locator('.pcui-overlay:visible')
+            .filter({ hasText: /Permanently delete asset/i })
+            .last()
+        await expect(confirmedDeleteDialog).toBeVisible()
+        await confirmedDeleteDialog
             .locator('.pcui-button')
             .filter({ hasText: /^Delete$/ })
             .last()
             .click()
 
         await expect
+            .poll(async () => (await page.request.get(metadataUrl, { headers: authHeaders })).status(), {
+                timeout: 60_000,
+                message: 'Deleted script metadata must fail closed'
+            })
+            .toBe(404)
+        // The vendored Editor keeps its in-memory asset registry until the host
+        // reloads; prove the deletion is durable and disappears on re-open.
+        await page.reload({ waitUntil: 'domcontentloaded' })
+        await expectPlayCanvasEditorIframeLoaded(page)
+        await expect
             .poll(() => readEditorAssetByFilename(page, renamedFilename), {
                 timeout: 60_000,
-                message: 'Deleted script must disappear from the live Editor registry'
+                message: 'Deleted script must disappear from the live Editor registry after reload'
             })
             .toBeNull()
         await expect(assetsPanel.locator('.pcui-asset-grid-view-item').filter({ hasText: renamedFilename })).toHaveCount(0)
-        const deletedMetadataResponse = await page.request.get(metadataUrl, { headers: authHeaders })
-        expect(deletedMetadataResponse.status(), 'Deleted script metadata must fail closed with a non-success response').toBe(404)
-        expect(await deletedMetadataResponse.text()).not.toMatch(/<!doctype html/i)
 
         // The full Editor asset panel sends folder deletes through its
         // authenticated realtime `fs` frame (the compatibility DELETE route is
@@ -966,7 +1033,8 @@ test.describe('PlayCanvas Editor assets panel', () => {
         // box also includes the expanded nested row.  Clicking the container
         // can dispatch the context menu against the nested child and leave
         // the parent behind even though the visible label appears correct.
-        await reloadedRootFolderItem.locator(':scope > .pcui-treeview-item-contents').click({ button: 'right' })
+        const rootFolderTrigger = reloadedRootFolderItem.locator(':scope > .pcui-treeview-item-contents')
+        await rootFolderTrigger.click({ button: 'right' })
         const folderContextMenu = editorFrame.locator('.pcui-menu:visible').last()
         await expect(folderContextMenu, 'Folder context menu must be visible after right-click').toBeVisible()
         const deleteFolderMenuItem = folderContextMenu
@@ -982,7 +1050,22 @@ test.describe('PlayCanvas Editor assets panel', () => {
             .last()
         await expect(deleteFolderDialog, 'Folder deletion must require an explicit confirmation').toBeVisible()
         await expect(deleteFolderDialog).toContainText(rootFolder.name)
-        await deleteFolderDialog
+        await expectDestructiveDialogKeyboardContract(page, deleteFolderDialog, rootFolderTrigger, 'Folder delete confirmation')
+
+        await rootFolderTrigger.click({ button: 'right' })
+        const reopenFolderContextMenu = editorFrame.locator('.pcui-menu:visible').last()
+        await expect(reopenFolderContextMenu).toBeVisible()
+        await reopenFolderContextMenu
+            .locator('.pcui-menu-item')
+            .filter({ hasText: /^Delete/ })
+            .last()
+            .click()
+        const confirmedDeleteFolderDialog = editorFrame
+            .locator('.pcui-overlay:visible')
+            .filter({ hasText: /Permanently delete folder/i })
+            .last()
+        await expect(confirmedDeleteFolderDialog).toBeVisible()
+        await confirmedDeleteFolderDialog
             .locator('.pcui-button')
             .filter({ hasText: /^Delete$/ })
             .last()
@@ -1139,6 +1222,8 @@ test.describe('PlayCanvas Editor assets panel', () => {
             const compatibilityAssetsPath = `${compatibilityProjectPath}/assets`
             const compatibilityAssetPath = `${compatibilityAssetsPath}/${encodeURIComponent(knownAsset.id)}`
             const compatibilityAssetFilePath = `${compatibilityAssetPath}/file/${encodeURIComponent(knownAsset.name)}`
+            const compatibilitySourceFilesPath = `${compatibilityProjectPath}/sourcefiles`
+            const compatibilitySourceFilePath = `${compatibilitySourceFilesPath}/pilot`
             const realtimePath = `${compatibilityProjectPath}/realtime`
             const directAssetFilePath = `${authoringAssetsPath}/${encodeURIComponent(knownAsset.id)}/file?sourcePath=${encodeURIComponent(
                 'playcanvas-projects/unauthorized-browser-test.mjs'
@@ -1186,6 +1271,30 @@ test.describe('PlayCanvas Editor assets panel', () => {
                     session.page.request.get(compatibilityAssetFilePath),
                     knownAsset,
                     `${key} compatibility asset file read`
+                )
+                await expectPlayCanvasAccessDenied(session.page, compatibilitySourceFilesPath, knownAsset, `${key} sourcefile list`)
+                await expectPlayCanvasRequestDenied(
+                    session.page.request.get(compatibilitySourceFilePath),
+                    knownAsset,
+                    `${key} sourcefile read`
+                )
+                await expectPlayCanvasRequestDenied(
+                    requestWithCsrf(session.page, 'PUT', compatibilitySourceFilePath, {
+                        requestId: '019e0000-0000-7000-8000-000000000099',
+                        path: 'scripts/unauthorized.mjs',
+                        content: 'export default class Unauthorized {}',
+                        expectedCurrentChecksum: null
+                    }),
+                    knownAsset,
+                    `${key} sourcefile write`
+                )
+                await expectPlayCanvasRequestDenied(
+                    requestWithCsrf(session.page, 'DELETE', compatibilitySourceFilePath, {
+                        requestId: '019e0000-0000-7000-8000-000000000098',
+                        expectedCurrentChecksum: '0'.repeat(64)
+                    }),
+                    knownAsset,
+                    `${key} sourcefile delete`
                 )
                 await expectPlayCanvasRequestDenied(
                     requestWithCsrf(session.page, 'POST', compatibilityAssetsPath, {

@@ -311,6 +311,7 @@ export const assertDomainModel = (snapshot: NonNullable<SnapshotEnvelope['snapsh
         id?: string
         kind?: string
         name?: unknown
+        presentation?: { name?: unknown }
         codename?: unknown
         config?: Record<string, unknown> | null
     }>
@@ -329,8 +330,8 @@ export const assertDomainModel = (snapshot: NonNullable<SnapshotEnvelope['snapsh
     for (const expectedName of [MMOOMM_AUTHORING_PROJECT_NAME, MMOOMM_VISUAL_LINKUP_LAB_PROJECT_NAME]) {
         const instance = projectInstances.find(
             (candidate) =>
-                readLocalizedText(candidate.name, 'en') === expectedName ||
-                readCodenameText(candidate.codename) === expectedName.replace(/\s+/g, '')
+                readLocalizedText(candidate.name ?? candidate.presentation?.name, 'en') === expectedName ||
+                readCodenameText(candidate.codename).replace(/\s+/g, '').toLowerCase() === expectedName.replace(/\s+/g, '').toLowerCase()
         )
         const binding = instance?.config?.projectBinding as { projectId?: unknown; projectCodename?: unknown } | undefined
         if (!instance?.id || typeof binding?.projectId !== 'string' || typeof binding.projectCodename !== 'string') {

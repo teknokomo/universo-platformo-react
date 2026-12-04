@@ -772,7 +772,8 @@ describe('application layout widget config contracts', () => {
 
         expect(result.success).toBe(false)
         expect(result.error?.issues[0]).toMatchObject({
-            validation: 'uuid',
+            code: 'invalid_format',
+            format: 'uuid',
             path: ['updates', 0, 'layoutId']
         })
     })

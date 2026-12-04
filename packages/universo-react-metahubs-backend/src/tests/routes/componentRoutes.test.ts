@@ -755,7 +755,7 @@ describe('Field Definition Routes', () => {
     describe('PATCH /metahub/:metahubId/object/:objectCollectionId/components/reorder', () => {
         it('passes cross-list move settings to reorder service', async () => {
             mockComponentsService.findById.mockResolvedValueOnce({
-                id: '11111111-1111-1111-1111-111111111111',
+                id: '018f8a78-7b8f-7c1d-a111-222233334447',
                 objectCollectionId: 'object-1',
                 codename: 'Notes',
                 dataType: 'STRING',
@@ -777,18 +777,18 @@ describe('Field Definition Routes', () => {
             await request(app)
                 .patch('/metahub/metahub-1/entities/object/instance/object-1/components/reorder')
                 .send({
-                    componentId: '11111111-1111-1111-1111-111111111111',
+                    componentId: '018f8a78-7b8f-7c1d-a111-222233334447',
                     newSortOrder: 2,
-                    newParentComponentId: '33333333-3333-3333-3333-333333333333'
+                    newParentComponentId: '018f8a78-7b8f-7c1d-a111-222233334448'
                 })
                 .expect(200)
 
             expect(mockComponentsService.reorderComponent).toHaveBeenCalledWith(
                 'metahub-1',
                 'object-1',
-                '11111111-1111-1111-1111-111111111111',
+                '018f8a78-7b8f-7c1d-a111-222233334447',
                 2,
-                '33333333-3333-3333-3333-333333333333',
+                '018f8a78-7b8f-7c1d-a111-222233334448',
                 'per-level',
                 'pascal-case',
                 true,
@@ -800,7 +800,7 @@ describe('Field Definition Routes', () => {
 
         it('returns 403 when service rejects cross-list transfer by settings', async () => {
             mockComponentsService.findById.mockResolvedValueOnce({
-                id: '11111111-1111-1111-1111-111111111111',
+                id: '018f8a78-7b8f-7c1d-a111-222233334447',
                 objectCollectionId: 'object-1',
                 codename: 'Notes',
                 dataType: 'STRING',
@@ -819,9 +819,9 @@ describe('Field Definition Routes', () => {
             const response = await request(app)
                 .patch('/metahub/metahub-1/entities/object/instance/object-1/components/reorder')
                 .send({
-                    componentId: '11111111-1111-1111-1111-111111111111',
+                    componentId: '018f8a78-7b8f-7c1d-a111-222233334447',
                     newSortOrder: 2,
-                    newParentComponentId: '33333333-3333-3333-3333-333333333333'
+                    newParentComponentId: '018f8a78-7b8f-7c1d-a111-222233334448'
                 })
                 .expect(403)
 
@@ -831,7 +831,7 @@ describe('Field Definition Routes', () => {
 
         it('returns structured 409 when TABLE child limit is reached', async () => {
             mockComponentsService.findById.mockResolvedValueOnce({
-                id: '11111111-1111-1111-1111-111111111111',
+                id: '018f8a78-7b8f-7c1d-a111-222233334447',
                 objectCollectionId: 'object-1',
                 codename: 'Notes',
                 dataType: 'STRING',
@@ -851,9 +851,9 @@ describe('Field Definition Routes', () => {
             const response = await request(app)
                 .patch('/metahub/metahub-1/entities/object/instance/object-1/components/reorder')
                 .send({
-                    componentId: '11111111-1111-1111-1111-111111111111',
+                    componentId: '018f8a78-7b8f-7c1d-a111-222233334447',
                     newSortOrder: 2,
-                    newParentComponentId: '33333333-3333-3333-3333-333333333333'
+                    newParentComponentId: '018f8a78-7b8f-7c1d-a111-222233334448'
                 })
                 .expect(409)
 
@@ -868,17 +868,17 @@ describe('Field Definition Routes', () => {
             await request(app)
                 .patch('/metahub/metahub-1/entities/object/instance/object-1/components/reorder')
                 .send({
-                    componentId: '11111111-1111-1111-1111-111111111111',
+                    componentId: '018f8a78-7b8f-7c1d-a111-222233334447',
                     newSortOrder: 2,
-                    mergedOrderIds: ['11111111-1111-1111-1111-111111111111', '22222222-2222-2222-2222-222222222222']
+                    mergedOrderIds: ['018f8a78-7b8f-7c1d-a111-222233334447', '018f8a78-7b8f-7c1d-a111-222233334448']
                 })
                 .expect(200)
 
             expect(mockComponentsService.reorderComponentMergedOrder).toHaveBeenCalledWith(
                 'metahub-1',
                 'object-1',
-                '11111111-1111-1111-1111-111111111111',
-                ['11111111-1111-1111-1111-111111111111', '22222222-2222-2222-2222-222222222222'],
+                '018f8a78-7b8f-7c1d-a111-222233334447',
+                ['018f8a78-7b8f-7c1d-a111-222233334447', '018f8a78-7b8f-7c1d-a111-222233334448'],
                 'test-user-id'
             )
             expect(mockComponentsService.reorderComponent).not.toHaveBeenCalled()

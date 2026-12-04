@@ -4,6 +4,10 @@ Foundation-пакет для официального frontend-артефакт�
 
 Этот пакет намеренно является границей артефакта, а не библиотекой React/MUI-компонентов. Он изолирует upstream source `playcanvas/editor`, собирает static artifact из закрепленного upstream tag и предоставляет package-local команды проверки.
 
+## Граница извлечения MMOOMM
+
+Vendored Editor остаётся upstream-oriented. Продуктовые сцены, scripts и sourcefiles MMOOMM авторятся в product repository и поставляются в Platformo; этот пакет не должен получать product-specific authoring logic. Профиль первого этапа — scene editing, ESM Script parse/bind/publish и sourcefile save/revert/conflict.
+
 ## Upstream
 
 -   Repository: https://github.com/playcanvas/editor

@@ -1,4 +1,5 @@
 import { matchMaker } from '@universo-react/colyseus-server'
+import { z } from 'zod'
 
 import { FIXED_TICK_SCENE_ROOM_NAME } from '../realtime/applicationsRealtimeRuntime'
 
@@ -13,9 +14,31 @@ export interface FlightContext {
 }
 
 const DESCRIBE_SHIP_TIMEOUT_MS = 2_000
+const flightVectorSchema = z
+    .object({
+        x: z.number().finite().min(-100_000).max(100_000),
+        y: z.number().finite().min(-100_000).max(100_000),
+        z: z.number().finite().min(-100_000).max(100_000)
+    })
+    .strict()
+const flightContextSchema = z
+    .object({
+        position: flightVectorSchema,
+        stations: z
+            .array(
+                z
+                    .object({
+                        id: z.string().min(1).max(128),
+                        position: flightVectorSchema
+                    })
+                    .strict()
+            )
+            .max(256)
+    })
+    .strict()
 
 type DescribableFixedTickRoom = {
-    describeShipForUser: (userId: string) => Promise<FlightContext | null>
+    resolveParticipantContext: (userId: string) => Promise<unknown | null>
 }
 
 /**
@@ -38,15 +61,14 @@ export async function describeFlightContext(
 
     for (const room of rooms) {
         try {
-            const context = await matchMaker.remoteRoomCall<DescribableFixedTickRoom, 'describeShipForUser'>(
+            const context = await matchMaker.remoteRoomCall<DescribableFixedTickRoom, 'resolveParticipantContext'>(
                 room.roomId,
-                'describeShipForUser',
+                'resolveParticipantContext',
                 [userId],
                 DESCRIBE_SHIP_TIMEOUT_MS
             )
-            if (context) {
-                return context
-            }
+            const parsed = flightContextSchema.safeParse(context)
+            if (parsed.success) return parsed.data
         } catch {
             // Room disposed between the query and the call, or IPC timeout in a
             // multi-process setup — treat as "no session" and keep probing.
@@ -72,12 +94,14 @@ export async function queryFixedTickRoomsForApplication(
         .map((room) => ({
             roomId: String(room.roomId),
             scopeId: String(room.metadata?.scopeId ?? ''),
+            productId: typeof room.metadata?.productId === 'string' ? room.metadata.productId : null,
             roomWorkspaceId:
                 room.metadata?.workspaceId === null || room.metadata?.workspaceId === undefined ? null : String(room.metadata.workspaceId)
         }))
         .filter(
             (room) =>
                 room.scopeId.startsWith(`${applicationId}:`) &&
+                room.productId === 'universo-mmoomm' &&
                 room.roomWorkspaceId === (workspaceId && workspaceId.trim() !== '' ? workspaceId : null)
         )
         .map((room) => ({ roomId: room.roomId, scopeId: room.scopeId }))

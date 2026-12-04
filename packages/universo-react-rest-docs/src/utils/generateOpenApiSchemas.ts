@@ -1,8 +1,8 @@
 /**
  * OpenAPI Schema Generator
  *
- * Generates OpenAPI 3.1 schemas from Zod definitions in @universo-react/types.
- * Uses @asteasolutions/zod-to-openapi for automatic schema generation.
+ * Converts Zod definitions from @universo-react/types to OpenAPI 3.0 JSON Schema.
+ * Uses Zod 4's native JSON Schema converter.
  *
  * TODO: Add schemas when implemented in @universo-react/types:
  * - WorkspaceSchema (Unik entity)
@@ -11,11 +11,7 @@
  * - PublicationSchema
  */
 
-import { extendZodWithOpenApi } from '@asteasolutions/zod-to-openapi'
 import { z } from 'zod'
-
-// Extend Zod with OpenAPI capabilities
-extendZodWithOpenApi(z)
 
 // Import existing schemas from @universo-react/types
 import {
@@ -39,17 +35,14 @@ import {
  */
 
 // Common schemas
-const PaginationMetaSchemaWithMeta = PaginationMetaSchema.openapi('PaginationMeta', {
-    description: 'Pagination metadata for list responses'
-})
+const toOpenApiSchema = <Schema extends z.ZodType>(schema: Schema, title: string, description: string) =>
+    z.toJSONSchema(schema.meta({ title, description }), { target: 'openapi-3.0' })
 
-const PaginationQuerySchemaWithMeta = PaginationQuerySchema.openapi('PaginationQuery', {
-    description: 'Pagination query parameters'
-})
+const PaginationMetaSchemaWithMeta = toOpenApiSchema(PaginationMetaSchema, 'PaginationMeta', 'Pagination metadata for list responses')
 
-const ApiErrorSchemaWithMeta = ApiErrorSchema.openapi('ApiError', {
-    description: 'Standard API error response format'
-})
+const PaginationQuerySchemaWithMeta = toOpenApiSchema(PaginationQuerySchema, 'PaginationQuery', 'Pagination query parameters')
+
+const ApiErrorSchemaWithMeta = toOpenApiSchema(ApiErrorSchema, 'ApiError', 'Standard API error response format')
 
 /**
  * Export all registered schemas for use in OpenAPI spec generation

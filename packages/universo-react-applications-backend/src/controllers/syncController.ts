@@ -184,7 +184,7 @@ export function createSyncController(
                         .object({
                             default: z.enum(['overwrite_local', 'keep_local', 'copy_source_as_application', 'skip_source']).optional(),
                             bySourceLayoutId: z
-                                .record(z.enum(['overwrite_local', 'keep_local', 'copy_source_as_application', 'skip_source']))
+                                .record(z.string(), z.enum(['overwrite_local', 'keep_local', 'copy_source_as_application', 'skip_source']))
                                 .optional()
                         })
                         .strict()

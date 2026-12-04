@@ -14,7 +14,8 @@ export default defineConfig({
         'vlc/index': './src/vlc/index.ts',
         'validation/codename': './src/validation/codename.ts',
         'validation/identity': './src/validation/identity.ts',
-        'database/index': './src/database/index.ts'
+        'database/index': './src/database/index.ts',
+        'serialization/playCanvasRuntimeManifest': './src/serialization/playCanvasRuntimeManifest.ts'
     },
     format: ['esm', 'cjs'],
     dts: true,

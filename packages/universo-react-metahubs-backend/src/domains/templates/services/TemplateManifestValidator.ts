@@ -53,6 +53,7 @@ const vlcSchema = z.object({
     _schema: z.literal('1'),
     _primary: z.string(),
     locales: z.record(
+        z.string(),
         z.object({
             content: z.string(),
             version: z.number(),
@@ -71,7 +72,7 @@ const seedLayoutSchema = z.object({
     isDefault: z.boolean(),
     isActive: z.boolean(),
     sortOrder: z.number().int(),
-    config: z.record(z.unknown()).optional()
+    config: z.record(z.string(), z.unknown()).optional()
 })
 
 const seedScopedLayoutSchema = seedLayoutSchema.extend({
@@ -86,7 +87,7 @@ const seedZoneWidgetBaseSchema = z
         widgetKey: z.string().trim().min(1).max(100),
         instanceKey: layoutInstanceKeySchema,
         sortOrder: z.number().int(),
-        rendererConfig: z.record(z.unknown()),
+        rendererConfig: z.record(z.string(), z.unknown()),
         bindings: widgetEntityBindingEnvelopeSchema.optional(),
         isActive: z.boolean().optional()
     })
@@ -104,7 +105,7 @@ const seedZoneWidgetSchema = z.union([
 
 const seedSettingSchema = z.object({
     key: z.string().min(1),
-    value: z.union([z.record(z.unknown()), z.string(), z.number(), z.boolean()])
+    value: z.union([z.record(z.string(), z.unknown()), z.string(), z.number(), z.boolean()])
 })
 
 const templatePresetReferenceSchema = z.object({
@@ -154,7 +155,7 @@ const seedChildComponentSchema = z.object({
     targetEntityKind: entityKindKeySchema.optional(),
     targetConstantCodename: z.string().optional(),
     validationRules: validationRulesSchema,
-    uiConfig: z.record(z.unknown()).optional()
+    uiConfig: z.record(z.string(), z.unknown()).optional()
 })
 
 const seedComponentSchema = z.object({
@@ -169,7 +170,7 @@ const seedComponentSchema = z.object({
     targetEntityKind: entityKindKeySchema.optional(),
     targetConstantCodename: z.string().optional(),
     validationRules: validationRulesSchema,
-    uiConfig: z.record(z.unknown()).optional(),
+    uiConfig: z.record(z.string(), z.unknown()).optional(),
     /** Child components for TABLE data type (tabular parts). */
     childComponents: z.array(seedChildComponentSchema).optional()
 })
@@ -181,7 +182,7 @@ const seedFixedValueSchema = z.object({
     description: vlcSchema.optional(),
     sortOrder: z.number().int().optional(),
     validationRules: validationRulesSchema,
-    uiConfig: z.record(z.unknown()).optional(),
+    uiConfig: z.record(z.string(), z.unknown()).optional(),
     value: z.unknown().optional()
 })
 
@@ -191,7 +192,7 @@ const seedEntitySchema = z.object({
     name: vlcSchema,
     description: vlcSchema.optional(),
     localizeCodenameFromName: z.boolean().optional(),
-    config: z.record(z.unknown()).optional(),
+    config: z.record(z.string(), z.unknown()).optional(),
     components: z.array(seedComponentSchema).optional(),
     fixedValues: z.array(seedFixedValueSchema).optional(),
     hubs: z.array(z.string()).optional()
@@ -199,7 +200,7 @@ const seedEntitySchema = z.object({
 
 const seedElementSchema = z.object({
     codename: z.string().min(1).max(100),
-    data: z.record(z.unknown()),
+    data: z.record(z.string(), z.unknown()),
     sortOrder: z.number().int()
 })
 
@@ -227,17 +228,17 @@ const seedModuleSchema = z.object({
         )
         .optional(),
     isActive: z.boolean().optional(),
-    config: z.record(z.unknown()).optional()
+    config: z.record(z.string(), z.unknown()).optional()
 })
 
 const seedSchema = z.object({
     layouts: z.array(seedLayoutSchema).min(1),
     scopedLayouts: z.array(seedScopedLayoutSchema).optional(),
-    layoutZoneWidgets: z.record(z.array(seedZoneWidgetSchema)),
+    layoutZoneWidgets: z.record(z.string(), z.array(seedZoneWidgetSchema)),
     settings: z.array(seedSettingSchema).optional(),
     entities: z.array(seedEntitySchema).optional(),
-    elements: z.record(z.array(seedElementSchema)).optional(),
-    optionValues: z.record(z.array(seedEnumerationValueSchema)).optional(),
+    elements: z.record(z.string(), z.array(seedElementSchema)).optional(),
+    optionValues: z.record(z.string(), z.array(seedEnumerationValueSchema)).optional(),
     modules: z.array(seedModuleSchema).optional()
 })
 

@@ -18,12 +18,16 @@ import {
     type PlayCanvasEditorCompatibilityRouteDeps,
     wrapAsync
 } from './index.js'
+import { createEditorSourceFileJsonBodyParser } from './bodyParser.js'
 
 export const registerPlayCanvasSourceFileRoutes = (
     router: Router,
     deps: PlayCanvasEditorCompatibilityRouteDeps,
+    editorCompatibilityTokenGuard: RequestHandler,
     editorCompatibilityWriteGuard: RequestHandler
 ): void => {
+    const editorSourceFileJsonBodyParser = createEditorSourceFileJsonBodyParser()
+
     router.get(
         '/metahub/:metahubId/playcanvas/editor-compatible/projects/:projectId/sourcefiles',
         deps.readLimiter,
@@ -83,8 +87,10 @@ export const registerPlayCanvasSourceFileRoutes = (
 
     router.put(
         '/metahub/:metahubId/playcanvas/editor-compatible/projects/:projectId/sourcefiles/:sourceFileId',
-        editorCompatibilityWriteGuard,
         deps.writeLimiter,
+        editorCompatibilityTokenGuard,
+        editorSourceFileJsonBodyParser,
+        editorCompatibilityWriteGuard,
         wrapAsync(
             deps.createHandler(
                 async (context) => {

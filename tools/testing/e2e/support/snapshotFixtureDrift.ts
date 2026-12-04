@@ -441,6 +441,9 @@ export const normalizeSnapshotFixtureVolatileValues = (
     pathSegments: string[] = []
 ): unknown => {
     const fieldName = [...pathSegments].reverse().find((segment) => !/^\d+$/u.test(segment))
+    if (typeof value === 'number' && Number.isInteger(value) && pathSegments.at(-3) === 'locales' && pathSegments.at(-1) === 'version') {
+        return '<localized-version>'
+    }
     if (
         typeof value === 'number' &&
         pathSegments.at(-2) === 'metadata' &&

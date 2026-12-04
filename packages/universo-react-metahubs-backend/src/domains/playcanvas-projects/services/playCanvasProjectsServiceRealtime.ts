@@ -17,7 +17,7 @@ import {
     playCanvasEditorCompatibilityScenePayloadSchema,
     playCanvasEditorCompatibilitySettingsDocumentSchema
 } from '@universo-react/types'
-import { createPlayCanvasEditorNumericIds } from '@universo-react/playcanvas-editor-backend'
+import { createPlayCanvasEditorNumericIds, type PlayCanvasEditorRealtimeDocument } from '@universo-react/playcanvas-editor-backend'
 import { type DbExecutor } from '@universo-react/utils/database'
 import { generateUuidV7, OptimisticLockError } from '@universo-react/utils'
 import stableStringify from 'json-stable-stringify'
@@ -62,7 +62,7 @@ import {
     findEditorSceneEntityById,
     readEditorJsonMetadataRecord,
     normalizeEditorEntityComponents,
-    syncMmoommMetadataWithEditorEntities,
+    projectEditorSceneMetadataForSave,
     normalizeEditorSceneSettings,
     readRealtimeSettingsDocumentVersion,
     waitForRealtimeSettingsRetry,
@@ -379,6 +379,49 @@ export class PlayCanvasProjectsServiceRealtime extends PlayCanvasProjectsService
         }
     }
 
+    async loadEditorRealtimeAssetDocuments(
+        input: {
+            metahubId: string
+            projectId: string
+            sceneId: string
+            userId: string
+            documentIds: readonly string[]
+        },
+        executor: DbExecutor = this.exec
+    ): Promise<(PlayCanvasEditorRealtimeDocument | null)[]> {
+        const entries = await this.loadEditorCompatibilityAssetEntries(
+            input.metahubId,
+            input.projectId,
+            input.userId,
+            { sceneId: input.sceneId },
+            executor
+        )
+        const entriesByDocumentId = new Map(entries.map((entry) => [String(entry.documentId), entry]))
+        const pathContextByAssetId = buildEditorCompatibilityAssetPathContext(entries)
+        const numericIds = createPlayCanvasEditorNumericIds({
+            metahubId: input.metahubId,
+            projectId: input.projectId,
+            sceneId: input.sceneId,
+            userId: input.userId
+        })
+
+        return input.documentIds.map((documentId) => {
+            const entry = entriesByDocumentId.get(documentId)
+            if (!entry) return null
+            const pathContext = pathContextByAssetId.get(entry.asset.id)
+            return {
+                collection: 'assets',
+                id: documentId,
+                version: entry.asset.version,
+                data: {
+                    ...readPlayCanvasEditorAssetDocumentData(entry.asset, entry.documentId, pathContext),
+                    branch_id: numericIds.sceneId,
+                    project: numericIds.projectId
+                }
+            }
+        })
+    }
+
     async persistEditorRealtimeDocument(
         input: {
             metahubId: string
@@ -492,10 +535,25 @@ export class PlayCanvasProjectsServiceRealtime extends PlayCanvasProjectsService
                                 : previousEntity?.children ?? []
                         }
                     })
+                const persistedRoot = current.payload?.entities.find((entity) => entity.id === 'root')
+                if (persistedRoot && !entities.some((entity) => entity.id === 'root')) {
+                    entities.unshift({
+                        id: persistedRoot.id,
+                        name: persistedRoot.name ?? 'Root',
+                        parentId: null,
+                        enabled: persistedRoot.enabled ?? true,
+                        position: persistedRoot.position ?? [0, 0, 0],
+                        rotation: persistedRoot.rotation ?? [0, 0, 0],
+                        scale: persistedRoot.scale ?? [1, 1, 1],
+                        components: persistedRoot.components ?? {},
+                        metadata: persistedRoot.metadata,
+                        children: persistedRoot.children ?? []
+                    })
+                }
                 const payload = playCanvasEditorCompatibilityScenePayloadSchema.parse({
                     schemaVersion: PLAYCANVAS_PROJECT_SCHEMA_VERSION,
                     settings: normalizeEditorSceneSettings(input.data.settings),
-                    metadata: syncMmoommMetadataWithEditorEntities(effectiveMetadata, entities),
+                    metadata: projectEditorSceneMetadataForSave(effectiveMetadata, entities, this.projectEditorSceneMetadata),
                     ...(incomingAssets ? { assets: incomingAssets } : {}),
                     entities
                 })
