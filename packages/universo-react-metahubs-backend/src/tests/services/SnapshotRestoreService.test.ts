@@ -695,7 +695,7 @@ describe('SnapshotRestoreService', () => {
             ]
         }
         const sceneContent = Buffer.from(JSON.stringify(scenePayload))
-        const sceneHash = 'b'.repeat(64)
+        const sceneHash = computePlayCanvasProjectFileChecksum(sceneContent)
         const playcanvasProjects: PlayCanvasProjectSnapshotSection = {
             schemaVersion: PLAYCANVAS_PROJECT_SNAPSHOT_SCHEMA_VERSION,
             projects: [
