@@ -42,7 +42,7 @@
         "@mui/x-tree-view": "catalog:",
         "@react-spring/web": "catalog:",
         "@tanstack/react-query": "catalog:",
-    "@teknokomo/platformo-react-contracts": "git+https://github.com/teknokomo/universo-platformo-react-contracts.git#baaba7d15e6477c03837feb9f846ee93cda64f28",
+        "@teknokomo/platformo-react-contracts": "git+https://github.com/teknokomo/universo-platformo-react-contracts.git#934f2bfcb661d569fb7c27b282bda83f317a3e9f",
         "@universo-react/block-editor": "workspace:*",
         "@universo-react/colyseus-client": "workspace:*",
         "@universo-react/i18n": "workspace:*",
