@@ -865,8 +865,8 @@ importers:
         specifier: 'catalog:'
         version: 0.17.13(@colyseus/core@0.17.50)(express@4.22.1(supports-color@8.1.1))
       '@teknokomo/platformo-react-contracts':
-        specifier: git+https://github.com/teknokomo/universo-platformo-react-contracts.git#baaba7d15e6477c03837feb9f846ee93cda64f28
-        version: https://codeload.github.com/teknokomo/universo-platformo-react-contracts/tar.gz/baaba7d15e6477c03837feb9f846ee93cda64f28
+        specifier: git+https://github.com/teknokomo/universo-platformo-react-contracts.git#934f2bfcb661d569fb7c27b282bda83f317a3e9f
+        version: https://codeload.github.com/teknokomo/universo-platformo-react-contracts/tar.gz/934f2bfcb661d569fb7c27b282bda83f317a3e9f
       '@universo-react/admin-backend':
         specifier: workspace:*
         version: link:../universo-react-admin-backend
@@ -970,6 +970,9 @@ importers:
       '@tabler/icons-react':
         specifier: ^3.30.0
         version: 3.38.0(react@18.3.1)
+      '@teknokomo/platformo-react-contracts':
+        specifier: git+https://github.com/teknokomo/universo-platformo-react-contracts.git#934f2bfcb661d569fb7c27b282bda83f317a3e9f
+        version: https://codeload.github.com/teknokomo/universo-platformo-react-contracts/tar.gz/934f2bfcb661d569fb7c27b282bda83f317a3e9f
       '@universo-react/apps-template-mui':
         specifier: workspace:*
         version: link:../universo-react-apps-template-mui
@@ -1185,8 +1188,8 @@ importers:
         specifier: 'catalog:'
         version: 5.90.21(react@18.3.1)
       '@teknokomo/platformo-react-contracts':
-        specifier: git+https://github.com/teknokomo/universo-platformo-react-contracts.git#baaba7d15e6477c03837feb9f846ee93cda64f28
-        version: https://codeload.github.com/teknokomo/universo-platformo-react-contracts/tar.gz/baaba7d15e6477c03837feb9f846ee93cda64f28
+        specifier: git+https://github.com/teknokomo/universo-platformo-react-contracts.git#934f2bfcb661d569fb7c27b282bda83f317a3e9f
+        version: https://codeload.github.com/teknokomo/universo-platformo-react-contracts/tar.gz/934f2bfcb661d569fb7c27b282bda83f317a3e9f
       '@universo-react/block-editor':
         specifier: workspace:*
         version: link:../universo-react-block-editor
@@ -2406,8 +2409,8 @@ importers:
   packages/universo-react-modules-engine:
     dependencies:
       '@teknokomo/platformo-react-contracts':
-        specifier: git+https://github.com/teknokomo/universo-platformo-react-contracts.git#baaba7d15e6477c03837feb9f846ee93cda64f28
-        version: https://codeload.github.com/teknokomo/universo-platformo-react-contracts/tar.gz/baaba7d15e6477c03837feb9f846ee93cda64f28
+        specifier: git+https://github.com/teknokomo/universo-platformo-react-contracts.git#934f2bfcb661d569fb7c27b282bda83f317a3e9f
+        version: https://codeload.github.com/teknokomo/universo-platformo-react-contracts/tar.gz/934f2bfcb661d569fb7c27b282bda83f317a3e9f
       '@universo-react/colyseus-server':
         specifier: workspace:*
         version: link:../universo-react-colyseus-server
@@ -2653,8 +2656,8 @@ importers:
   packages/universo-react-playcanvas-host:
     dependencies:
       '@teknokomo/platformo-react-contracts':
-        specifier: git+https://github.com/teknokomo/universo-platformo-react-contracts.git#baaba7d15e6477c03837feb9f846ee93cda64f28
-        version: https://codeload.github.com/teknokomo/universo-platformo-react-contracts/tar.gz/baaba7d15e6477c03837feb9f846ee93cda64f28
+        specifier: git+https://github.com/teknokomo/universo-platformo-react-contracts.git#934f2bfcb661d569fb7c27b282bda83f317a3e9f
+        version: https://codeload.github.com/teknokomo/universo-platformo-react-contracts/tar.gz/934f2bfcb661d569fb7c27b282bda83f317a3e9f
       '@universo-react/playcanvas-engine':
         specifier: workspace:*
         version: link:../universo-react-playcanvas-engine
@@ -6742,8 +6745,8 @@ packages:
   '@teamwork/websocket-json-stream@2.0.0':
     resolution: {integrity: sha512-SCEM44hjNyxYwrtyJrjlHmeTd9RJlZr04BAMbHSBhdW0M2IXv0SC+4XeuRXPiY7U7pJ0W8TSUwVP/28MV/ds0w==}
 
-  '@teknokomo/platformo-react-contracts@https://codeload.github.com/teknokomo/universo-platformo-react-contracts/tar.gz/baaba7d15e6477c03837feb9f846ee93cda64f28':
-    resolution: {gitHosted: true, integrity: sha512-I6fMRMUFh8TFPj28yyqE19JijSEc4HoCYilojTI+/1L7ATVsI+zT3WVxQiR9/qWl1c15Aw4olMknGsEWkbpFTA==, tarball: https://codeload.github.com/teknokomo/universo-platformo-react-contracts/tar.gz/baaba7d15e6477c03837feb9f846ee93cda64f28}
+  '@teknokomo/platformo-react-contracts@https://codeload.github.com/teknokomo/universo-platformo-react-contracts/tar.gz/934f2bfcb661d569fb7c27b282bda83f317a3e9f':
+    resolution: {gitHosted: true, integrity: sha512-iX9VXe6OkdNkIAQJdIhCiWPIKs7A1l84wqUweNjdFQH7xkI9GXm7sGh/O7Eg9SQv9JbxMv3UvQRPS2NZP+kVxQ==, tarball: https://codeload.github.com/teknokomo/universo-platformo-react-contracts/tar.gz/934f2bfcb661d569fb7c27b282bda83f317a3e9f}
     version: 0.1.0
     engines: {node: '>=22.12.0'}
 
@@ -16924,7 +16927,7 @@ snapshots:
 
   '@teamwork/websocket-json-stream@2.0.0': {}
 
-  '@teknokomo/platformo-react-contracts@https://codeload.github.com/teknokomo/universo-platformo-react-contracts/tar.gz/baaba7d15e6477c03837feb9f846ee93cda64f28':
+  '@teknokomo/platformo-react-contracts@https://codeload.github.com/teknokomo/universo-platformo-react-contracts/tar.gz/934f2bfcb661d569fb7c27b282bda83f317a3e9f':
     dependencies:
       zod: 4.6.7
 

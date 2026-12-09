@@ -59,6 +59,7 @@
         "@mui/material": "catalog:",
         "@mui/x-tree-view": "catalog:",
         "@tabler/icons-react": "^3.30.0",
+        "@teknokomo/platformo-react-contracts": "git+https://github.com/teknokomo/universo-platformo-react-contracts.git#934f2bfcb661d569fb7c27b282bda83f317a3e9f",
         "@universo-react/apps-template-mui": "workspace:*",
         "@universo-react/auth-frontend": "workspace:*",
         "@universo-react/i18n": "workspace:*",
