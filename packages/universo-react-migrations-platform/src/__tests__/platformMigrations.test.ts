@@ -487,7 +487,13 @@ describe('platformMigrations', () => {
             'AddApplicationCatalogVisibilityAndMembershipRls1800000000340',
             'CreateThemePresets1800000000350',
             'CreateThemePresets1800000000360',
-            'CreateEconomyIdempotency1800000000370'
+            'CreateEconomyIdempotency1800000000370',
+            'CreateRuntimeCommandOutbox1800000000380',
+            'DeferRuntimeCommandOutboxWithoutRoom1800000000390',
+            'CreateRuntimeCommandReceipts1800000000400',
+            'CreateRingoProvider1800000000410',
+            'CreateRuntimeMmoommExplorationJournal1800000000420',
+            'CreateMetahubSourceDependencies1800000000430'
         ])
     })
 

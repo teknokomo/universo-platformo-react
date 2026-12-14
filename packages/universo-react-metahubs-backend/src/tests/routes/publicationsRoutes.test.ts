@@ -67,6 +67,8 @@ jest.mock('../../persistence', () => ({
     createPublication: (...args: unknown[]) => mockCreatePublication(...args),
     updatePublication: (...args: unknown[]) => mockUpdatePublication(...args),
     createPublicationVersion: (...args: unknown[]) => mockCreatePublicationVersion(...args),
+    lockMetahubSourceGraph: jest.fn(async () => undefined),
+    listMetahubSourceDependencies: jest.fn(async () => []),
     deactivatePublicationVersions: (...args: unknown[]) => mockDeactivatePublicationVersions(...args),
     activatePublicationVersion: jest.fn(),
     notifyLinkedAppsUpdateAvailable: (...args: unknown[]) => mockNotifyLinkedAppsUpdateAvailable(...args),
@@ -423,7 +425,16 @@ describe('Publications Routes', () => {
     })
 
     it('creates a linked application without generating schema directly from publication creation', async () => {
+        const metahubId = '018f8a78-7b8f-7c1d-a111-222233334441'
         const guestRuntimeConfig = { objects: { assessments: 'Quizzes' } }
+        mockFindMetahubById.mockResolvedValue({
+            id: metahubId,
+            defaultBranchId: 'branch-1',
+            name: { en: 'Metahub' },
+            description: { en: 'Metahub description' },
+            templateVersionId: null,
+            _appOwnerId: '123e4567-e89b-42d3-a456-426614174003'
+        })
         mockSerializeMetahub.mockResolvedValue({
             entities: {},
             layouts: [],
@@ -464,7 +475,7 @@ describe('Publications Routes', () => {
 
         const app = buildApp()
         const response = await request(app)
-            .post('/metahub/metahub-1/publications')
+            .post(`/metahub/${metahubId}/publications`)
             .send({
                 name: { en: 'Publication' },
                 autoCreateApplication: true,
@@ -481,7 +492,10 @@ describe('Publications Routes', () => {
             })
         )
         expect(mockResolvePublicStructureVersion).toHaveBeenCalledWith(TEST_BRANCH_SCHEMA_NAME, 1)
-        expect(mockSerializeMetahub).toHaveBeenCalledWith('metahub-1', expect.objectContaining({ structureVersion: '0.1.0' }))
+        expect(mockSerializeMetahub).toHaveBeenCalledWith(
+            metahubId,
+            expect.objectContaining({ structureVersion: '0.1.0', playCanvasMode: 'snapshot' })
+        )
         expect(mockGenerateFullSchema).not.toHaveBeenCalled()
         expect(mockCreateLinkedApplication).toHaveBeenCalledWith(
             expect.objectContaining({

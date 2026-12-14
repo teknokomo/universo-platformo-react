@@ -1,5 +1,6 @@
 import {
     createMetahubsSchemaMigrationDefinition,
+    createMetahubSourceDependenciesMigrationDefinition,
     createThemePresetsMigrationDefinition,
     finalizeMetahubsSchemaSupportMigrationDefinition
 } from '../../platform/migrations'
@@ -41,10 +42,12 @@ describe('metahubs fixed-schema parity contract', () => {
             'SeedBuiltinMetahubPackages1800000000260',
             'AddMetahubPackageAuthoringSettings1800000000270',
             'CreatePlayCanvasEditorDocumentBackups1800000000280',
-            'CreateThemePresets1800000000360'
+            'CreateThemePresets1800000000360',
+            'CreateMetahubSourceDependencies1800000000430'
         ])
         expect(metahubsSystemAppDefinition.currentBusinessTables).toEqual(metahubsSystemAppDefinition.targetBusinessTables)
         expect(createThemePresetsMigrationDefinition.version).toBe('1800000000360')
+        expect(createMetahubSourceDependenciesMigrationDefinition.version).toBe('1800000000430')
     })
 
     it('declares field-level metadata for metahubs business tables used by fixed-schema runtime', () => {
@@ -229,6 +232,25 @@ BEGIN
 END $$;
             `)
         )
+    })
+
+    it('preserves immutable source dependency audit rows when a metahub is deleted', () => {
+        const upSql = normalizeSql(createMetahubSourceDependenciesMigrationDefinition.up.map((statement) => statement.sql).join('\\n'))
+        const auditTable = normalizeSql(
+            createMetahubSourceDependenciesMigrationDefinition.up.find((statement) =>
+                statement.sql.includes('CREATE TABLE IF NOT EXISTS metahubs.rel_metahub_source_dependency_audits')
+            )?.sql ?? ''
+        )
+
+        expect(auditTable).toContain('parent_metahub_id UUID NOT NULL,')
+        expect(auditTable).not.toContain('REFERENCES metahubs.obj_metahubs(id) ON DELETE CASCADE')
+        expect(upSql).toContain(
+            normalizeSql(`
+ALTER TABLE metahubs.rel_metahub_source_dependency_audits
+    DROP CONSTRAINT IF EXISTS rel_metahub_source_dependency_audits_parent_metahub_id_fkey
+            `)
+        )
+        expect(upSql).toContain('BEFORE UPDATE OR DELETE ON metahubs.rel_metahub_source_dependency_audits')
     })
 
     it('keeps destructive down contract explicit for metahubs schema reset on fresh test databases', () => {

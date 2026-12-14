@@ -1,5 +1,8 @@
 const mockFindPublicationById = jest.fn()
 const mockFindPublicationVersionById = jest.fn()
+const mockFindMetahubById = jest.fn()
+const mockFindBranchByIdAndMetahub = jest.fn()
+const mockEnsureMetahubAccess = jest.fn()
 const mockDeserializeSnapshot = jest.fn()
 const mockCalculateHash = jest.fn()
 const mockMaterializeSharedEntitiesForRuntime = jest.fn()
@@ -7,10 +10,17 @@ const mockEnrichDefinitionsWithSetConstants = jest.fn()
 const mockSchemaServiceCtor = jest.fn()
 const mockObjectsServiceCtor = jest.fn()
 const mockComponentsServiceCtor = jest.fn()
+const mockExportPlayCanvasSnapshotFromSchema = jest.fn()
 
 jest.mock('../../persistence', () => ({
     findPublicationById: (...args: unknown[]) => mockFindPublicationById(...args),
-    findPublicationVersionById: (...args: unknown[]) => mockFindPublicationVersionById(...args)
+    findPublicationVersionById: (...args: unknown[]) => mockFindPublicationVersionById(...args),
+    findMetahubById: (...args: unknown[]) => mockFindMetahubById(...args),
+    findBranchByIdAndMetahub: (...args: unknown[]) => mockFindBranchByIdAndMetahub(...args)
+}))
+
+jest.mock('../../domains/shared/guards', () => ({
+    ensureMetahubAccess: (...args: unknown[]) => mockEnsureMetahubAccess(...args)
 }))
 
 jest.mock('../../domains/metahubs/services/MetahubSchemaService', () => ({
@@ -32,6 +42,12 @@ jest.mock('../../domains/metahubs/services/MetahubComponentsService', () => ({
         mockComponentsServiceCtor(...args)
         return {}
     })
+}))
+
+jest.mock('../../domains/playcanvas-projects/services/PlayCanvasProjectSnapshotService', () => ({
+    PlayCanvasProjectSnapshotService: jest.fn().mockImplementation(() => ({
+        exportSnapshotFromSchema: (...args: unknown[]) => mockExportPlayCanvasSnapshotFromSchema(...args)
+    }))
 }))
 
 jest.mock('../../domains/shared/valueGroupFixedValueRefs', () => ({
@@ -58,7 +74,10 @@ jest.mock('../../domains/publications/services/SnapshotSerializer', () => {
     }
 })
 
-import { loadPublishedPublicationRuntimeSource } from '../../domains/publications/services/loadPublishedPublicationRuntimeSource'
+import {
+    loadPublishedPublicationRuntimeSource,
+    loadSuiteArchiveMetahubAuthoringSnapshot
+} from '../../domains/publications/services/loadPublishedPublicationRuntimeSource'
 
 describe('loadPublishedPublicationRuntimeSource', () => {
     const executor = {
@@ -85,12 +104,21 @@ describe('loadPublishedPublicationRuntimeSource', () => {
     })
 
     const setActiveSnapshot = (snapshotJson: unknown) => {
-        mockFindPublicationById.mockResolvedValue({ id: 'publication-1', activeVersionId: 'version-1' })
-        mockFindPublicationVersionById.mockResolvedValue({ id: 'version-1', snapshotJson, snapshotHash: 'stored-hash' })
+        mockFindPublicationById.mockResolvedValue({ id: 'publication-1', metahubId: 'metahub-1', activeVersionId: 'version-1' })
+        mockFindPublicationVersionById.mockResolvedValue({
+            id: 'version-1',
+            publicationId: 'publication-1',
+            snapshotJson,
+            snapshotHash: 'stored-hash'
+        })
     }
 
     beforeEach(() => {
         jest.clearAllMocks()
+        mockEnsureMetahubAccess.mockResolvedValue(undefined)
+        mockFindMetahubById.mockResolvedValue({ id: 'metahub-1', defaultBranchId: 'branch-1' })
+        mockFindBranchByIdAndMetahub.mockResolvedValue({ id: 'branch-1', schemaName: 'mhb_1_b1' })
+        mockExportPlayCanvasSnapshotFromSchema.mockResolvedValue({ projects: [{ id: 'project-1' }] })
         mockEnrichDefinitionsWithSetConstants.mockImplementation((definitions: unknown) => definitions)
         mockMaterializeSharedEntitiesForRuntime.mockImplementation((snapshot: unknown) => snapshot)
         mockCalculateHash.mockReturnValue('calculated-snapshot-hash')
@@ -106,6 +134,63 @@ describe('loadPublishedPublicationRuntimeSource', () => {
         expect(mockFindPublicationVersionById).not.toHaveBeenCalled()
     })
 
+    it('loads authoring snapshots only for a user who can manage the source metahub', async () => {
+        const executor = { query: jest.fn() }
+        const snapshot = { schemaVersion: 1, projects: [{ id: 'project-1' }] }
+
+        mockExportPlayCanvasSnapshotFromSchema.mockResolvedValue(snapshot)
+
+        await expect(loadSuiteArchiveMetahubAuthoringSnapshot(executor as never, 'metahub-1', 'user-1')).resolves.toBe(snapshot)
+
+        expect(mockEnsureMetahubAccess).toHaveBeenCalledWith(executor, 'user-1', 'metahub-1', 'manageMetahub')
+        expect(mockFindMetahubById).toHaveBeenCalledWith(executor, 'metahub-1')
+        expect(mockFindBranchByIdAndMetahub).toHaveBeenCalledWith(executor, 'branch-1', 'metahub-1')
+        expect(mockExportPlayCanvasSnapshotFromSchema).toHaveBeenCalledWith('metahub-1', 'mhb_1_b1', {
+            includeRuntimeManifests: false
+        })
+    })
+
+    it('does not query authoring data after the user fails the source metahub manage check', async () => {
+        const executor = { query: jest.fn() }
+        mockEnsureMetahubAccess.mockRejectedValueOnce({ statusCode: 403 })
+
+        await expect(loadSuiteArchiveMetahubAuthoringSnapshot(executor as never, 'metahub-1', 'user-1')).resolves.toBeNull()
+
+        expect(mockFindMetahubById).not.toHaveBeenCalled()
+        expect(mockExportPlayCanvasSnapshotFromSchema).not.toHaveBeenCalled()
+    })
+
+    it('checks source metahub access before loading a pinned publication version', async () => {
+        const snapshot = createDashboardSnapshot([])
+        mockFindPublicationById.mockResolvedValue({
+            id: 'publication-1',
+            metahubId: 'metahub-1',
+            activeVersionId: 'version-current'
+        })
+        mockFindPublicationVersionById.mockResolvedValue({
+            id: 'version-pinned',
+            publicationId: 'publication-1',
+            versionNumber: 7,
+            snapshotJson: snapshot,
+            snapshotHash: 'stored-hash'
+        })
+
+        const result = await loadPublishedPublicationRuntimeSource(executor as never, 'publication-1', 'version-pinned', 'user-1')
+
+        expect(mockEnsureMetahubAccess).toHaveBeenCalledWith(executor, 'user-1', 'metahub-1')
+        expect(mockFindPublicationVersionById).toHaveBeenCalledWith(executor, 'version-pinned')
+        expect(result).toMatchObject({ publicationVersionId: 'version-pinned', publicationVersionNumber: 7 })
+    })
+
+    it('does not expose a pinned publication version when source metahub access is denied', async () => {
+        setActiveSnapshot(createDashboardSnapshot([]))
+        mockEnsureMetahubAccess.mockRejectedValue(Object.assign(new Error('Access denied'), { statusCode: 403 }))
+
+        await expect(loadPublishedPublicationRuntimeSource(executor as never, 'publication-1', 'version-1', 'user-1')).resolves.toBeNull()
+
+        expect(mockFindPublicationVersionById).not.toHaveBeenCalled()
+    })
+
     it('returns null when the active version snapshot payload is invalid', async () => {
         mockFindPublicationById.mockResolvedValue({
             id: 'publication-1',
@@ -113,6 +198,7 @@ describe('loadPublishedPublicationRuntimeSource', () => {
         })
         mockFindPublicationVersionById.mockResolvedValue({
             id: 'version-1',
+            publicationId: 'publication-1',
             snapshotJson: { version: 2 },
             snapshotHash: 'stored-hash'
         })
@@ -129,6 +215,7 @@ describe('loadPublishedPublicationRuntimeSource', () => {
         })
         mockFindPublicationVersionById.mockResolvedValue({
             id: 'version-1',
+            publicationId: 'publication-1',
             snapshotJson: {
                 version: 2,
                 entities: {},
@@ -313,6 +400,7 @@ describe('loadPublishedPublicationRuntimeSource', () => {
         })
         mockFindPublicationVersionById.mockResolvedValue({
             id: 'version-1',
+            publicationId: 'publication-1',
             snapshotJson: publicationSnapshot,
             snapshotHash: null
         })
@@ -367,6 +455,7 @@ describe('loadPublishedPublicationRuntimeSource', () => {
         })
         mockFindPublicationVersionById.mockResolvedValue({
             id: 'version-1',
+            publicationId: 'publication-1',
             snapshotJson: publicationSnapshot,
             snapshotHash: 'stored-publication-hash'
         })

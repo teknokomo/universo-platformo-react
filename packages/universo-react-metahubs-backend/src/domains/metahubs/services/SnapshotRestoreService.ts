@@ -92,6 +92,26 @@ import {
 
 const log = createLogger('SnapshotRestoreService')
 
+export interface SnapshotRestoreIdMaps {
+    readonly entityIds: Readonly<Record<string, string>>
+    readonly playCanvasProjectIds: Readonly<Record<string, string>>
+    readonly playCanvasSceneIds: Readonly<Record<string, string>>
+    readonly runtimeManifestChecksums: Readonly<Record<string, string>>
+}
+
+export interface SnapshotRestoreTransactionHooks {
+    isolationLevel?: 'serializable'
+    beforeRestore?: (executor: DbExecutor) => Promise<void>
+    beforeCommit?: (executor: DbExecutor, restoredIdMaps: SnapshotRestoreIdMaps) => Promise<void>
+}
+
+const emptySnapshotRestoreIdMaps = (): SnapshotRestoreIdMaps => ({
+    entityIds: {},
+    playCanvasProjectIds: {},
+    playCanvasSceneIds: {},
+    runtimeManifestChecksums: {}
+})
+
 type SnapshotModule = NonNullable<MetahubSnapshot['modules']>[number] & {
     sourceCode?: string
     sourceStorage?: {
@@ -258,6 +278,19 @@ export class SnapshotRestoreService {
     }
 
     async restoreFromSnapshot(metahubId: string, snapshot: MetahubSnapshot, userId: string): Promise<void> {
+        await this.restoreFromSnapshotWithMappings(metahubId, snapshot, userId)
+    }
+
+    async restoreFromSnapshotWithMappings(
+        metahubId: string,
+        snapshot: MetahubSnapshot,
+        userId: string,
+        transactionHooks?: SnapshotRestoreTransactionHooks
+    ): Promise<SnapshotRestoreIdMaps> {
+        const playCanvasChecksumProjection = snapshot.playcanvasProjects
+            ? projectPlayCanvasRuntimeManifestsInSnapshot(snapshot.playcanvasProjects, this.normalizeRuntimeManifestMetadata)
+                  .originalToProjectedChecksums
+            : new Map<string, string>()
         snapshot = projectPlayCanvasRuntimeManifestsInSnapshot(snapshot, this.normalizeRuntimeManifestMetadata).snapshot
 
         // Validate template-specific layout data before any destructive table
@@ -279,10 +312,15 @@ export class SnapshotRestoreService {
         const staleModuleSourceCandidates = new Map<string, StaleModuleSourceCandidate>()
         const shouldRestorePlayCanvasProjects = snapshot.playcanvasProjects !== undefined
         let stalePlayCanvasFileCandidates = new Map<string, StalePlayCanvasProjectFileCandidate>()
+        let restoredIdMaps = emptySnapshotRestoreIdMaps()
         const lifecycleLockKey = buildPlayCanvasMetahubLifecycleLockKey(metahubId)
         try {
             await this.database.transaction(async (trx) => {
+                if (transactionHooks?.isolationLevel === 'serializable') {
+                    await trx.raw('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE')
+                }
                 await withSnapshotRestoreAdvisoryLock(trx, lifecycleLockKey, async (transactionExecutor) => {
+                    await transactionHooks?.beforeRestore?.(transactionExecutor)
                     const scopedPlayCanvasProjectSnapshotService = this.createScopedPlayCanvasProjectSnapshotService(transactionExecutor)
                     await this.recoverSnapshotRestorePlayCanvasFiles(metahubId, transactionExecutor, scopedPlayCanvasProjectSnapshotService)
                     stalePlayCanvasFileCandidates = shouldRestorePlayCanvasProjects
@@ -341,6 +379,22 @@ export class SnapshotRestoreService {
                     // their `config.projectBinding.projectId` still points at the source
                     // project id. Remap it now that the new project ids are known.
                     await this.remapEntityProjectBindingReferences(trx, snapshot, entityIdMap, playCanvasProjectIdMap, userId)
+
+                    const projectedIdMaps: SnapshotRestoreIdMaps = {
+                        entityIds: Object.fromEntries(entityIdMap),
+                        playCanvasProjectIds: Object.fromEntries(playCanvasRestoreResult.projectIdMap),
+                        playCanvasSceneIds: Object.fromEntries(playCanvasRestoreResult.sceneIdMap),
+                        runtimeManifestChecksums: Object.fromEntries(playCanvasRestoreResult.runtimeManifestChecksumMap)
+                    }
+                    const runtimeManifestChecksums = Object.fromEntries(
+                        [...playCanvasChecksumProjection].map(([sourceChecksum, projectedChecksum]) => {
+                            const targetChecksum = projectedIdMaps.runtimeManifestChecksums[projectedChecksum]
+                            if (!targetChecksum) throw new Error('SNAPSHOT_RESTORE_RUNTIME_MANIFEST_CHECKSUM_MAPPING_MISSING')
+                            return [sourceChecksum, targetChecksum]
+                        })
+                    )
+                    restoredIdMaps = { ...projectedIdMaps, runtimeManifestChecksums }
+                    await transactionHooks?.beforeCommit?.(transactionExecutor, restoredIdMaps)
                 })
             })
         } catch (error) {
@@ -419,6 +473,8 @@ export class SnapshotRestoreService {
                 }
             })
         }
+
+        return restoredIdMaps
     }
 
     private async deleteStaleModuleSourceFiles(

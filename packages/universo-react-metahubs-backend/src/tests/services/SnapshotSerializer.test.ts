@@ -878,6 +878,56 @@ describe('SnapshotSerializer system field propagation', () => {
         ])
     })
 
+    it('keeps template preset toggles in metahub snapshots but excludes them from runtime snapshots', async () => {
+        const objectsService = {
+            findAllByKind: jest.fn(async () => [])
+        }
+        const componentsService = {
+            findAllFlatForSnapshot: jest.fn(async () => []),
+            getObjectSystemFieldsSnapshot: jest.fn(async () => null)
+        }
+        const entityTypeService = {
+            listTypes: jest.fn(async () => [])
+        }
+        const settingsService = {
+            findAll: jest.fn(async () => [
+                {
+                    key: 'system.templatePresetToggles',
+                    value: { project: true }
+                },
+                {
+                    key: 'theme.appearance',
+                    value: { mode: 'dark' }
+                }
+            ])
+        }
+
+        const serializer = new SnapshotSerializer(
+            objectsService as never,
+            componentsService as never,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            entityTypeService as never,
+            undefined,
+            undefined,
+            settingsService as never
+        )
+
+        const runtimeSnapshot = await serializer.serializeMetahub('metahub-1')
+        const metahubSnapshot = await serializer.serializeMetahub('metahub-1', { packageMode: 'metahub' })
+
+        expect(runtimeSnapshot.settings).toEqual([{ key: 'theme.appearance', value: { mode: 'dark' } }])
+        expect(metahubSnapshot.settings).toEqual([
+            { key: 'system.templatePresetToggles', value: { project: true } },
+            { key: 'theme.appearance', value: { mode: 'dark' } }
+        ])
+    })
+
     it('exports PlayCanvas runtime manifests for package defaults without design-time Project bindings', async () => {
         const projectId = '019e8afa-0000-7000-8000-000000000001'
         const boundProjectId = '019e8afa-0000-7000-8000-000000000099'

@@ -37,6 +37,7 @@ import {
     type AppRow
 } from '../../../persistence'
 import { SnapshotSerializer, MetahubSnapshot } from '../services/SnapshotSerializer'
+import { captureMetahubPublicationSourceSnapshot } from '../services/metahubPublicationSourceSnapshot'
 import { validateInterpretationNetworkSnapshotMetadata } from '../services/interpretationNetworkSnapshotValidation'
 import {
     validateMarketingSnapshotLayouts,
@@ -592,7 +593,8 @@ export function createPublicationsController(
             templateVersion: templateVersionLabel,
             runtimePolicy: {
                 workspaceMode: firstVersionWorkspaceMode
-            }
+            },
+            playCanvasMode: 'snapshot'
         })
 
         await attachLayoutsToSnapshot({ schemaService, snapshot, metahubId, userId })
@@ -605,7 +607,6 @@ export function createPublicationsController(
             'runtime'
         )
         alignPlayCanvasRuntimeManifestBindings(snapshot)
-        const snapshotHash = serializer.calculateHash(snapshot)
         const linkedApplicationSettings = getLinkedApplicationSettings(snapshot)
 
         const result = await runCommittedRlsTransaction(rootExec, accessToken, async (tx) => {
@@ -621,6 +622,9 @@ export function createPublicationsController(
             if (lockedMetahubRows.length === 0) {
                 throw new MetahubNotFoundError('Metahub', metahubId)
             }
+
+            const publicationSnapshot = await captureMetahubPublicationSourceSnapshot(tx, metahubId, userId, snapshot)
+            const snapshotHash = serializer.calculateHash(publicationSnapshot)
 
             const existingPublicationRows = await tx.query<{ id: string }>(
                 `SELECT id
@@ -690,12 +694,12 @@ export function createPublicationsController(
                         ? buildLocalizedContent(sanitizeLocalizedInput(versionDescription), versionDescriptionPrimaryLocale || 'en')
                         : null,
                 isActive: true,
-                snapshotJson: snapshot as unknown as Record<string, unknown>,
+                snapshotJson: publicationSnapshot as unknown as Record<string, unknown>,
                 snapshotHash,
                 branchId: effectiveBranchId,
                 userId
             })
-            await persistPlayCanvasPublicationManifestsInTransaction(tx, branch.schemaName, snapshot, userId)
+            await persistPlayCanvasPublicationManifestsInTransaction(tx, branch.schemaName, publicationSnapshot, userId)
 
             await tx.query('UPDATE metahubs.doc_publications SET active_version_id = $1 WHERE id = $2', [firstVersion.id, publication.id])
 
@@ -1459,7 +1463,8 @@ export function createPublicationsController(
             templateVersion: templateVersionLabel,
             runtimePolicy: {
                 workspaceMode: requestedWorkspaceMode
-            }
+            },
+            playCanvasMode: 'snapshot'
         })
 
         await attachLayoutsToSnapshot({ schemaService, snapshot, metahubId: metahubId ?? publication.metahubId, userId })
@@ -1472,8 +1477,6 @@ export function createPublicationsController(
             'runtime'
         )
         alignPlayCanvasRuntimeManifestBindings(snapshot)
-        const snapshotHash = serializer.calculateHash(snapshot)
-
         const runtimeLockKey = getPublicationSchemaSyncLockKey(publicationId)
         const runtimeLockAcquired = await acquirePoolAdvisoryLock(runtimeLockKey)
         if (!runtimeLockAcquired) {
@@ -1499,6 +1502,9 @@ export function createPublicationsController(
                     throw new MetahubNotFoundError('Publication', publicationId)
                 }
 
+                const snapshotForVersion = await captureMetahubPublicationSourceSnapshot(tx, metahubId, userId, snapshot)
+                const snapshotHash = serializer.calculateHash(snapshotForVersion)
+
                 const maxVersionNumber = await getMaxPublicationVersionNumber(tx, publicationId)
                 const nextVersionNumber = Math.max(maxVersionNumber, existingVersions[0]?.versionNumber ?? 0) + 1
                 const latestVersionRows = await tx.query<{ snapshot_hash: string | null }>(
@@ -1523,13 +1529,13 @@ export function createPublicationsController(
                         description && Object.keys(description).length > 0
                             ? buildLocalizedContent(sanitizeLocalizedInput(description), descriptionPrimaryLocale || 'en')
                             : null,
-                    snapshotJson: snapshot as unknown as Record<string, unknown>,
+                    snapshotJson: snapshotForVersion as unknown as Record<string, unknown>,
                     snapshotHash,
                     branchId: effectiveBranchId,
                     isActive: true,
                     userId
                 })
-                await persistPlayCanvasPublicationManifestsInTransaction(tx, branch.schemaName, snapshot, userId)
+                await persistPlayCanvasPublicationManifestsInTransaction(tx, branch.schemaName, snapshotForVersion, userId)
 
                 await tx.query('UPDATE metahubs.doc_publications SET active_version_id = $1 WHERE id = $2', [version.id, publicationId])
 

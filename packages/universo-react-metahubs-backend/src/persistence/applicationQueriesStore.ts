@@ -228,7 +228,8 @@ export async function createApplicationUser(
 export async function findConnectorsByApplicationId(exec: SqlQueryable, applicationId: string): Promise<ConnectorRow[]> {
     return exec.query<ConnectorRow>(
         `SELECT ${CONNECTOR_SELECT} FROM applications.obj_connectors
-         WHERE application_id = $1 AND ${activeAppRowCondition()}`,
+         WHERE application_id = $1 AND ${activeAppRowCondition()}
+         ORDER BY sort_order ASC, id ASC`,
         [applicationId]
     )
 }
@@ -275,7 +276,8 @@ export async function createConnector(
 export async function findConnectorPublications(exec: SqlQueryable, connectorId: string): Promise<ConnectorPublicationRow[]> {
     return exec.query<ConnectorPublicationRow>(
         `SELECT ${CONNECTOR_PUB_SELECT} FROM applications.rel_connector_publications
-         WHERE connector_id = $1 AND ${activeAppRowCondition()}`,
+         WHERE connector_id = $1 AND ${activeAppRowCondition()}
+         ORDER BY sort_order ASC, id ASC`,
         [connectorId]
     )
 }

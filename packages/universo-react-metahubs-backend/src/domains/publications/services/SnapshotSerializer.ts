@@ -132,12 +132,32 @@ export interface MetahubSnapshot {
     defaultLayoutId?: string | null
     /** Canonical application layouts and widgets are serialized in their scoped collections above. */
     runtimePolicy?: MetahubRuntimePolicySnapshot
+    /** Exact metahub source dependencies captured when this publication version was created. */
+    sourceGraph?: MetahubPublicationSourceSnapshot
+}
+
+export interface MetahubPublicationSourceSnapshot {
+    schemaVersion: 1
+    sourceId: string
+    namespace: string
+    owner: { kind: 'user'; id: string }
+    dependencies: Array<{
+        sourceId: string
+        namespace: string
+        sourceMetahubId: string
+        publicationId: string
+        publicationVersionId: string
+        snapshotHash: string
+        required: boolean
+    }>
 }
 
 export interface MetahubSettingSnapshot {
     key: string
     value: Record<string, unknown>
 }
+
+const TEMPLATE_PRESET_TOGGLES_SETTING_KEY = 'system.templatePresetToggles'
 
 interface MetahubLayoutSnapshotFields {
     id: string
@@ -766,7 +786,13 @@ export class SnapshotSerializer {
             : []
         const settings = this.settingsService
             ? (await this.settingsService.findAll(metahubId))
-                  .filter((setting) => typeof setting.key === 'string' && setting.value && typeof setting.value === 'object')
+                  .filter(
+                      (setting) =>
+                          typeof setting.key === 'string' &&
+                          setting.value &&
+                          typeof setting.value === 'object' &&
+                          (packageMode === 'metahub' || setting.key !== TEMPLATE_PRESET_TOGGLES_SETTING_KEY)
+                  )
                   .map<MetahubSettingSnapshot>((setting) => ({
                       key: setting.key,
                       value: setting.value as Record<string, unknown>

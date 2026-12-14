@@ -102,6 +102,42 @@ export {
 } from './templatesStore'
 export type { TemplateCatalogItem, TemplateListItem, CreateTemplateInput, CreateTemplateVersionInput } from './templatesStore'
 
+// Published metahub composition source dependencies
+export {
+    listMetahubSourceDependencies,
+    findMetahubSourceDependency,
+    hasMetahubSourceDependents,
+    createMetahubSourceDependency,
+    updateMetahubSourceDependency,
+    softDeleteMetahubSourceDependency,
+    insertMetahubSourceDependencyAudit,
+    lockMetahubSourceGraph,
+    withMetahubSourceGraphLock
+} from './metahubSourceDependenciesStore'
+export type {
+    MetahubSourceDependencyRow,
+    MetahubSourceDependencyInput,
+    MetahubSourceDependencyAuditInput,
+    MetahubSourceUpdatePolicy
+} from './metahubSourceDependenciesStore'
+
+// Exact publication origins for forked metahubs
+export {
+    createMetahubPublicationForkOrigin,
+    createMetahubPublicationForkOriginInTransaction,
+    findMetahubPublicationForkOrigin,
+    findMetahubPublicationForkOriginForUpdate,
+    lockMetahubPublicationForkUpdateBranch,
+    lockMetahubPublicationForkUpdateMetahub,
+    applyMetahubPublicationForkUpdateInTransaction
+} from './metahubPublicationForkOriginsStore'
+export type {
+    ApplyMetahubPublicationForkUpdateInput,
+    CreateMetahubPublicationForkOriginInput,
+    MetahubPublicationForkIdMaps,
+    MetahubPublicationForkOriginRow
+} from './metahubPublicationForkOriginsStore'
+
 export {
     upsertPackageRegistryItem,
     findPackageByNameVersion,

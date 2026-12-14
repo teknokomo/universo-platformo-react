@@ -4,6 +4,7 @@ import type { RateLimitRequestHandler } from 'express-rate-limit'
 import { createRateLimiters } from '@universo-react/utils/rate-limiting'
 import { createLogger } from '../utils/logger'
 import { createMetahubsRoutes } from './metahubs/routes/metahubsRoutes'
+import { createMetahubPublicationForkRoutes } from './metahubs/routes/metahubPublicationForkRoutes'
 import { createBranchesRoutes } from './branches/routes/branchesRoutes'
 import { createEntityComponentRoutes } from './entities/metadata/component/routes'
 import { createEntityRecordRoutes } from './entities/metadata/record/routes'
@@ -102,6 +103,9 @@ export function createMetahubsServiceRoutes(
 
     // Core metahubs CRUD
     router.use('/', createMetahubsRoutes(ensureAuth, getDbExecutor, read, write, csrfProtection, normalizeRuntimeManifestMetadata))
+
+    // Exact publication fork compare/update contract
+    router.use('/', createMetahubPublicationForkRoutes(ensureAuth, getDbExecutor, write, csrfProtection, normalizeRuntimeManifestMetadata))
 
     // Branches (metahub design-time branches)
     router.use('/', createBranchesRoutes(ensureAuth, getDbExecutor, read, write))
