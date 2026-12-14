@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { DbExecutor } from '@universo-react/utils'
 import { listApplicationConnectorPublicationLinks, type ApplicationConnectorPublicationLink } from '../../../persistence/connectorsStore'
 import { calculateCanonicalApplicationReleaseSnapshotHash } from '../../../services/applicationReleaseBundle'
@@ -18,10 +19,7 @@ jest.mock('../../../persistence/connectorsStore', () => ({
 }))
 
 const uuidV7For = (label: string): string => {
-    const bytes = Array.from({ length: 16 }, (_, index) => {
-        const current = label.charCodeAt(index % Math.max(label.length, 1))
-        return (current + index * 31 + label.length * 11) & 0xff
-    })
+    const bytes = Array.from(createHash('sha256').update(label).digest().subarray(0, 16))
     bytes[6] = (bytes[6]! & 0x0f) | 0x70
     bytes[8] = (bytes[8]! & 0x3f) | 0x80
     const hex = bytes.map((byte) => byte.toString(16).padStart(2, '0')).join('')
@@ -58,7 +56,7 @@ const createContext = (options: {
         sourceGraph: {
             schemaVersion: 1,
             sourceId: options.sourceId,
-            namespace: options.namespace ?? `metahub.${options.sourceId.replaceAll('-', '').slice(0, 20)}`,
+            namespace: options.namespace ?? `metahub.${options.sourceId.replaceAll('-', '')}`,
             owner: { kind: 'user', id: uuidV7For('owner') },
             dependencies: options.dependencies ?? []
         },

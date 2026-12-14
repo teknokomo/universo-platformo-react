@@ -273,6 +273,12 @@ export async function loadApplicationPublicationComposition(
             if (ancestorIds.includes(dependency.sourceId) || dependency.sourceId === sourceId) throw sourceGraphInvalid()
             const cachedNode = nodesBySourceId.get(dependency.sourceId)
             if (cachedNode) {
+                if (
+                    cachedNode.syncContext.publicationId !== dependency.publicationId ||
+                    cachedNode.syncContext.publicationVersionId !== dependency.publicationVersionId
+                ) {
+                    throw sourceGraphInvalid()
+                }
                 assertDependencyMatchesContext(dependency, cachedNode.sourceGraph, cachedNode.syncContext, cachedNode.snapshotHash)
                 await visitPublication(cachedNode.syncContext, null, dependency, [...ancestorIds, sourceId])
                 continue

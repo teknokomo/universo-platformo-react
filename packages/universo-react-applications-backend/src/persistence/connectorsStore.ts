@@ -35,6 +35,15 @@ export interface ConnectorLinkRecord {
     updatedAt: Date
 }
 
+export interface ApplicationConnectorPublicationLink extends ConnectorLinkRecord {
+    connectorSortOrder: number
+    connectorName?: VersionedLocalizedContent<string> | null
+    publicationName?: VersionedLocalizedContent<string> | null
+    metahubName?: VersionedLocalizedContent<string> | null
+    metahubCodename?: string | null
+    activePublicationVersionId?: string | null
+}
+
 export interface ConnectorPublicationListItem {
     id: string
     connectorId: string
@@ -427,6 +436,47 @@ export async function findFirstConnectorPublicationLinkByConnectorId(
     )
 
     return rows[0] ?? null
+}
+
+/** Lists every active publication source attached to an application in its declared connector/link order. */
+export async function listApplicationConnectorPublicationLinks(
+    executor: SqlQueryable,
+    applicationId: string
+): Promise<ApplicationConnectorPublicationLink[]> {
+    return executor.query<ApplicationConnectorPublicationLink>(
+        `
+        SELECT
+            cp.id,
+            cp.connector_id AS "connectorId",
+            cp.publication_id AS "publicationId",
+            cp.schema_options AS "schemaOptions",
+            cp.sort_order AS "sortOrder",
+            cp._upl_version AS "version",
+            cp._upl_created_at AS "createdAt",
+            cp._upl_updated_at AS "updatedAt",
+            c.sort_order AS "connectorSortOrder",
+            c.name AS "connectorName",
+            p.name AS "publicationName",
+            m.name AS "metahubName",
+            m.codename AS "metahubCodename",
+            p.active_version_id AS "activePublicationVersionId"
+        FROM applications.obj_connectors c
+        JOIN applications.rel_connector_publications cp
+          ON cp.connector_id = c.id
+         AND ${activeRowPredicate('cp')}
+        LEFT JOIN metahubs.doc_publications p
+          ON p.id = cp.publication_id
+         AND ${metahubActiveRowPredicate('p')}
+        LEFT JOIN metahubs.obj_metahubs m
+          ON m.id = p.metahub_id
+         AND ${metahubActiveRowPredicate('m')}
+        WHERE c.application_id = $1
+          AND ${activeRowPredicate('c')}
+        ORDER BY c.sort_order ASC, c.id ASC, cp.sort_order ASC, cp.id ASC
+        LIMIT 1001
+        `,
+        [applicationId]
+    )
 }
 
 export async function findConnectorPublicationLinkById(
