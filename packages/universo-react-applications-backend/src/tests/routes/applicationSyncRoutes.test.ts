@@ -721,6 +721,28 @@ describe('applicationSyncRoutes', () => {
         expect(mockAcquireAdvisoryLock).not.toHaveBeenCalled()
     })
 
+    it('rejects a client-supplied irreversible workspace acknowledgement timestamp', async () => {
+        const loadPublishedApplicationSyncContext = jest.fn().mockResolvedValue(baseSyncContext)
+        const app = buildApp(loadPublishedApplicationSyncContext)
+
+        const response = await request(app)
+            .post('/application/application-1/sync')
+            .send(
+                buildSyncRequestBody(baseSyncContext, {
+                    schemaOptions: {
+                        workspaceModeRequested: 'enabled',
+                        acknowledgedIrreversibleWorkspaceEnablementAt: '2026-12-14T00:00:00.000Z'
+                    }
+                })
+            )
+            .expect(400)
+
+        expect(response.body.error).toBe('Validation failed')
+        expect(mockAcquireAdvisoryLock).not.toHaveBeenCalled()
+        expect(loadPublishedApplicationSyncContext).not.toHaveBeenCalled()
+        expect(mockedCreateDDLServices).not.toHaveBeenCalled()
+    })
+
     it('rechecks the exact source lock immediately before applying schema changes', async () => {
         const link = {
             id: baseLinkId,
