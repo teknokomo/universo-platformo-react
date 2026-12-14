@@ -8,6 +8,7 @@ import {
     type SchemaSnapshot
 } from '@universo-react/schema-ddl'
 import { serialization } from '@universo-react/utils'
+import type { ApplicationPublicationCompositionLock } from '@universo-react/types'
 import type { PublishedApplicationSnapshot } from './applicationSyncContracts'
 import { resolveExecutablePayloadEntities } from './publishedApplicationSnapshotEntities'
 
@@ -24,6 +25,7 @@ export interface ApplicationReleaseBundleManifest {
     publicationId?: string | null
     publicationVersionId?: string | null
     snapshotHash: string
+    sourceCompositionLock: ApplicationPublicationCompositionLock | null
 }
 
 export interface ApplicationReleaseBundleExecutablePayload {
@@ -48,7 +50,7 @@ export interface ApplicationReleaseBundleIncrementalArtifact {
 
 export interface ApplicationReleaseBundle {
     kind: 'application_release_bundle'
-    bundleVersion: 1
+    bundleVersion: 2
     applicationKey: string
     releaseVersion: string
     manifest: ApplicationReleaseBundleManifest
@@ -59,7 +61,7 @@ export interface ApplicationReleaseBundle {
 
 export interface InstalledApplicationReleaseMetadata {
     kind: 'application_release_installation'
-    bundleVersion: 1
+    bundleVersion: 2
     sourceKind: ApplicationReleaseInstallSourceKind
     applicationKey: string
     releaseVersion: string
@@ -72,6 +74,7 @@ export interface InstalledApplicationReleaseMetadata {
     releaseSchemaSnapshot: SchemaSnapshot
     publicationId?: string | null
     publicationVersionId?: string | null
+    sourceCompositionLock?: ApplicationPublicationCompositionLock | null
 }
 
 export interface CreateApplicationReleaseBundleInput {
@@ -83,6 +86,7 @@ export interface CreateApplicationReleaseBundleInput {
     snapshotHash?: string | null
     publicationId?: string | null
     publicationVersionId?: string | null
+    sourceCompositionLock?: ApplicationPublicationCompositionLock | null
     previousReleaseVersion?: string | null
     previousSchemaSnapshot?: SchemaSnapshot | null
     generatedAt?: string
@@ -122,11 +126,13 @@ const buildBootstrapChecksumInput = (options: {
     applicationKey: string
     releaseVersion: string
     snapshotHash: string
+    sourceCompositionLock: ApplicationPublicationCompositionLock | null
     payload: ApplicationReleaseBundleExecutablePayload
 }): Record<string, unknown> => ({
     applicationKey: options.applicationKey,
     releaseVersion: options.releaseVersion,
     snapshotHash: options.snapshotHash,
+    sourceCompositionLock: options.sourceCompositionLock,
     bootstrap: options.payload
 })
 
@@ -134,6 +140,7 @@ const buildIncrementalChecksumInput = (options: {
     applicationKey: string
     releaseVersion: string
     snapshotHash: string
+    sourceCompositionLock: ApplicationPublicationCompositionLock | null
     fromVersion: string | null
     baseSchemaSnapshot: SchemaSnapshot | null
     diff: SchemaDiff
@@ -143,6 +150,7 @@ const buildIncrementalChecksumInput = (options: {
     fromVersion: options.fromVersion,
     toVersion: options.releaseVersion,
     snapshotHash: options.snapshotHash,
+    sourceCompositionLock: options.sourceCompositionLock,
     baseSchemaSnapshot: options.baseSchemaSnapshot,
     diff: options.diff,
     incrementalMigration: options.payload
@@ -223,7 +231,7 @@ export const createApplicationReleaseBundle = (input: CreateApplicationReleaseBu
 
     return {
         kind: 'application_release_bundle',
-        bundleVersion: 1,
+        bundleVersion: 2,
         applicationKey,
         releaseVersion,
         manifest: {
@@ -235,7 +243,8 @@ export const createApplicationReleaseBundle = (input: CreateApplicationReleaseBu
             applicationKey,
             publicationId: input.publicationId ?? null,
             publicationVersionId: input.publicationVersionId ?? null,
-            snapshotHash
+            snapshotHash,
+            sourceCompositionLock: input.sourceCompositionLock ?? null
         },
         snapshot: input.snapshot,
         bootstrap: {
@@ -245,6 +254,7 @@ export const createApplicationReleaseBundle = (input: CreateApplicationReleaseBu
                     applicationKey,
                     releaseVersion,
                     snapshotHash,
+                    sourceCompositionLock: input.sourceCompositionLock ?? null,
                     payload: executablePayload
                 })
             ),
@@ -260,6 +270,7 @@ export const createApplicationReleaseBundle = (input: CreateApplicationReleaseBu
                     applicationKey,
                     releaseVersion,
                     snapshotHash,
+                    sourceCompositionLock: input.sourceCompositionLock ?? null,
                     fromVersion: input.previousReleaseVersion ?? null,
                     baseSchemaSnapshot: incrementalBaseSchemaSnapshot,
                     diff: incrementalDiff,
@@ -293,6 +304,7 @@ export const validateApplicationReleaseBundleArtifacts = (bundle: ApplicationRel
             applicationKey: bundle.applicationKey,
             releaseVersion: bundle.releaseVersion,
             snapshotHash,
+            sourceCompositionLock: bundle.manifest.sourceCompositionLock ?? null,
             payload: expectedPayload
         })
     )
@@ -306,6 +318,7 @@ export const validateApplicationReleaseBundleArtifacts = (bundle: ApplicationRel
             applicationKey: bundle.applicationKey,
             releaseVersion: bundle.releaseVersion,
             snapshotHash,
+            sourceCompositionLock: bundle.manifest.sourceCompositionLock ?? null,
             fromVersion: bundle.incrementalMigration.fromVersion ?? null,
             baseSchemaSnapshot: bundle.incrementalMigration.baseSchemaSnapshot ?? null,
             diff: expectedIncrementalDiff,
@@ -344,5 +357,6 @@ export const buildInstalledReleaseMetadataFromBundle = (
     baseSchemaSnapshot: bundle.incrementalMigration.baseSchemaSnapshot ?? null,
     releaseSchemaSnapshot: bundle.incrementalMigration.payload.schemaSnapshot,
     publicationId: bundle.manifest.publicationId ?? null,
-    publicationVersionId: bundle.manifest.publicationVersionId ?? null
+    publicationVersionId: bundle.manifest.publicationVersionId ?? null,
+    sourceCompositionLock: bundle.manifest.sourceCompositionLock ?? null
 })

@@ -132,6 +132,7 @@ describe('theme appearance schema', () => {
         const parsed = themeAppearanceSchema.parse({ ...appearance, mode: undefined })
         expect(parsed.mode).toBe('system')
         expect(themeAppearanceSchema.parse(appearance)).toMatchObject(appearance)
+        expect(parseApplicationLayoutConfig('playcanvas', { appearance })).toMatchObject({ appearance })
     })
 
     it('keeps the draft (client) schema free of server-owned resolved', () => {

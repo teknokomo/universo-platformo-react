@@ -5,6 +5,7 @@ import type {
     ApplicationPackageDefinition,
     EnumerationValueDefinition,
     MetahubSnapshotVersionEnvelope,
+    PlayCanvasProjectSnapshotSection,
     VersionedLocalizedContent
 } from '@universo-react/types'
 import { normalizePublishedApplicationRuntimeSource } from './publishedApplicationRuntimeSnapshot'
@@ -79,6 +80,7 @@ export interface PublishedApplicationSnapshot {
 export interface PublishedApplicationSyncContext {
     publicationId: string
     publicationVersionId: string
+    publicationVersionNumber?: number
     snapshotHash: string | null
     snapshot: PublishedApplicationSnapshot
     entities: EntityDefinition[]
@@ -89,19 +91,30 @@ export type PublishedApplicationRuntimeSource = PublishedApplicationSyncContext
 
 export type LoadPublishedPublicationRuntimeSource = (
     executor: DbExecutor,
-    publicationId: string
+    publicationId: string,
+    publicationVersionId?: string,
+    userId?: string
 ) => Promise<PublishedApplicationRuntimeSource | null>
 
 export type LoadPublishedApplicationSyncContext = (
     executor: DbExecutor,
-    publicationId: string
+    publicationId: string,
+    publicationVersionId?: string,
+    userId?: string
 ) => Promise<PublishedApplicationSyncContext | null>
+
+/** Loads portable PlayCanvas authoring for a suite archive from the authorized source metahub. */
+export type LoadSuiteArchiveMetahubAuthoringSnapshot = (
+    executor: DbExecutor,
+    metahubId: string,
+    userId: string
+) => Promise<PlayCanvasProjectSnapshotSection | null>
 
 export function createLoadPublishedApplicationSyncContext(
     loadPublishedPublicationRuntimeSource: LoadPublishedPublicationRuntimeSource
 ): LoadPublishedApplicationSyncContext {
-    return async (executor, publicationId) => {
-        const source = await loadPublishedPublicationRuntimeSource(executor, publicationId)
+    return async (executor, publicationId, publicationVersionId, userId) => {
+        const source = await loadPublishedPublicationRuntimeSource(executor, publicationId, publicationVersionId, userId)
         return source ? normalizePublishedApplicationRuntimeSource(source) : null
     }
 }

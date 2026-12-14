@@ -513,7 +513,7 @@ const relationBuilderConfigSchema = z
 
 const emptyConfigSchema = z.object({}).strict()
 
-const playCanvasRuntimeManifestConfigSchema = z
+export const playCanvasRuntimeManifestConfigSchema = z
     .object({
         source: z.literal('publishedManifest'),
         projectId: z.string().uuid(),

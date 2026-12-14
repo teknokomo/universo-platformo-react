@@ -11,6 +11,36 @@ const createCodenameVlc = (primary: string, secondary?: string) => ({
 })
 
 describe('normalizePublicationSnapshotForHash', () => {
+    it('includes exact source dependency edges in the canonical publication snapshot', () => {
+        const dependency = {
+            sourceId: '019b0000-0000-7000-8000-000000000003',
+            namespace: 'metahub.shared',
+            sourceMetahubId: '019b0000-0000-7000-8000-000000000003',
+            publicationId: '019b0000-0000-7000-8000-000000000004',
+            publicationVersionId: '019b0000-0000-7000-8000-000000000005',
+            snapshotHash: 'a'.repeat(64),
+            required: true
+        }
+        const sourceGraph = {
+            schemaVersion: 1,
+            sourceId: '019b0000-0000-7000-8000-000000000001',
+            namespace: 'metahub.catalog',
+            owner: { kind: 'user', id: '019b0000-0000-7000-8000-000000000002' },
+            dependencies: [dependency]
+        }
+        const normalized = normalizePublicationSnapshotForHash({ entities: {}, sourceGraph })
+        const changedDependency = normalizePublicationSnapshotForHash({
+            entities: {},
+            sourceGraph: {
+                ...sourceGraph,
+                dependencies: [{ ...dependency, snapshotHash: 'b'.repeat(64) }]
+            }
+        })
+
+        expect(normalized.sourceGraph).toEqual(sourceGraph)
+        expect(changedDependency).not.toEqual(normalized)
+    })
+
     it('normalizes application and metahub snapshot variants into a stable structure', () => {
         const normalized = normalizePublicationSnapshotForHash({
             version: 1,

@@ -104,7 +104,7 @@ const application = {
     lastSyncedPublicationVersionId: publicationVersionId,
     installedReleaseMetadata: {
         kind: 'application_release_installation',
-        bundleVersion: 1,
+        bundleVersion: 2,
         sourceKind: 'publication',
         applicationKey: 'application',
         releaseVersion: 'release-1',
@@ -277,6 +277,27 @@ type EffectiveLayoutWidgetPrivate = EffectiveLayoutWidget & {
 }
 
 describe('effectiveLayoutResolver', () => {
+    it.each([1, 2])('accepts installed release metadata bundle version %s', async (bundleVersion) => {
+        mockFindApplication.mockResolvedValue({
+            ...application,
+            installedReleaseMetadata: {
+                ...application.installedReleaseMetadata,
+                bundleVersion
+            }
+        } as never)
+        mockListCandidates.mockResolvedValue([layoutRow()])
+        mockListWidgets.mockResolvedValue([widgetRow()])
+
+        const result = await resolveEffectiveLayoutStructureForRequest(
+            executor,
+            { applicationId, userId: 'member-user-id', role: 'member' },
+            resolverInput()
+        )
+
+        expect(result.status).toBe('ok')
+        expect(result.widgets).toHaveLength(1)
+    })
+
     it('resolves structural Dashboard layouts without loading widget runtime data', async () => {
         const runtimeDataSpy = jest.spyOn(runtimeWidgetData, 'resolveEffectiveWidgetRuntimeData').mockResolvedValue(new Map())
         mockListCandidates.mockResolvedValue([layoutRow()])

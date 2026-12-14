@@ -7,6 +7,7 @@ export interface PublicationSnapshotHashInput {
     version?: unknown
     versionEnvelope?: MetahubSnapshotVersionEnvelope
     metahubId?: unknown
+    sourceGraph?: unknown
     entityTypeDefinitions?: Record<string, unknown>
     entities?: Record<string, unknown>
     elements?: Record<string, unknown>
@@ -726,6 +727,7 @@ export const normalizePublicationSnapshotForHash = (
         version: snapshot.version,
         versionEnvelope: snapshot.versionEnvelope ?? options.defaultVersionEnvelope,
         metahubId: snapshot.metahubId,
+        ...(snapshot.sourceGraph === undefined ? {} : { sourceGraph: snapshot.sourceGraph }),
         entityTypeDefinitions,
         entities,
         elements,

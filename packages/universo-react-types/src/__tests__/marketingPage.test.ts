@@ -93,7 +93,7 @@ describe('marketing page contracts', () => {
     })
 
     it('keeps application template keys separate from metahub codenames', () => {
-        expect(APPLICATION_TEMPLATE_KEYS).toEqual(['dashboard', MARKETING_PAGE_TEMPLATE_KEY, 'messenger-app'])
+        expect(APPLICATION_TEMPLATE_KEYS).toEqual(['dashboard', MARKETING_PAGE_TEMPLATE_KEY, 'messenger-app', 'playcanvas'])
         expect(APPLICATION_TEMPLATE_REGISTRY['marketing-page']).toMatchObject({
             key: 'marketing-page',
             supportsDashboardWidgets: false,
