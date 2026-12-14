@@ -231,17 +231,7 @@ test('gate outputs are single-line and package gates execute validated argument 
     assert.deepEqual(calls, [
         [
             'pnpm',
-            [
-                '--filter',
-                '...@universo-react/types',
-                '--filter',
-                '@universo-react/types...',
-                '--filter',
-                '...@universo-react/utils',
-                '--filter',
-                '@universo-react/utils...',
-                'test'
-            ],
+            ['--filter', '...@universo-react/types...', '--filter', '...@universo-react/utils...', '--filter', '!.', 'test'],
             { stdio: 'inherit' }
         ]
     ])
