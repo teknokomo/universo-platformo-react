@@ -493,7 +493,10 @@ describe('platformMigrations', () => {
             'CreateRuntimeCommandReceipts1800000000400',
             'CreateRingoProvider1800000000410',
             'CreateRuntimeMmoommExplorationJournal1800000000420',
-            'CreateMetahubSourceDependencies1800000000430'
+            'CreateMetahubSourceDependencies1800000000430',
+            'CreateMetahubPublicationForkOrigins1800000000440',
+            'CreateRingoPolicyAndRetention1800000000450',
+            'CreateRingoPrivateSystemEvents1800000000460'
         ])
     })
 

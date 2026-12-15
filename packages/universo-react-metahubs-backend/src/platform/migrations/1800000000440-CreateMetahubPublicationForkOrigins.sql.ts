@@ -91,6 +91,22 @@ CREATE POLICY "Allow metahub managers to create publication fork origins"
     )
 `
         },
+        dropPolicy('Allow metahub managers to update publication fork origins'),
+        {
+            sql: `
+CREATE POLICY "Allow metahub managers to update publication fork origins"
+    ON metahubs.rel_metahub_publication_fork_origins
+    FOR UPDATE
+    USING (
+        ${managerMembershipSql('metahubs.rel_metahub_publication_fork_origins.fork_metahub_id')}
+        OR ${IS_SUPERUSER_SQL}
+    )
+    WITH CHECK (
+        ${managerMembershipSql('metahubs.rel_metahub_publication_fork_origins.fork_metahub_id')}
+        OR ${IS_SUPERUSER_SQL}
+    )
+`
+        },
         {
             sql: `
 REVOKE ALL ON TABLE metahubs.rel_metahub_publication_fork_origins FROM PUBLIC;
@@ -98,7 +114,7 @@ REVOKE ALL ON TABLE metahubs.rel_metahub_publication_fork_origins FROM anon;
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
-        GRANT SELECT, INSERT ON TABLE metahubs.rel_metahub_publication_fork_origins TO authenticated;
+        GRANT SELECT, INSERT, UPDATE ON TABLE metahubs.rel_metahub_publication_fork_origins TO authenticated;
     END IF;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
         GRANT ALL ON TABLE metahubs.rel_metahub_publication_fork_origins TO service_role;
@@ -108,6 +124,7 @@ END $$;
         }
     ],
     down: [
+        dropPolicy('Allow metahub managers to update publication fork origins'),
         dropPolicy('Allow metahub managers to create publication fork origins'),
         dropPolicy('Allow metahub managers to read publication fork origins'),
         { sql: 'DROP TABLE IF EXISTS metahubs.rel_metahub_publication_fork_origins' }

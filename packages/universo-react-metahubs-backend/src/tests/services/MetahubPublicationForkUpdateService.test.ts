@@ -172,7 +172,7 @@ beforeEach(() => {
     mockLockMetahubSourceGraph.mockResolvedValue(undefined)
     mockAcquireMetahubLayoutGraphLock.mockResolvedValue(undefined)
     mockFindPublicationById.mockResolvedValue({ id: ids.publication, metahubId: ids.source })
-    mockFindPublicationVersionById.mockImplementation(async (versionId: string) => ({
+    mockFindPublicationVersionById.mockImplementation(async (_executor: unknown, versionId: string) => ({
         id: versionId,
         publicationId: ids.publication
     }))

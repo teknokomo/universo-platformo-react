@@ -229,6 +229,16 @@ const statusOf = (error: unknown): number | undefined => {
     return typeof candidate.status === 'number' ? candidate.status : undefined
 }
 
+const canReadSourceMetadata = async (executor: DbExecutor, userId: string, sourceMetahubId: string): Promise<boolean> => {
+    try {
+        await ensureMetahubAccess(executor, userId, sourceMetahubId)
+        return true
+    } catch (error) {
+        if (statusOf(error) === 403) return false
+        throw error
+    }
+}
+
 export function createMetahubSourceDependenciesController(getDbExecutor: () => DbExecutor) {
     const getExecutor = (req: Request): DbExecutor => getRequestDbExecutor(req, getDbExecutor())
 
@@ -243,29 +253,51 @@ export function createMetahubSourceDependenciesController(getDbExecutor: () => D
             await ensureMetahubAccess(executor, userId, metahubId.data)
             const items = await listMetahubSourceDependencies(executor, metahubId.data)
             const availability = await Promise.all(
-                items.map(async (item) => ({
-                    item,
-                    sourceMetahub: await findMetahubById(executor, item.sourceMetahubId),
-                    publication: await findPublicationById(executor, item.publicationId),
-                    version: await findPublicationVersionById(executor, item.publicationVersionId)
-                }))
+                items.map(async (item) => {
+                    const canReadSource = await canReadSourceMetadata(executor, userId, item.sourceMetahubId)
+                    if (!canReadSource) return { item, sourceMetahub: null, publication: null, version: null, canReadSource }
+
+                    const [sourceMetahub, publication, version] = await Promise.all([
+                        findMetahubById(executor, item.sourceMetahubId),
+                        findPublicationById(executor, item.publicationId),
+                        findPublicationVersionById(executor, item.publicationVersionId)
+                    ])
+                    return { item, sourceMetahub, publication, version, canReadSource }
+                })
             )
 
             const listedItems = await Promise.all(
-                availability.map(async ({ item, sourceMetahub, publication, version }) => ({
-                    ...item,
-                    sourceName: sourceMetahub?.name ?? null,
-                    sourceCodename: sourceMetahub?.codename ?? null,
-                    publicationName: publication?.name ?? null,
-                    publicationVersionNumber: publication && version?.publicationId === publication.id ? version.versionNumber : null,
-                    latestPublicationVersionId: publication?.activeVersionId ?? null,
-                    latestPublicationVersionNumber:
-                        publication?.activeVersionId && publication.activeVersionId !== item.publicationVersionId
-                            ? (await findPublicationVersionById(executor, publication.activeVersionId))?.versionNumber ?? null
-                            : version?.versionNumber ?? null,
-                    hasUpdate: Boolean(publication?.activeVersionId && publication.activeVersionId !== item.publicationVersionId),
-                    availability: sourceMetahub && publication && version?.publicationId === publication.id ? 'available' : 'unavailable'
-                }))
+                availability.map(async ({ item, sourceMetahub, publication, version, canReadSource }) => {
+                    if (!canReadSource) {
+                        return {
+                            ...item,
+                            sourceName: null,
+                            sourceCodename: null,
+                            publicationName: null,
+                            publicationVersionNumber: null,
+                            latestPublicationVersionId: null,
+                            latestPublicationVersionNumber: null,
+                            hasUpdate: false,
+                            availability: 'unavailable'
+                        }
+                    }
+
+                    return {
+                        ...item,
+                        sourceName: sourceMetahub?.name ?? null,
+                        sourceCodename: sourceMetahub?.codename ?? null,
+                        publicationName: publication?.name ?? null,
+                        publicationVersionNumber: publication && version?.publicationId === publication.id ? version.versionNumber : null,
+                        latestPublicationVersionId: publication?.activeVersionId ?? null,
+                        latestPublicationVersionNumber:
+                            publication?.activeVersionId && publication.activeVersionId !== item.publicationVersionId
+                                ? (await findPublicationVersionById(executor, publication.activeVersionId))?.versionNumber ?? null
+                                : version?.versionNumber ?? null,
+                        hasUpdate: Boolean(publication?.activeVersionId && publication.activeVersionId !== item.publicationVersionId),
+                        availability:
+                            sourceMetahub && publication && version?.publicationId === publication.id ? 'available' : 'unavailable'
+                    }
+                })
             )
 
             return res.status(200).json({ items: listedItems })

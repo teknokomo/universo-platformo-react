@@ -327,3 +327,52 @@ describe('Metahub source dependency controller updates', () => {
         expect(mockUpdateMetahubSourceDependency).not.toHaveBeenCalled()
     })
 })
+
+describe('Metahub source dependency listing privacy', () => {
+    beforeEach(() => {
+        jest.clearAllMocks()
+        mockResolveUserId.mockReturnValue(actorId)
+        mockGetRequestDbExecutor.mockReturnValue(executor)
+        mockEnsureMetahubAccess.mockImplementation(async (_executor, _userId, requestedMetahubId) => {
+            if (requestedMetahubId === sourceMetahubId) {
+                throw Object.assign(new Error('Access denied'), { statusCode: 403 })
+            }
+        })
+        mockListMetahubSourceDependencies.mockResolvedValue([dependency])
+        mockFindMetahubById.mockResolvedValue({ id: sourceMetahubId, name: { en: 'Private source' }, codename: 'PrivateSource' })
+        mockFindPublicationById.mockResolvedValue({
+            id: publicationId,
+            name: { en: 'Private publication' },
+            activeVersionId: latestVersionId
+        })
+        mockFindPublicationVersionById.mockResolvedValue({
+            id: versionId,
+            publicationId,
+            versionNumber: 3
+        })
+    })
+
+    it('hides source and publication metadata when the caller cannot access the linked source', async () => {
+        const controller = createMetahubSourceDependenciesController(() => executor)
+        const response = makeResponse()
+
+        await controller.list({ params: { metahubId } } as any, response as any)
+
+        expect(response.statusCode).toBe(200)
+        expect(response.body.items).toEqual([
+            expect.objectContaining({
+                sourceName: null,
+                sourceCodename: null,
+                publicationName: null,
+                publicationVersionNumber: null,
+                latestPublicationVersionId: null,
+                latestPublicationVersionNumber: null,
+                hasUpdate: false,
+                availability: 'unavailable'
+            })
+        ])
+        expect(mockFindMetahubById).not.toHaveBeenCalled()
+        expect(mockFindPublicationById).not.toHaveBeenCalled()
+        expect(mockFindPublicationVersionById).not.toHaveBeenCalled()
+    })
+})

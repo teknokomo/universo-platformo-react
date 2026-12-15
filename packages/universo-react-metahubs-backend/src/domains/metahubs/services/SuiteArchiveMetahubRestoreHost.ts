@@ -437,7 +437,13 @@ const updateTargetSourceGraph = async (
 ): Promise<SuiteArchiveMetahubSourceTarget> => {
     const current = await readTargetPublicationSnapshot(executor, target)
     const snapshot = asRecord(current.snapshotJson)
-    if (!snapshot || snapshot.metahubId !== target.metahubId || snapshot.sourceGraph !== undefined) {
+    const currentSourceGraph = metahubPublicationSourceSnapshotSchema.safeParse(snapshot?.sourceGraph)
+    const canReplaceCurrentSourceGraph =
+        snapshot?.sourceGraph === undefined ||
+        (currentSourceGraph.success &&
+            currentSourceGraph.data.sourceId === target.metahubId &&
+            currentSourceGraph.data.dependencies.length === 0)
+    if (!snapshot || snapshot.metahubId !== target.metahubId || !canReplaceCurrentSourceGraph) {
         throw new Error('METAHUB_ARCHIVE_TARGET_SNAPSHOT_UNVERIFIED')
     }
     const updatedSnapshot = { ...snapshot, sourceGraph: graph }

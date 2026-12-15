@@ -23,6 +23,12 @@ describe('metahub publication fork origin migration', () => {
         expect(upSql).toContain("source_snapshot_hash ~ '^[a-f0-9]{64}$'")
         expect(upSql).toContain('ENABLE ROW LEVEL SECURITY')
         expect(upSql).toContain("mu.role IN ('owner', 'admin')")
+        expect(upSql).toContain('FOR UPDATE')
+        expect(upSql).toContain('WITH CHECK')
+        expect(upSql).toContain('GRANT SELECT, INSERT, UPDATE ON TABLE')
+        expect(createMetahubPublicationForkOriginsMigrationDefinition.down.map((statement) => statement.sql).join('\n')).toContain(
+            'Allow metahub managers to update publication fork origins'
+        )
         expect(createMetahubPublicationForkOriginsMigrationDefinition.down.map((statement) => statement.sql).join('\n')).toContain(
             'DROP TABLE'
         )
