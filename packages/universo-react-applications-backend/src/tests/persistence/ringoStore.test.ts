@@ -1,9 +1,11 @@
 import type { DbExecutor } from '@universo-react/utils'
 import {
+    RINGO_CONTRACT_VERSION,
     activateRingoProviderLink,
     addAuthorizedRingoParticipant,
     createRingoConversation,
     hasActiveRingoApplicationMembership,
+    isRevokedRingoParticipantSelfReplay,
     listRingoProviderCandidateApplications,
     listActiveRingoConsumerWorkspaceScopesForParticipant,
     listAuthorizedRingoConversations,
@@ -391,8 +393,19 @@ describe('Ringo provider-owned history persistence', () => {
         expect(sql).toContain('participant.revoked_at IS NULL')
         expect(sql).toContain('profiles.obj_profiles participant_profile')
         expect(sql).toContain('participant.user_id > $5::uuid')
+        expect(sql).toContain('l.contract_version = $9')
         expect(sql).toContain('LIMIT $8')
-        expect(parameters).toEqual([actorId, conversationId, consumerApplicationId, workspaceId, null, 'messaging.conversations', 'ru', 21])
+        expect(parameters).toEqual([
+            actorId,
+            conversationId,
+            consumerApplicationId,
+            workspaceId,
+            null,
+            'messaging.conversations',
+            'ru',
+            21,
+            RINGO_CONTRACT_VERSION
+        ])
     })
 
     it('adds an explicitly selected member of either authorized application idempotently', async () => {
@@ -420,6 +433,8 @@ describe('Ringo provider-owned history persistence', () => {
         expect(sql).toContain('last_read_sequence = CASE')
         expect(sql).toContain('revoked_at = NULL')
         expect(sql).toContain('FOR UPDATE OF membership')
+        expect(sql).toContain('consumer_link.contract_version = $9')
+        expect(parameters[8]).toBe(RINGO_CONTRACT_VERSION)
         expect(parameters.slice(0, 6)).toEqual([
             conversationId,
             consumerApplicationId,
@@ -446,13 +461,39 @@ describe('Ringo provider-owned history persistence', () => {
         expect(sql).toContain('c.created_by = $3')
         expect(sql).toContain('actor_participant.revoked_at IS NULL')
         expect(sql).not.toContain('DELETE FROM applications.rel_ringo_conversation_participants')
+        expect(sql).toContain('l.contract_version = $7')
         expect(parameters).toEqual([
             conversationId,
             consumerApplicationId,
             actorId,
             secondConsumerApplicationId,
             workspaceId,
-            'messaging.conversations'
+            'messaging.conversations',
+            RINGO_CONTRACT_VERSION
+        ])
+    })
+
+    it('binds the contract version when authorizing a revoked participant self-replay', async () => {
+        query.mockResolvedValueOnce([{ id: '019b0000-0000-7000-8000-000000000010' }])
+
+        await expect(
+            isRevokedRingoParticipantSelfReplay(executor, {
+                applicationId: consumerApplicationId,
+                actorId,
+                workspaceId,
+                conversationId
+            })
+        ).resolves.toBe(true)
+
+        const [sql, parameters] = query.mock.calls[0] as [string, unknown[]]
+        expect(sql).toContain('l.contract_version = $6')
+        expect(parameters).toEqual([
+            actorId,
+            consumerApplicationId,
+            conversationId,
+            workspaceId,
+            'messaging.conversations',
+            RINGO_CONTRACT_VERSION
         ])
     })
 

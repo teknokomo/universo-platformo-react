@@ -803,7 +803,7 @@ export async function listAuthorizedRingoParticipants(
                     AND l.provider_application_id = c.provider_application_id
                     AND l.access_state = 'active'
                     AND l.capability = $6
-                    AND l.contract_version = '${RINGO_CONTRACT_VERSION}'
+                    AND l.contract_version = $9
                     AND (l.consumer_workspace_id IS NULL OR l.consumer_workspace_id = $4::uuid)
                     AND l.provider_workspace_id IS NOT DISTINCT FROM c.workspace_id
               )
@@ -820,7 +820,8 @@ export async function listAuthorizedRingoParticipants(
             afterUserId,
             RINGO_CONVERSATION_CAPABILITY,
             scope.locale ?? 'en',
-            limit
+            limit,
+            RINGO_CONTRACT_VERSION
         ]
     )
 }
@@ -867,7 +868,7 @@ export async function addAuthorizedRingoParticipant(
                         AND l.provider_application_id = c.provider_application_id
                         AND l.access_state = 'active'
                         AND l.capability = $6
-                        AND l.contract_version = '${RINGO_CONTRACT_VERSION}'
+                        AND l.contract_version = $9
                         AND (l.consumer_workspace_id IS NULL OR l.consumer_workspace_id = $5::uuid)
                         AND l.provider_workspace_id IS NOT DISTINCT FROM c.workspace_id
                   )
@@ -906,7 +907,7 @@ export async function addAuthorizedRingoParticipant(
               AND membership._app_deleted = false
               AND consumer_link.access_state = 'active'
               AND consumer_link.capability = $6
-              AND consumer_link.contract_version = '${RINGO_CONTRACT_VERSION}'
+              AND consumer_link.contract_version = $9
             FOR UPDATE OF membership, consumer_link
         ), eligible_target AS (
             SELECT authorized.id AS conversation_id, $4::uuid AS user_id, authorized.last_sequence
@@ -960,7 +961,8 @@ export async function addAuthorizedRingoParticipant(
             scope.workspaceId,
             RINGO_CONVERSATION_CAPABILITY,
             generateUuidV7(),
-            scope.locale ?? 'en'
+            scope.locale ?? 'en',
+            RINGO_CONTRACT_VERSION
         ]
     )
     return rows[0] ?? null
@@ -1007,7 +1009,7 @@ export async function revokeAuthorizedRingoParticipant(
                     AND l.provider_application_id = c.provider_application_id
                     AND l.access_state = 'active'
                     AND l.capability = $6
-                    AND l.contract_version = '${RINGO_CONTRACT_VERSION}'
+                    AND l.contract_version = $7
                     AND (l.consumer_workspace_id IS NULL OR l.consumer_workspace_id = $5::uuid)
                     AND l.provider_workspace_id IS NOT DISTINCT FROM c.workspace_id
               )
@@ -1025,7 +1027,15 @@ export async function revokeAuthorizedRingoParticipant(
           )
         RETURNING target.id
         `,
-        [scope.conversationId, scope.applicationId, scope.actorId, participantUserId, scope.workspaceId, RINGO_CONVERSATION_CAPABILITY]
+        [
+            scope.conversationId,
+            scope.applicationId,
+            scope.actorId,
+            participantUserId,
+            scope.workspaceId,
+            RINGO_CONVERSATION_CAPABILITY,
+            RINGO_CONTRACT_VERSION
+        ]
     )
     return rows.length > 0
 }
@@ -1061,14 +1071,14 @@ export async function isRevokedRingoParticipantSelfReplay(executor: DbExecutor, 
                     AND l.provider_application_id = c.provider_application_id
                     AND l.access_state = 'active'
                     AND l.capability = $5
-                    AND l.contract_version = '${RINGO_CONTRACT_VERSION}'
+                    AND l.contract_version = $6
                     AND (l.consumer_workspace_id IS NULL OR l.consumer_workspace_id = $4::uuid)
                     AND l.provider_workspace_id IS NOT DISTINCT FROM c.workspace_id
               )
           )
         LIMIT 1
         `,
-        [scope.actorId, scope.applicationId, scope.conversationId, scope.workspaceId, RINGO_CONVERSATION_CAPABILITY]
+        [scope.actorId, scope.applicationId, scope.conversationId, scope.workspaceId, RINGO_CONVERSATION_CAPABILITY, RINGO_CONTRACT_VERSION]
     )
     return rows.length > 0
 }
