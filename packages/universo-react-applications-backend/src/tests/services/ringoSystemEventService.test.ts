@@ -19,8 +19,11 @@ const event = {
 
 const createExecutor = () => {
     const calls: Array<{ sql: string; parameters: unknown[] }> = []
+    const queryTransactionDepths: number[] = []
+    let transactionDepth = 0
     const executor = {
         query: jest.fn(async (sql: string, parameters: unknown[] = []) => {
+            queryTransactionDepths.push(transactionDepth)
             calls.push({ sql, parameters })
             if (sql.includes('SELECT id FROM applications.obj_ringo_conversations')) {
                 return [{ id: String(parameters[0]) }]
@@ -28,9 +31,18 @@ const createExecutor = () => {
             if (sql.includes('SET last_sequence = last_sequence + 1')) return [{ sequence: '1' }]
             if (sql.includes('INSERT INTO applications.obj_ringo_messages')) return [{ id: String(parameters[0]) }]
             return []
-        })
+        }),
+        transaction: jest.fn(async (callback: (transactionExecutor: DbExecutor) => Promise<unknown>) => {
+            transactionDepth += 1
+            try {
+                return await callback(executor as unknown as DbExecutor)
+            } finally {
+                transactionDepth -= 1
+            }
+        }),
+        isReleased: jest.fn(() => false)
     } as unknown as DbExecutor
-    return { executor, calls }
+    return { executor, calls, queryTransactionDepths }
 }
 
 describe('Ringo source-authored system events', () => {
@@ -51,7 +63,7 @@ describe('Ringo source-authored system events', () => {
                 providerWorkspaceId: null
             }
         ])
-        const { executor, calls } = createExecutor()
+        const { executor, calls, queryTransactionDepths } = createExecutor()
 
         await recordRingoSystemEvent(executor, {
             applicationId: consumerApplicationId,
@@ -73,6 +85,8 @@ describe('Ringo source-authored system events', () => {
             ['019b0000-0000-7000-8000-000000000022', null, recipientUserId]
         ])
         expect(calls.filter(({ sql }) => sql.includes('INSERT INTO applications.obj_ringo_messages'))).toHaveLength(3)
+        expect(executor.transaction).toHaveBeenCalledTimes(2)
+        expect(queryTransactionDepths.every((depth) => depth === 2)).toBe(true)
     })
 
     it('fails closed when the authorized fanout exceeds its bounded scope limit', async () => {

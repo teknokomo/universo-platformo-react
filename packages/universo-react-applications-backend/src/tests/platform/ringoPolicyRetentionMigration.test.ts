@@ -30,6 +30,7 @@ describe('Ringo policy and retention migration', () => {
 
         expect(rollbackSql).toContain('DROP TABLE IF EXISTS applications.obj_ringo_read_buckets')
         expect(rollbackSql).toContain('DROP TABLE IF EXISTS applications.obj_ringo_provider_policies')
+        expect(rollbackSql).toContain('CHECK (length(message_body) BETWEEN 0 AND 20000)')
         expect(rollbackSql).toContain('DROP COLUMN IF EXISTS retention_redacted_at')
     })
 })

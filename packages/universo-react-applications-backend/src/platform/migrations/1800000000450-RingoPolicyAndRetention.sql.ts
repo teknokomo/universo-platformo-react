@@ -204,7 +204,7 @@ export const createRingoPolicyAndRetentionMigrationDefinition: SqlMigrationDefin
         { sql: `DROP TABLE IF EXISTS applications.obj_ringo_provider_policies` },
         { sql: `ALTER TABLE applications.obj_ringo_messages DROP CONSTRAINT IF EXISTS ringo_messages_content_type_ck` },
         {
-            sql: `ALTER TABLE applications.obj_ringo_messages ADD CONSTRAINT ringo_messages_body_ck CHECK (length(message_body) BETWEEN 1 AND 20000)`
+            sql: `ALTER TABLE applications.obj_ringo_messages ADD CONSTRAINT ringo_messages_body_ck CHECK (length(message_body) BETWEEN 0 AND 20000)`
         },
         { sql: `DROP INDEX IF EXISTS applications.ringo_messages_retention_idx` },
         { sql: `ALTER TABLE applications.obj_ringo_messages DROP COLUMN IF EXISTS retention_redacted_at` }

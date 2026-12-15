@@ -1,6 +1,21 @@
 import { generateUuidV7, type DbExecutor } from '@universo-react/utils'
 import type { RingoAttachmentMediaType, RingoAttachmentUpload } from '../services/ringoMultipart'
 
+const RINGO_MESSAGE_RETENTION_CUTOFF_SQL = `
+    message.created_at >= now() - make_interval(days => COALESCE(
+        (
+            SELECT policy.retention_days
+            FROM applications.obj_ringo_provider_policies policy
+            JOIN applications.obj_ringo_conversations conversation
+              ON conversation.provider_application_id = policy.provider_application_id
+             AND policy.provider_workspace_id IS NOT DISTINCT FROM conversation.workspace_id
+            WHERE conversation.id = message.conversation_id
+            LIMIT 1
+        ),
+        90
+    ))
+`
+
 export interface RingoAttachmentMetadata {
     id: string
     fileName: string
@@ -71,6 +86,7 @@ export async function listAuthorizedRingoMessageAttachments(
         WHERE message.conversation_id = $1
           AND message.id = ANY($3::uuid[])
           AND message.retention_redacted_at IS NULL
+          AND ${RINGO_MESSAGE_RETENTION_CUTOFF_SQL}
         ORDER BY message.sequence ASC, attachment.id ASC
         `,
         [input.conversationId, input.actorId, [...input.messageIds]]
@@ -99,18 +115,7 @@ export async function findAuthorizedRingoAttachment(
         WHERE attachment.id = $1
           AND message.conversation_id = $2
           AND message.retention_redacted_at IS NULL
-          AND message.created_at >= now() - make_interval(days => COALESCE(
-              (
-                  SELECT policy.retention_days
-                  FROM applications.obj_ringo_provider_policies policy
-                  JOIN applications.obj_ringo_conversations conversation
-                    ON conversation.provider_application_id = policy.provider_application_id
-                   AND policy.provider_workspace_id IS NOT DISTINCT FROM conversation.workspace_id
-                  WHERE conversation.id = message.conversation_id
-                  LIMIT 1
-              ),
-              90
-          ))
+          AND ${RINGO_MESSAGE_RETENTION_CUTOFF_SQL}
         LIMIT 1
         `,
         [input.attachmentId, input.conversationId, input.actorId]
