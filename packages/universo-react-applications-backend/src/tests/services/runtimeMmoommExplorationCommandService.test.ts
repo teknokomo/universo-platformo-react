@@ -107,7 +107,7 @@ describe('MMOOMM exploration runtime commands', () => {
         mockedCreateDomainStore.mockReturnValue(domainStore)
         mockedCreateExplorationStore.mockReturnValue(explorationStore)
         mockedQueryRooms.mockResolvedValue([{ roomId: 'room-1', scopeId: context.runtimeScopeId }])
-        mockedRemoteRoomCall.mockResolvedValue({ position: { x: -249, y: 7, z: 274 }, stations: [] })
+        mockedRemoteRoomCall.mockResolvedValue({ shipId: ids.ship, position: { x: -249, y: 7, z: 274 }, stations: [] })
         ;(domainStore.findByField as jest.Mock).mockResolvedValue(makeShip())
         ;(domainStore.findById as jest.Mock).mockResolvedValue({ id: ids.world, version: 1, fields: { Code: 'SOL' } })
         explorationStoreMocks.consumeScanAttempt.mockResolvedValue({ allowed: true })

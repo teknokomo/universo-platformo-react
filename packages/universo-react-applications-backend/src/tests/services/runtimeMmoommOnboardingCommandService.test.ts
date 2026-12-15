@@ -496,6 +496,31 @@ describe('MMOOMM onboarding command persistence', () => {
         }
     })
 
+    it('fails closed when the existing ship cargo state is malformed', async () => {
+        const { store, profileRows, mutableShip } = makeStore({
+            shipOperationsState: makeShipOperationsState('{}', { CargoJson: '{invalid-json' })
+        })
+        const originalShipFields = { ...mutableShip.fields }
+
+        await expect(
+            executeMmoommOnboardingCommand({
+                store: store as unknown as Parameters<typeof executeMmoommOnboardingCommand>[0]['store'],
+                context,
+                policy: policy(),
+                command: command({}),
+                payload: {
+                    expectedRevision: 0,
+                    change: { type: 'select-start', avatarCode: 'robot-amber', shipModelCode: 'scout', worldCode: 'FRONTIER' }
+                },
+                nowMs: 1_000
+            })
+        ).rejects.toMatchObject({ statusCode: 409 })
+
+        expect(profileRows).toHaveLength(0)
+        expect(store.update).not.toHaveBeenCalled()
+        expect(mutableShip.fields).toEqual(originalShipFields)
+    })
+
     it('does not normalize ship operations after the ship has left its initial location', async () => {
         const { store, mutableShipOperationsState } = makeStore({
             shipFields: { WorldId: ids.frontier, ShipModelCode: 'scout', PositionX: 10 },

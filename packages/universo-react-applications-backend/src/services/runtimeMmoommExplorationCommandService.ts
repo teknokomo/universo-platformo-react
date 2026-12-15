@@ -40,6 +40,7 @@ const vectorSchema = z
     .strict()
 const participantContextSchema = z
     .object({
+        shipId: z.string().min(1).max(128).optional(),
         position: vectorSchema,
         stations: z.array(z.object({ id: z.string().min(1).max(128), position: vectorSchema }).strict()).max(256)
     })
