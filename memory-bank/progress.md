@@ -1,5 +1,13 @@
 # Progress Log
 
+## 2026-12-15: MMOOMM MVP Plus publication and final-archive closeout
+
+-   The fully exercised main21 suite candidate remains the acceptance baseline: `mmoomm-critical-20261214-main-21/suite-export.zip`, 756,038 bytes, SHA-256 `a572660011a1cad94d7ccd43966ef8eaa516f52f0c57c938ad3c1b949a816f97`. Its clean-target import passed 2/2 after the real `inspect -> preview -> explicit apply` path and proved the 24-application/24-metahub graph, full-window PlayCanvas/PCUI runtime, gameplay, two-user realtime/control isolation, reconnect/idempotency, Ringo attachment digest round-trip, localized read-only events, and responsive EN/RU light/dark desktop/tablet/mobile evidence.
+-   MMOOMM PR #5 is published at exact revision `c95ff97b747a6255fe6f99083449a6708743a584`; Contracts PR #4 is published at Ringo v2 revision `6bd33b10a2717ce5e5193296ed2f0b815de20116`. Platformo PR #945 is published through `d5c1ad370aa7460c7bf4f483f21df5b21a8b93c3`, including the late onboarding/economy hardening, Ringo runtime clients, PlayCanvas widget compatibility, clean-target proof, REST route documentation, and bilingual GitBook integration documentation.
+-   Late Platformo groups passed their focused tests/builds, targeted lint, Prettier, `git diff --check`, and staged OntoIndex `verify_diff` where applicable. Thermos/autoreview transport remains partially unavailable: repeated Codex reviews returned `UNAVAILABLE/ENGINE_TRANSPORT_ERROR`, and one Claude attempt timed out without findings. These infrastructure outcomes are not recorded as review PASS.
+-   The final handoff archive is intentionally still pending. The main21 ZIP predates the current MMOOMM exact pin, so the Main Sequence requires one fresh 24-application export from the current committed/pinned revisions, independent manifest/hash validation, a clean-target smoke of that exact file, and then the user handoff with checksum and pinned revisions.
+-   Unrelated dirty marketing-page screenshots and PlayCanvas Editor upgrade documentation remain outside this work and must stay untouched.
+
 ## 2026-11-30: Colyseus Schema single-runtime compatibility (R0.2)
 
 -   Pinned `@colyseus/schema@4.0.31` through the root PNPM override, explicit client/server wrapper dependencies and core-frontend Vite dedupe/prebundle. Frozen install and `pnpm why` confirm one version; SDK, core and direct imports resolve to the same physical module.
@@ -1374,3 +1382,18 @@ Product authoring, contracts, runtime and server policy now live in `universo-mm
 
 -   The `createKnexExecutor` post-commit boundary now preserves the successful transaction result when connection release or committed outcome hooks fail, and emits only sanitized error types/counts. The focused regression suite covers both failures; `pnpm --filter @universo-react/database test -- src/__tests__/knexExecutor.test.ts --runInBand` passed 37/37.
 -   OntoIndex `inspect`/`impact` for `createKnexExecutor` returned buffer-manager allocation errors (`risk: UNKNOWN`). The executor callers, commit/release/finalization order, and focused tests were manually traced; this is not graph-backed impact evidence.
+
+## 2026-12-11 — Ringo server-authored mission and organization events (RCP11e)
+
+-   Added a dedicated authorized provider-scope resolver for system events. It returns every distinct provider application/workspace pair available through active contract-v2 links for the source application, current workspace and recipient membership. A 101-row sentinel enforces a 100-stream fanout bound and fails closed rather than silently dropping authorized scopes.
+-   Mission completion and organization invitation acceptance write typed, idempotent private events through the request-scoped transaction. Standalone MUI and MMOOMM PCUI expose localized event text while preventing client sends and participant management on system streams.
+-   Verification: Ringo store/service suites 17/17; mission/organization callsites 9/9; applications-backend build; scoped ESLint, Prettier and `git diff --check` passed. The complete scoped Thermos autoreview passed (score 0.88, no actionable findings). OntoIndex impact remains UNKNOWN because its graph query failed with a buffer-pool allocation error.
+-   The imported-suite responsive/keyboard browser proof remains pending under RCP5/RCP16; the candidate archive contains an earlier trusted MMOOMM UI artifact. RCP11 as a whole remains open for contract publication, attachment parity, retention regression and the other listed gaps.
+
+## 2026-12-13 — Main14 clean-target MVP Plus acceptance
+
+-   Generated the exact-pin 24-application suite candidate `mmoomm-critical-20261213-main-14/suite-export.zip` (755,933 bytes, SHA-256 `84c13cba0adbcbf0cd2480e1d3360f9c04b696eb1c497249c5bae56242f6cd4c`) for MMOOMM revision `d74dd1143b3cae2624fe601585eba2db323f6adc`.
+-   The minimal local-Supabase Playwright wrapper passed 2/2 in 6.1 minutes. Clean-target inspect/preview/apply restored 24 apps, 24 metahubs, 25 publication links, one application link, 24 durable metahub mappings, 58 entity mappings, two PlayCanvas project/scene/checksum mappings, two runtime manifests and application-owned PlayCanvas layouts.
+-   The imported journey passed gameplay and canonical inventory assertions, second-user realtime movement/control and private-state isolation, reconnect/lease continuity, idempotent structure replay with one receipt and one delivered outbox event, cross-app Ringo messaging with an attachment downloaded and SHA-256 verified, and localized read-only mission/organization events. The target artifact is `target-run-d1230299735c.json`; wrapper cleanup removed 54 schemas and 3 auth users.
+-   A confirmed multipart bug was fixed by suppressing the shared JSON Content-Type for FormData; a conversation-selection assertion was corrected to open the conversation containing the persisted MMOOMM reply. The focused Ringo client suite passes 5/5, applications-frontend ESLint passes, `build:e2e` passes 39/39, Prettier and `git diff --check` pass. Runtime screenshots cover EN/RU, light/dark, desktop/tablet/mobile; desktop PlayCanvas/PCUI and standalone Ringo captures were inspected.
+-   MS1-MS11 are complete for this candidate. Scoped Platformo Thermos review, publication from reviewed commit groups, relevant documentation closeout, and the final archive/clean import from published revisions remain open. OntoIndex impact remains UNKNOWN because dirty overlay capture is refused and committed impact cannot allocate memory.
