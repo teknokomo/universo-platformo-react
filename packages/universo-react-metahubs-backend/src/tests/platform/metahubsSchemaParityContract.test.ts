@@ -1,4 +1,5 @@
 import {
+    createMetahubPublicationForkOriginsMigrationDefinition,
     createMetahubsSchemaMigrationDefinition,
     createMetahubSourceDependenciesMigrationDefinition,
     createThemePresetsMigrationDefinition,
@@ -43,11 +44,13 @@ describe('metahubs fixed-schema parity contract', () => {
             'AddMetahubPackageAuthoringSettings1800000000270',
             'CreatePlayCanvasEditorDocumentBackups1800000000280',
             'CreateThemePresets1800000000360',
-            'CreateMetahubSourceDependencies1800000000430'
+            'CreateMetahubSourceDependencies1800000000430',
+            'CreateMetahubPublicationForkOrigins1800000000440'
         ])
         expect(metahubsSystemAppDefinition.currentBusinessTables).toEqual(metahubsSystemAppDefinition.targetBusinessTables)
         expect(createThemePresetsMigrationDefinition.version).toBe('1800000000360')
         expect(createMetahubSourceDependenciesMigrationDefinition.version).toBe('1800000000430')
+        expect(createMetahubPublicationForkOriginsMigrationDefinition.version).toBe('1800000000440')
     })
 
     it('declares field-level metadata for metahubs business tables used by fixed-schema runtime', () => {
