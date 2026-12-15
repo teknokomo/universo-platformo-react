@@ -12,7 +12,7 @@ describe('runtime MMOOMM exploration journal platform migration', () => {
         expect(upSql).toContain('applications.obj_runtime_mmoomm_exploration_journal')
         expect(upSql).toContain("workspace_scope = 'global'")
         expect(upSql).toContain('UNIQUE (application_id, actor_id, workspace_scope)')
-        expect(normalizedUpSql).toContain('UNIQUE (application_id, actor_id, workspace_scope, world_code, site_code)')
+        expect(normalizedUpSql).toMatch(/UNIQUE \(\s*application_id,\s*actor_id,\s*workspace_scope,\s*world_code,\s*site_code\s*\)/u)
         expect(upSql).toContain('UNIQUE (operation_id)')
         expect(upSql).toContain('reward_experience INTEGER NOT NULL')
         expect(upSql).toContain('ENABLE ROW LEVEL SECURITY')

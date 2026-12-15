@@ -30,6 +30,15 @@ const context: MmoommRuntimeCommandContext = {
     runtimeScopeId: 'organization-invite-test'
 }
 
+const createEventExecutor = (): DbExecutor => {
+    const executor: DbExecutor = {
+        query: async <T = unknown>() => [] as T[],
+        transaction: async <T>(callback: (transaction: DbExecutor) => Promise<T>) => callback(executor),
+        isReleased: () => false
+    }
+    return executor
+}
+
 const row = (id: string, fields: Record<string, unknown>, version = 1): MmoommDomainRow => ({ id, fields, version })
 
 const snapshot: OrganizationState = {
@@ -127,7 +136,7 @@ describe('MMOOMM organization membership commands', () => {
         const runInvite = (userId: string) =>
             executeOrganizationMembershipCommand({
                 store,
-                executor: { query: jest.fn(async () => []) } as unknown as DbExecutor,
+                executor: createEventExecutor(),
                 context,
                 policy,
                 operationId: ids.operation,
@@ -234,7 +243,7 @@ describe('MMOOMM organization membership commands', () => {
 
         const result = await executeOrganizationMembershipCommand({
             store,
-            executor: { query: jest.fn(async () => []) } as unknown as DbExecutor,
+            executor: createEventExecutor(),
             context: inviteeContext,
             policy,
             operationId: ids.operation,

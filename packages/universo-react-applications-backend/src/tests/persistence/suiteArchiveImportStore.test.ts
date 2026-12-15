@@ -774,7 +774,7 @@ describe('suite archive import persistence', () => {
             firstApplicationId,
             secondApplicationId,
             'messaging.conversations',
-            '1',
+            '2',
             userId
         ])
     })

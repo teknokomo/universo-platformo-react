@@ -15,7 +15,7 @@ import {
 import { onboardingPayloadSchemas } from './runtimeMmoommOnboardingContract'
 import type { MmoommCommandPolicy } from './runtimeMmoommCommandPolicySelection'
 import type { MmoommRuntimeCommandContext, MmoommRuntimeCommandExecution, ParsedMmoommRuntimeCommand } from './runtimeMmoommCommandTypes'
-import { parseShipOperationsModels, parseShipOperationsState } from './runtimeMmoommShipOperationsData'
+import { parseShipOperationsCargoJson, parseShipOperationsModels, parseShipOperationsState } from './runtimeMmoommShipOperationsData'
 
 const PROFILE_OBJECT = 'MmoommPlayerProfile'
 const CATALOG_OBJECT = 'MmoommOnboardingCatalog'
@@ -245,6 +245,7 @@ const requireSchema = async (store: DomainStore): Promise<void> => {
                 ['ShipId', 'REF'],
                 ['OwnerUserId', 'STRING'],
                 ['ModelCode', 'STRING'],
+                ['CargoJson', 'STRING'],
                 ['FittingJson', 'STRING'],
                 ['PresetsJson', 'STRING'],
                 ['UpdatedAtMs', 'NUMBER']
@@ -460,7 +461,13 @@ const applyStartSelectionToUnusedShip = async (params: {
         ) {
             return commandUnavailable()
         }
-        if (Object.values(operationsState.fitting).some((itemCode) => itemCode !== null) || operationsState.presets.length > 0) {
+        const cargo = parseShipOperationsCargoJson(shipOperations.fields.CargoJson)
+        if (!cargo) return commandUnavailable()
+        if (
+            Object.keys(cargo).length > 0 ||
+            Object.values(operationsState.fitting).some((itemCode) => itemCode !== null) ||
+            operationsState.presets.length > 0
+        ) {
             throw new UpdateFailure(409, {
                 error: 'Starting choices are locked after ship operations have been configured',
                 code: 'RUNTIME_ONBOARDING_START_LOCKED'

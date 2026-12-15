@@ -18,6 +18,7 @@ const mockedQuery = matchMaker.query as unknown as jest.Mock
 const mockedRemoteRoomCall = matchMaker.remoteRoomCall as unknown as jest.Mock
 
 const FLIGHT_CONTEXT = {
+    shipId: '019b0000-0000-7000-8000-000000000006',
     position: { x: 10, y: 20, z: 30 },
     stations: [{ id: 'station-1', position: { x: 12, y: 20, z: 30 } }]
 }

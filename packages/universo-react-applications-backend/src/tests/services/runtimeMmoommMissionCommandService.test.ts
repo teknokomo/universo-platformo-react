@@ -4,6 +4,15 @@ import type { MmoommCommandPolicy } from '../../services/runtimeMmoommCommandPol
 import { OBJECTS } from '../../services/runtimeMmoommCommandSupport'
 import type { MmoommRuntimeCommandContext } from '../../services/runtimeMmoommCommandTypes'
 
+const createEventExecutor = (): DbExecutor => {
+    const executor: DbExecutor = {
+        query: async <T = unknown>() => [] as T[],
+        transaction: async <T>(callback: (transaction: DbExecutor) => Promise<T>) => callback(executor),
+        isReleased: () => false
+    }
+    return executor
+}
+
 describe('MMOOMM mission command payloads', () => {
     it('accepts only server-selected mission actions and codes', () => {
         expect(missionPayloadSchemas['mmoomm.mission.list'].safeParse({}).success).toBe(true)
@@ -299,7 +308,7 @@ describe('MMOOMM mission command payloads', () => {
             const execution = await executeMmoommMissionCommand({
                 store,
                 context,
-                executor: { query: jest.fn(async () => []) } as unknown as DbExecutor,
+                executor: createEventExecutor(),
                 policy: {} as MmoommCommandPolicy,
                 commandName: 'mmoomm.mission.refresh',
                 operationId,

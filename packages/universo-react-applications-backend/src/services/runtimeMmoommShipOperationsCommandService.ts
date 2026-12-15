@@ -655,20 +655,27 @@ export const executeMmoommShipOperationsCommand = async (input: {
             if (!ship) return failure('SHIP_NOT_FOUND', 404)
             shipId = ship.id.toLowerCase()
         }
+        const flightContext = await describeFlightContextForRuntimeScope(
+            input.context.applicationId,
+            input.context.actorId,
+            input.context.workspaceId,
+            input.context.runtimeScopeId
+        )
+        const flightPositionMatchesShip = flightContext?.shipId?.toLowerCase() === shipId
+        if (
+            (input.commandName === 'mmoomm.ship.inventory.transfer' ||
+                input.commandName === 'mmoomm.ship.fitting.apply' ||
+                input.commandName === 'mmoomm.ship.fitting.preset.apply') &&
+            !flightPositionMatchesShip
+        ) {
+            return failure('STATION_OUT_OF_RANGE')
+        }
         const runtime = await buildRuntime({
             store,
             inventoryContext,
             shipId,
             actorId: input.context.actorId,
-            flightPosition:
-                (
-                    await describeFlightContextForRuntimeScope(
-                        input.context.applicationId,
-                        input.context.actorId,
-                        input.context.workspaceId,
-                        input.context.runtimeScopeId
-                    )
-                )?.position ?? null,
+            flightPosition: flightPositionMatchesShip ? flightContext.position : null,
             operationId: input.operationId,
             nowMs,
             initializeJournal:

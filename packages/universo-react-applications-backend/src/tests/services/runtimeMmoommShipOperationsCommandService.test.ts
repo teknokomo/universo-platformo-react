@@ -45,6 +45,7 @@ const ids = {
     unfitOperation: '019b0000-0000-7000-8000-000000000014',
     world: '019b0000-0000-7000-8000-000000000005',
     ship: '019b0000-0000-7000-8000-000000000006',
+    otherShip: '019b0000-0000-7000-8000-000000000016',
     station: '019b0000-0000-7000-8000-000000000007',
     state: '019b0000-0000-7000-8000-000000000008'
 } as const
@@ -270,7 +271,7 @@ describe('MMOOMM ship inventory and fitting commands', () => {
         persistedStationState = null
         mockedCreateDomain.mockReturnValue(domain)
         mockedCreateStore.mockReturnValue(operationsStore)
-        mockedDescribeFlight.mockResolvedValue({ position: { x: 0, y: 0, z: 0 }, stations: [] })
+        mockedDescribeFlight.mockResolvedValue({ shipId: ids.ship, position: { x: 0, y: 0, z: 0 }, stations: [] })
         ;(domain.findByField as jest.Mock).mockReset()
         ;(domain.insert as jest.Mock).mockReset()
         ;(domain.lockAdvisory as jest.Mock).mockReset().mockResolvedValue(undefined)
@@ -360,7 +361,7 @@ describe('MMOOMM ship inventory and fitting commands', () => {
             PositionZ: 0
         })
         ;(operationsStore.listStationsForWorld as jest.Mock).mockResolvedValue([stationAtLivePosition])
-        mockedDescribeFlight.mockResolvedValue({ position: { x: 50, y: 0, z: 0 }, stations: [] })
+        mockedDescribeFlight.mockResolvedValue({ shipId: ids.ship, position: { x: 50, y: 0, z: 0 }, stations: [] })
 
         const liveSnapshot = await run('mmoomm.ship.operations.snapshot', { shipId: ids.ship })
         expect(liveSnapshot.response).toMatchObject({
@@ -380,6 +381,47 @@ describe('MMOOMM ship inventory and fitting commands', () => {
             })
         ).rejects.toMatchObject({ body: { code: 'RUNTIME_SHIP_OPERATIONS_STATION_OUT_OF_RANGE' } })
         expect(operationsStore.updateShipState).not.toHaveBeenCalled()
+    })
+
+    it('does not use another controlled ship position to authorize station access', async () => {
+        const stationAtLivePosition = row(ids.station, {
+            ...stationRow.fields,
+            PositionX: 50,
+            PositionY: 0,
+            PositionZ: 0
+        })
+        ;(operationsStore.listStationsForWorld as jest.Mock).mockResolvedValue([stationAtLivePosition])
+        mockedDescribeFlight.mockResolvedValue({ shipId: ids.otherShip, position: { x: 50, y: 0, z: 0 }, stations: [] })
+
+        const snapshot = await run('mmoomm.ship.operations.snapshot', { shipId: ids.ship })
+        expect(snapshot.response).toMatchObject({ result: { kind: 'snapshot', snapshot: { nearbyStations: [] } } })
+        ;(operationsStore.updateShipState as jest.Mock).mockClear()
+        ;(operationsStore.appendJournal as jest.Mock).mockClear()
+        ;(operationsStore.insertStationState as jest.Mock).mockClear()
+        ;(operationsStore.updateStationState as jest.Mock).mockClear()
+
+        const stationMutations = [
+            {
+                command: 'mmoomm.ship.inventory.transfer' as const,
+                payload: { shipId: ids.ship, stationId: ids.station, direction: 'to_ship', itemCode: 'ORE', quantity: 1 }
+            },
+            {
+                command: 'mmoomm.ship.fitting.apply' as const,
+                payload: { shipId: ids.ship, assignments: [{ slotCode: 'high-1', itemCode: null }] }
+            },
+            { command: 'mmoomm.ship.fitting.preset.apply' as const, payload: { shipId: ids.ship, presetId: ids.operation } }
+        ]
+        for (const { command, payload } of stationMutations) {
+            await expect(run(command, payload)).rejects.toMatchObject({
+                body: { code: 'RUNTIME_SHIP_OPERATIONS_STATION_OUT_OF_RANGE' }
+            })
+        }
+
+        expect(operationsStore.updateShipState).not.toHaveBeenCalled()
+        expect(operationsStore.appendJournal).not.toHaveBeenCalled()
+        expect(operationsStore.insertStationState).not.toHaveBeenCalled()
+        expect(operationsStore.updateStationState).not.toHaveBeenCalled()
+        expect(appendRuntimeMmoommInventoryMovement).not.toHaveBeenCalled()
     })
 
     it('resolves an omitted ship ID from the authenticated actor and does not bootstrap a ship for mutations', async () => {

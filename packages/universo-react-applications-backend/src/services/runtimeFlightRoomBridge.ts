@@ -9,6 +9,7 @@ export interface FlightStationTarget {
 }
 
 export interface FlightContext {
+    shipId?: string
     position: { x: number; y: number; z: number }
     stations: FlightStationTarget[]
 }
@@ -23,6 +24,7 @@ const flightVectorSchema = z
     .strict()
 const flightContextSchema = z
     .object({
+        shipId: z.string().min(1).max(128).optional(),
         position: flightVectorSchema,
         stations: z
             .array(
@@ -78,7 +80,7 @@ export async function describeFlightContext(
     return null
 }
 
-/** Resolves position only from the unique live room selected by the authenticated runtime scope. */
+/** Resolves the controlled ship and its position from the unique live room selected by the authenticated runtime scope. */
 export async function describeFlightContextForRuntimeScope(
     applicationId: string,
     userId: string,
