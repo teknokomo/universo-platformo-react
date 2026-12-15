@@ -118,8 +118,13 @@ const requestSchema = z
     })
     .strict()
 
-export const createMmoommBrowserActivityClient = (options: { applicationId: string; widgetId: string }): MmoommBrowserActivityClient => {
+export const createMmoommBrowserActivityClient = (options: {
+    applicationId: string
+    workspaceId: string | null
+    widgetId: string
+}): MmoommBrowserActivityClient => {
     const applicationId = uuidV7Schema.parse(options.applicationId)
+    const workspaceId = options.workspaceId === null ? null : uuidV7Schema.parse(options.workspaceId)
     const widgetId = uuidV7Schema.parse(options.widgetId)
     const requests = new Set<AbortController>()
     let disposed = false
@@ -143,6 +148,7 @@ export const createMmoommBrowserActivityClient = (options: { applicationId: stri
                         path: '/mmoomm/activity',
                         query: {
                             widgetId,
+                            ...(workspaceId ? { workspaceId } : {}),
                             filter: request.filter,
                             ...(request.cursor !== undefined ? { cursor: request.cursor } : {})
                         }

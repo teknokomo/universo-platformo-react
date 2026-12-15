@@ -83,13 +83,21 @@ describe('runtime MMOOMM activity controller', () => {
         })
     })
 
-    it('derives actor/workspace from authenticated host context and returns only safe localized event data', async () => {
-        const request = createRequest()
+    it('derives actor from authenticated host context, accepts the selected workspace and returns only safe localized event data', async () => {
+        const request = createRequest({ widgetId: WIDGET_ID, workspaceId: WORKSPACE_ID, filter: 'missions' })
         const response = createResponse()
         const requestExecutorFactory = jest.fn(() => executor)
 
         await createRuntimeMmoommActivityController(() => executor, requestExecutorFactory).list(request, response)
 
+        expect(mockResolveRuntimeSchema).toHaveBeenCalledWith(
+            expect.any(Function),
+            expect.any(Function),
+            request,
+            response,
+            APPLICATION_ID,
+            WORKSPACE_ID
+        )
         expect(requestExecutorFactory).toHaveBeenCalledWith(request)
         expect(mockCreateStore.mock.results[0]?.value.listPage).toHaveBeenCalledWith({
             scope: { applicationId: APPLICATION_ID, actorId: ACTOR_ID, workspaceId: WORKSPACE_ID },
@@ -107,12 +115,12 @@ describe('runtime MMOOMM activity controller', () => {
         expect(JSON.stringify(payload)).not.toContain(OPERATION_ID)
     })
 
-    it('rejects client-supplied actor or workspace scope before querying the store', async () => {
+    it('rejects client-supplied actor scope before querying the store', async () => {
         const response = createResponse()
         await createRuntimeMmoommActivityController(
             () => executor,
             () => executor
-        ).list(createRequest({ widgetId: WIDGET_ID, filter: 'missions', actorId: ACTOR_ID, workspaceId: WORKSPACE_ID }), response)
+        ).list(createRequest({ widgetId: WIDGET_ID, filter: 'missions', actorId: ACTOR_ID }), response)
 
         expect(response.status).toHaveBeenCalledWith(400)
         expect(mockCreateStore).not.toHaveBeenCalled()

@@ -518,7 +518,14 @@ export class RingoService {
                     actorId: input.actorId,
                     messageIds: [existing.id]
                 })
-                return { ...toPublicMessage(existing, input.actorId, attachments), idempotentReplay: true }
+                return {
+                    ...toPublicMessage(
+                        existing,
+                        input.actorId,
+                        attachments.map(({ messageId: _messageId, ...metadata }) => metadata)
+                    ),
+                    idempotentReplay: true
+                }
             }
 
             if (input.content.length > policy.maxMessageCharacters) {

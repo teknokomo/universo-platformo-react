@@ -14,6 +14,7 @@ type RequestExecutorFactory = (req: Request) => DbExecutor
 const querySchema = z
     .object({
         widgetId: uuidV7Schema,
+        workspaceId: uuidV7Schema.optional(),
         filter: z.enum(MMOOMM_ACTIVITY_FILTERS).optional().default('all'),
         cursor: z.string().min(1).max(256).optional()
     })
@@ -34,7 +35,7 @@ export const createRuntimeMmoommActivityController = (getDbExecutor: () => DbExe
         if (!parsedQuery.success) return failure(res, 400, 'MMOOMM_ACTIVITY_INVALID', 'The activity request is invalid.')
 
         const applicationId = applicationIdInput.toLowerCase()
-        const context = await resolveRuntimeSchema(getDbExecutor, query, req, res, applicationId)
+        const context = await resolveRuntimeSchema(getDbExecutor, query, req, res, applicationId, parsedQuery.data.workspaceId)
         if (!context) return
         if (!context.userId) return failure(res, 401, 'MMOOMM_ACTIVITY_UNAUTHORIZED', 'Sign in to view activity.')
 

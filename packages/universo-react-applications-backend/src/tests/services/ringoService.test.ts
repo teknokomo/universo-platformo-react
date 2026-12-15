@@ -346,7 +346,16 @@ describe('RingoService', () => {
                     requestFingerprint: attachmentFingerprint(content, attachment)
                 }
             ])
-            .mockResolvedValueOnce([])
+            .mockResolvedValueOnce([
+                {
+                    id: '019b0000-0000-7000-8000-000000000306',
+                    messageId: '019b0000-0000-7000-8000-000000000006',
+                    fileName: attachment.fileName,
+                    mediaType: attachment.mediaType,
+                    byteSize: attachment.byteSize,
+                    sha256: attachment.sha256
+                }
+            ])
 
         const result = await new RingoService(executor).sendMessage({
             applicationId,
@@ -358,7 +367,20 @@ describe('RingoService', () => {
             attachment
         })
 
-        expect(result).toMatchObject({ sequence: '7', idempotentReplay: true })
+        expect(result).toMatchObject({
+            sequence: '7',
+            idempotentReplay: true,
+            attachments: [
+                {
+                    id: '019b0000-0000-7000-8000-000000000306',
+                    fileName: attachment.fileName,
+                    mediaType: attachment.mediaType,
+                    byteSize: attachment.byteSize,
+                    sha256: attachment.sha256
+                }
+            ]
+        })
+        expect(result.attachments[0]).not.toHaveProperty('messageId')
         expect(query).toHaveBeenCalledTimes(6)
         expect(query.mock.calls.some(([sql]) => String(sql).includes('SET last_sequence = last_sequence + 1'))).toBe(false)
     })

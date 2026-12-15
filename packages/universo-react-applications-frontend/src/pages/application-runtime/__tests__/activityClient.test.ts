@@ -11,16 +11,17 @@ import { createMmoommBrowserActivityClient } from '../activityClient'
 const applicationId = '019b0000-0000-7000-8000-000000000001'
 const widgetId = '019b0000-0000-7000-8000-000000000002'
 const operationId = '019b0000-0000-7000-8000-000000000003'
+const workspaceId = '019b0000-0000-7000-8000-000000000004'
 
 afterEach(() => requestMock.mockReset())
 
 describe('MMOOMM activity host client', () => {
-    it('requests a bounded filter page without sending actor or workspace identity', async () => {
+    it('requests a bounded filter page for the selected workspace without sending actor identity', async () => {
         requestMock.mockResolvedValueOnce({
             items: [{ type: 'missionAccepted', occurredAtMs: 1_796_487_600_123, navigationHint: 'missions' }],
             nextCursor: null
         })
-        const client = createMmoommBrowserActivityClient({ applicationId, widgetId })
+        const client = createMmoommBrowserActivityClient({ applicationId, workspaceId, widgetId })
 
         await expect(client.listPage({ filter: 'missions' })).resolves.toEqual({
             items: [{ type: 'missionAccepted', occurredAtMs: 1_796_487_600_123, navigationHint: 'missions' }],
@@ -32,19 +33,18 @@ describe('MMOOMM activity host client', () => {
             {
                 method: 'GET',
                 path: '/mmoomm/activity',
-                query: { widgetId, filter: 'missions' }
+                query: { widgetId, workspaceId, filter: 'missions' }
             },
             expect.any(AbortSignal)
         )
         const serializedRequest = JSON.stringify(requestMock.mock.calls[0]?.[2])
         expect(serializedRequest).not.toContain('actorId')
-        expect(serializedRequest).not.toContain('workspaceId')
         expect(serializedRequest).not.toContain(operationId)
         client.dispose()
     })
 
     it('rejects unknown event types, extra identity fields and malformed cursors', async () => {
-        const client = createMmoommBrowserActivityClient({ applicationId, widgetId })
+        const client = createMmoommBrowserActivityClient({ applicationId, workspaceId: null, widgetId })
         requestMock.mockResolvedValueOnce({
             items: [{ type: 'mmoomm.private-event', occurredAtMs: 1_796_487_600_123, navigationHint: 'missions' }],
             nextCursor: null
@@ -63,7 +63,7 @@ describe('MMOOMM activity host client', () => {
             signal = requestSignal
             return new Promise(() => undefined)
         })
-        const client = createMmoommBrowserActivityClient({ applicationId, widgetId })
+        const client = createMmoommBrowserActivityClient({ applicationId, workspaceId: null, widgetId })
         void client.listPage({ filter: 'all' })
         client.dispose()
 

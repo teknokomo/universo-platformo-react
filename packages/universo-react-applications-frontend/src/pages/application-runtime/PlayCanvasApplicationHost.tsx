@@ -512,7 +512,11 @@ export function PlayCanvasApplicationHost({
             shipIntegrityClient = null
         }
         try {
-            activityClient = createMmoommBrowserActivityClient({ applicationId, widgetId: runtimeManifest.widgetId })
+            activityClient = createMmoommBrowserActivityClient({
+                applicationId,
+                workspaceId: currentWorkspaceId,
+                widgetId: runtimeManifest.widgetId
+            })
         } catch {
             activityClient = null
         }
