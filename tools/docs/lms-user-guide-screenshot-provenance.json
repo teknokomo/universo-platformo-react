@@ -1,8 +1,8 @@
 {
     "version": 1,
-    "generatedAt": "2026-11-01T20:25:55.532Z",
+    "generatedAt": "2026-12-15T06:54:44.070Z",
     "generator": "tools/testing/e2e/specs/generators/docs-lms-user-guide-screenshots.spec.ts",
-    "generatorSha256": "fd3f8201a5a0339e3e8135ceced490dd531af9bd7653ef084544d601f67cc805",
+    "generatorSha256": "7eaa5ee9a34bee502359bec85617631caaee38d409ec8ffedb08177e0938da36",
     "manifest": "tools/docs/lms-user-guide-screenshot-manifest.json",
     "manifestSha256": "a1c634aa0ccf64706977cc7c349eb94f158d0338b47ef35dbbbb1db72631cd29",
     "viewport": {
@@ -2513,7 +2513,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/dashboard-overview.png",
-            "sha256": "291987510e38101addab818554eecbc80301de3175a18363121a3861458ae96a",
+            "sha256": "e5591e72aba57bfd971ce2fe86c143bb68d51366530b12a78b0fbceb3fc18a8d",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2522,7 +2522,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/dashboard-overview-step-1.png",
-            "sha256": "d456ac50053538c1c5da4b8009c83726d43096cbd85dd1491725a8ad5618b956",
+            "sha256": "122845567f71d164d9c739702e0643d9f8b2cfa898a4b723151fe386f1641289",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2531,7 +2531,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/dashboard-overview-step-2.png",
-            "sha256": "004a5509d54a356c9abc3570c7d9decc60a6950e5f671a059ed54f126026ffe7",
+            "sha256": "74722cefc5917d9a755df7086216aa14ce29475f418476a348648df1f8960ede",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2540,7 +2540,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/dashboard-overview-step-3.png",
-            "sha256": "d77ed55922f0c137319e9173ea0a0762393bec1ac2aece13360eb1b77f47a232",
+            "sha256": "067fc84e9485e50508199f407fe9b3455a48e597afeab2b587c010c2e0c3689e",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2549,7 +2549,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/dashboard-overview-step-4.png",
-            "sha256": "227799d7310fc70aecc795803e8e4fac98c5c08b534ff19c28d8849333d46e3f",
+            "sha256": "5f1079b7759c4f739d28ac973414b5a43ff0c7cae5f5ca7b95176f2f501b84aa",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2558,7 +2558,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/getting-around.png",
-            "sha256": "af6023c79f40db0f1fb0b9fddf0d400f23bf463962fb2fc12e386ffe6588667e",
+            "sha256": "253a84fbee6b0cadd2bba65b7c1b081873567576c438e936ae34f2d8fca74572",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2567,7 +2567,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/getting-around-step-1.png",
-            "sha256": "df150f8baf1d3805d8222c4203af139529baf35239cffee95c2b05a898d05cc5",
+            "sha256": "48eefe0f38b46b3c189ddd1327d5bfbf94881930dab160a3007b0f9d4f513264",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2576,7 +2576,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/getting-around-step-2.png",
-            "sha256": "74fb50a2409e5ef8b3033066d52771a6240e1ad3ff8ade1b2f9d0866770ea606",
+            "sha256": "219b0af13a38a3867fe5f4858dd48dbbc18cb5e706f8ee6ffd5766298f9ea2f5",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2585,7 +2585,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/getting-around-step-3.png",
-            "sha256": "81a47be2220efb6065e898e7e05df977610de0c1f70dae353729c035c9ad31f3",
+            "sha256": "d3d9e0530b5139c374ca154f78bdb18ec3c02b96f181aa90e1a3c1db9bbd676d",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2594,7 +2594,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/getting-around-step-4.png",
-            "sha256": "d8440d50c8e23e6fa6012022c3aca610afd1328737d8099ebe255ca716e6c07d",
+            "sha256": "f2d660986cdc998cdb44e68b1129e9e366ae92be0859c8a39ce9a23db30aa2e8",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2603,7 +2603,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/getting-around-step-5.png",
-            "sha256": "ce95b046f014beec0516e0eac3beceed8094507bb1ba619aacdc1c241b137a92",
+            "sha256": "09a3c64bc5335339c803409dbcc908975e576a0c8086060a1243e98f90620dce",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2612,7 +2612,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/learning-content-library.png",
-            "sha256": "4ac88d546d202ddf4c94983d11624139bcaf1c7294b5192799a7adadf6b79085",
+            "sha256": "710c0f6f945ce2acf2307c40d0135142a3bdcce0439369b72a1bc2a593276942",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2621,7 +2621,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/learning-content-library-step-1.png",
-            "sha256": "97a33fde03f0dcc209e0d98427aacbf77440311ba54446b6e1c354f13d49f219",
+            "sha256": "1555ef600bed5bc6df2324790c7891f4b6a3fe1b6d1ce5be00803c2020a55e53",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2630,7 +2630,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/learning-content-library-step-2.png",
-            "sha256": "0287bea6e4f42dea3fa4e72d71f3c05464d383d7cfda90795b203a32aaa4f0bd",
+            "sha256": "9469613a6c069292ff62cb86ad350881db9d486c4e89ba53a7dee3f821c87487",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2639,7 +2639,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/learning-content-library-step-3.png",
-            "sha256": "944b8ee5f8520b435f8276430df0611b603788c3d3d8e72bbf2f6f2914ad75c7",
+            "sha256": "d5bdfcc0960204107df5daf4c2d3e315b9d0aa19dbb0585554cd7abca11bc1f9",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2648,7 +2648,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/learning-content-library-step-4.png",
-            "sha256": "3c8efe20564b0df8b0df4b13674e4c43076247c740249171f91c7b731ce37ac7",
+            "sha256": "ec13391a302d3a25ccdda844e5295b3a3ddfdeb61ad58761dba3838fe268fda4",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2657,7 +2657,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/learning-content-library-step-5.png",
-            "sha256": "12f4fab9f5cf7b08f66f05be0aa1189d1d135db56b22e6e7cd9f3210a8562b2e",
+            "sha256": "4484a9644ce2f34e7c64a3239a740b4de5f3a9c7bae79f916b82b497e232c835",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2666,7 +2666,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/projects.png",
-            "sha256": "383bfd46bca0b7ba5bb84701769b0a4b411e2cfa9240c51dbf8611039eec8f9b",
+            "sha256": "90f769226298d48380de1b8c29e18611a98dc0914ea4dcec7b64ad4c2b718112",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2675,7 +2675,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/projects-step-1.png",
-            "sha256": "d22a23f5958b2f496bb43530687eddcacbe3a2b7bbb84ffd0d89aab1acbaa0e4",
+            "sha256": "8d23f08c496d9118dc57bd9e59b4cde194a7df477d0dbc3e068280e03bb2461a",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2684,7 +2684,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/projects-step-2.png",
-            "sha256": "8df79430db72a3bd74871891b6492c04c32cb469392b656fe395c1e3f5e64109",
+            "sha256": "cffb1ed4fbfc1ab1bdc01f6cdf14a0630db04d6dbd749c552b736872595a4a8f",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2693,7 +2693,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/projects-step-3.png",
-            "sha256": "331ba54cf7f8962f7411ebc5a5bf39c31e0d698e116428fe8dabc793e529d7a7",
+            "sha256": "6f2c59e7b8718123d72bed06eef8a2cd5a7c8545fa3a5226d102fd7bec712b38",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2702,7 +2702,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/projects-step-4.png",
-            "sha256": "750edac8175287a992b4b10def1a93fa65679b3321d03a45c18baf53608f2cbc",
+            "sha256": "94bedfc47c69cf27dade0106c7e2236928d20ddeadf92e42f40f150c8191893a",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2711,7 +2711,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/projects-step-5.png",
-            "sha256": "8725331af603fe65ebd36324e530f19d5ef7bf745459967762bf04f4c24b81af",
+            "sha256": "9a22eccf9478eb84ede983d8645f1e23c5696311cda276df6ef7c07726810db9",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2720,7 +2720,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/resources-pages-links.png",
-            "sha256": "be909c5afc39aa7292d64674dc494c571c6cf12e1537b6c305736f9ab884906e",
+            "sha256": "68252ace19df33f5484271cc21140826a431347c975fab39038b8910e34879a6",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2729,7 +2729,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/resources-pages-links-step-1.png",
-            "sha256": "85e11d674f70096284280ee9e522789b21fc5ff031d6ca5415a34c9332b76db1",
+            "sha256": "7bfc27e6fd46fec5b528bb9e0dd10084cbefa4f540e00d1538e44c8219b7041a",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2738,7 +2738,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/resources-pages-links-step-2.png",
-            "sha256": "afd76a2575b0bc2afb6a9afe7562768cbacae0f257cb13670458a8be87447b8b",
+            "sha256": "e2fd673e4dffbb24e76909e032be645befe81ab75cb8f0746347383715d8e698",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2747,7 +2747,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/resources-pages-links-step-3.png",
-            "sha256": "3f9c55ba7374377644976756016c40586483f79dcaa7c2d0b2b7cf0562d19993",
+            "sha256": "3735df441d89e60363b18e193d0dde57de345692c1f1b72f4732d47c624fb44f",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2756,7 +2756,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/resources-pages-links-step-4.png",
-            "sha256": "62407fc7ed9c138fcfcb2d96de563c6f0ad73a81be2c741d8f2a308e913c95ee",
+            "sha256": "0ddc8f1c61b9d92d9e0640b6fdda9542dead578b2951d433e128b9703b434698",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2765,7 +2765,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/resources-pages-links-step-5.png",
-            "sha256": "c722b72dca3ece5caa093aeb978184232338734945fd981d584aef3317e896f2",
+            "sha256": "ea1bb5f06fbdaa2b6d2e86acf66dac2a3b49006bd9437bbbab05bf084db08149",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2774,7 +2774,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/courses.png",
-            "sha256": "555a981a21d58df64fa08aca92debb392946163c274226e48f2cb2f2ae9d60fb",
+            "sha256": "33d2e2a70123e155afcca8e05d96c3fbabc772e7b2411114404d2d273f6c133f",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2783,7 +2783,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/courses-step-1.png",
-            "sha256": "bd26869d571492f2310430f1b9caa90997617b358ae2ec179d9f8c21fdc8a74f",
+            "sha256": "ebabf6662621323d51fd9e4f6405a4db3b8f7daae1092f2c2269cf1195958e6d",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2792,7 +2792,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/courses-step-2.png",
-            "sha256": "3eab14ad687691a7676814737d76bad9e3a68a420ab9ddfb8cbc71f5c095405a",
+            "sha256": "edfa43e4a5956fb3272bb9e884bba90c909f552bbfc2775029de9491cdb56b97",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2801,7 +2801,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/courses-step-3.png",
-            "sha256": "ebffabdcb228951b72705df8dd08cc6d0b4b89796c2acecc85fd312e18576450",
+            "sha256": "4d58aeea904f280834694a864002988321d89bee03f39d95b4b3b3a128de78d0",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2810,7 +2810,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/courses-step-4.png",
-            "sha256": "5405984944611e19b0120c93d2c6931a6b348ffa7229daa51cc0f555299552b4",
+            "sha256": "e5cc468d885f3cb8a13466536f3807ba4a6bce8a61db8f578c7e7d65a3218a03",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2819,7 +2819,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/courses-step-5.png",
-            "sha256": "ecfb2d1cdc81bfdbc38143576891569175956f844498c10ba3cc0be69608bc0a",
+            "sha256": "898c23cc369c6e5f520b4a7cd49dbe37a7971e9b4c90fce1458a199da7931254",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2828,7 +2828,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/learning-tracks.png",
-            "sha256": "76ecdc60d0aa8a61839a3e7f0f51d259ea6c0992b159f8b3fce746a3eef774c1",
+            "sha256": "dc169d187bc9dfb45b80235cd466619c56303de60e3a2fa6a71ac29762b82a79",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2837,7 +2837,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/learning-tracks-step-1.png",
-            "sha256": "e9eb3981ac98f1dfb2ae9bb32fdcf8893bb16f43cf17ada0c9a9a23989018bdf",
+            "sha256": "b48fdc625d8d6a2147df1b53dfd2b331cc56325b1fd7d46c2977c659d90f1543",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2846,7 +2846,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/learning-tracks-step-2.png",
-            "sha256": "d3ef18532a222f49b76d6ccb57d7f701bab611804a7804dab39951d69343e104",
+            "sha256": "5241429fc4f3923e8a1697ecd259a5474d207b50efd539f9c854e8c2247cb606",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2855,7 +2855,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/learning-tracks-step-3.png",
-            "sha256": "0bad8c6c96be966138569d6dc456a5a291e646939b3910ddb118092a86854a27",
+            "sha256": "9aacc4f6cf86cb68fe3a77206f413d6c232bf2e4a43433707d24231104362e6b",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2864,7 +2864,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/learning-tracks-step-4.png",
-            "sha256": "078fb1d3a4059fb898c89b1555d79de6b2708190b1f9289096b43f288513df24",
+            "sha256": "f98b5e748d5be44d00c955cd690544a2d90ec3d3122a82a4a0665023bdada6da",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2873,7 +2873,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/learning-tracks-step-5.png",
-            "sha256": "49e7829b342ff2dbc43df8186c2c134d8240b9e515578830f8de71844623add6",
+            "sha256": "482dd6ac3be7208bfcc73c274def7ba7eb3b5d8cd097dc51f5915416489629ce",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2882,7 +2882,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/sharing-recent-favorites-trash.png",
-            "sha256": "05c7e636b8a6814fc715d155afcc2d4c7ed3571d6962e233ef0f74b6801975bf",
+            "sha256": "16dcf1d284fc448e3468487a007906ffccef3a944e4243c51bf3f4f2a693ba92",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2891,7 +2891,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/sharing-recent-favorites-trash-step-1.png",
-            "sha256": "73ffd9c7f9903ea66a7f4de4f8ad43d1f0342df608380a3d6300bd362f5b8389",
+            "sha256": "6d8a4bd02009b12ed77cfdc33b3a9c3b9381ad0b1d3b8746199a4be6025b0983",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2900,7 +2900,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/sharing-recent-favorites-trash-step-2.png",
-            "sha256": "acb62b11d57106421f10db379a41720f9ab0e8298148d57b4679118fb62b03d3",
+            "sha256": "2e47de40037b109a927e1bd5b4c9d8528e098fb2c55ca455d9f5e487928a0231",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2909,7 +2909,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/sharing-recent-favorites-trash-step-3.png",
-            "sha256": "58b41b66fba9039484937a460f517ccb01ac478121c3905bb4d5d84c681ef548",
+            "sha256": "518e4d6e00ddf04764c12899700c3d96e06970c99c34606e87519c29ae1405bd",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2918,7 +2918,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/sharing-recent-favorites-trash-step-4.png",
-            "sha256": "3670ca0474a3f271d0da9f5942cbf4129da36056008745a6d0d5284ffc615f9b",
+            "sha256": "7dda40c82c5765c29df3a2d5237087e7287a006fa3190e3d66143998a0e886fd",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2927,7 +2927,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/sharing-recent-favorites-trash-step-5.png",
-            "sha256": "5008fb4c3a6f4c476ab9ffa66470a0b7361973c6c3bd4ac7e694619a57af76cc",
+            "sha256": "df3d7c4cf840343bf077b41556c20e50996585e6958a45ca8c40a3c1f018e6a9",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2936,7 +2936,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/learner-experience.png",
-            "sha256": "ef34b76a2cd56e295ab59bebe22a5f9e8f6d0ba59a156a7fce3f7ccd974a6bc7",
+            "sha256": "1f6343a529d23f979c54953212b18614ed18c37a7d8195d9ae9871040bcba07e",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2945,7 +2945,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/learner-experience-step-1.png",
-            "sha256": "f3ca00456e93ccf395111eea57d510ffd93e3c30789db556df49113d2fbfed62",
+            "sha256": "95878b81e3cef9c2a2d8af59081af22ad2a71d1ca8ca5fae48af074de839dd22",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2954,7 +2954,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/learner-experience-step-2.png",
-            "sha256": "60baa86fdde3161da88963c1274c6359d5404084ecc941dfa1f5b5cbb0892170",
+            "sha256": "989e82cd516b57c6ff2d21a63e125ef70f3b9aedc43281eddcdb67745c7b5842",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2963,7 +2963,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/learner-experience-step-3.png",
-            "sha256": "c4b23627db11c554b0db7b4550ba6b47df7721a06477477a660a6b5ba48bb9ea",
+            "sha256": "0377edc2a72f18792f9503df72d019c38f859982a5f7fee402f0656a229552e3",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2972,7 +2972,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/learner-experience-step-4.png",
-            "sha256": "e533d09ca29474dd47d71110e6521c9639978d834efd0516ac23148a37500ed9",
+            "sha256": "099c87d40f4305eba5178b897ff560903628ff782e7ef3a5ee893eb0b6ceeaef",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2981,7 +2981,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/learner-experience-step-5.png",
-            "sha256": "4fe88685408c4caab2c8c359768a8a0cdaed003b2069e87719705ef02993e34f",
+            "sha256": "86efc46aed1e0fbc0e07f277d473aec12631ab1cc6c458ced162c812e5fd3ab0",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2990,7 +2990,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/knowledge.png",
-            "sha256": "bbfb2c1d7d72f8b57082d270cedf33a0f7c6ebdc1a252bd9b04291bc50089d59",
+            "sha256": "d305ac08d797bf17c8a595016b5318311e4727641168c574623b822aa3cab4d6",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -2999,7 +2999,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/knowledge-step-1.png",
-            "sha256": "a7257dd13fcb07b0a722d845933d3b7aee336247035674ff41ae4ef153ecae74",
+            "sha256": "b12d3e422c3ac33204986e4bd7a51da3699d4a6ffffe307d2660ede61f0a3309",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3008,7 +3008,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/knowledge-step-2.png",
-            "sha256": "b134751185ed1bdcf9b3bdb4b4c3d06c40a22259ba9775e99cfe417c78f1493f",
+            "sha256": "ffff7c7c33d99d38e0e6581e352faeb5f134e28cbb9c045453d3b15cb4f9fe97",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3017,7 +3017,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/knowledge-step-3.png",
-            "sha256": "718e7457a021de67fea738e32359981cf803c27df4a392d9ba0faee58cbca687",
+            "sha256": "92438f4ec7d2600d5c6ea7791ba498f3dfaf41353e94216d6124f8a0388725dc",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3026,7 +3026,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/knowledge-step-4.png",
-            "sha256": "b0f170559242b332f19f15d483980dc51d7715432c3392699f31dddd9d05b74f",
+            "sha256": "a3194d3cf955fc631ff566196eb597022de8181c2d9ef8ac7b236207fcf10ccf",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3035,7 +3035,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/knowledge-step-5.png",
-            "sha256": "76665c8f5cd1808c0acbb61d2c6415f7c5f4526d5b31c2e60cfc07f52d3e528e",
+            "sha256": "4a8c7ec4b9ee157b0c9d2a59487cb4b2bd810f5bdd71434ae5914810a2eeaef9",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3044,7 +3044,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/reports.png",
-            "sha256": "244b9fc8f440edf695f6a79d5b2a035d4951186b7f97e025b4a19ca4444bf943",
+            "sha256": "5685318a8048d7502cccd3dfd8a91515b0f7d9361322dcf65017eb444052d4f8",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3053,7 +3053,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/reports-step-1.png",
-            "sha256": "b0546e18720801776dfe8d2a4e3c79075e15b02045bc46edfaad3c48db86257e",
+            "sha256": "e9f63ba54ac90088111270e438c8e00b6caaf687b4de713539b32e0ee9b8b546",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3062,7 +3062,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/reports-step-2.png",
-            "sha256": "9f0c25f8f55de7062cc2cd53d1ba02c58d1e8ee09c08f6bcd00549eee17df642",
+            "sha256": "e3267499ffdfc5c663706fa94ecd4facda41cefc2e8d90b22ccb75a2f524f48e",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3071,7 +3071,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/reports-step-3.png",
-            "sha256": "b0da382014136e3fbcced03a7611cce31482634c67074c33e8e0c982bebbc98a",
+            "sha256": "1a2cc7a565ea6872b1c8fe737a326e321d32d16570826e50282db27848894eb9",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3080,7 +3080,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/reports-step-4.png",
-            "sha256": "a6946fced0fe541a9b52c55da6bd7dd7ac182d40e1589e1e3896f83e665d2dde",
+            "sha256": "99f638ae83b33920a99ddff5b5fdcf4d924be6c576df8f86bae5db36d057eb7f",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3089,7 +3089,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/reports-step-5.png",
-            "sha256": "b60b64c4e577bedab44591a6336129a27a3cd083d9f0010fe5f5c2a9ceb59202",
+            "sha256": "2661f573b1fb41a4cc1ddade4c6a51ea9410f66511d079286e6f0f0ad5048204",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3098,7 +3098,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/guest-access.png",
-            "sha256": "99fc78d0534725fbcd905ab74eae18db216f7bc18c5d342d20a85f60b117374a",
+            "sha256": "53ed6f7192aefa5ef6f9fd12c53e7f85edf7ee6d9d9ac14e44612beb65f9c898",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3107,7 +3107,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/guest-access-step-1.png",
-            "sha256": "28410495feee09cab11f1fe6f05c47e2f18bb1825895a0fec99f67acb50265eb",
+            "sha256": "f6415eb07138be893cfa103be27f434057ccd172add2af0248874904feccb5ba",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3116,7 +3116,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/guest-access-step-2.png",
-            "sha256": "6dd0c8e8a97bafeae4adba51f03711bc243d7124baaf7fa976d5920fdf76a94f",
+            "sha256": "bc302d5a56dfa9772470f46e3016d9db7a2bf6d00e2a9a3b656eed5e68a619d6",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3125,7 +3125,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/guest-access-step-3.png",
-            "sha256": "0bf3ebec4f1955bdbc0e9d216c5adbde80d84bce9aab2cc463f77b8c95937cde",
+            "sha256": "7b84f3782eaa3c4c5b6b6149f7167b2a5938b23a0e984d39d9b535950eaf7f82",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3134,7 +3134,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/guest-access-step-4.png",
-            "sha256": "cf422b05732bfaea8fcaba0572d1ae2e927648c4d62ee8a42fa29c55e37a5ee5",
+            "sha256": "00f40daebda04d4ce4ccfa473b56fe94c44535864cefa586ac475d2b8071227c",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3143,7 +3143,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/guest-access-step-5.png",
-            "sha256": "352263666d93d3cfbfe39f7323798ce4b23a2843734ed56a772cd90c47d61a00",
+            "sha256": "c92c6ca1e5c0e8c7593952b264373ba1709be9e3bb7dd1885d55f3ef0d38069c",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3152,7 +3152,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/troubleshooting.png",
-            "sha256": "4728a8159dcbafd90be86df0ce3601d1a14b96e7b5b224a6284affd096b1f28e",
+            "sha256": "9e9781f87bae5cbdc6473c0480054d49449c85e7f64a962cc7272c7f864fa9c6",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3161,7 +3161,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/troubleshooting-step-1.png",
-            "sha256": "944ace2838e7d586cc3ebea7302a117f49302a77539592d29a1d39c219365e8d",
+            "sha256": "4f41f451e9273ee5e5ad397e46e74f94bcba559cca4e98563451be8e699d2d59",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3170,7 +3170,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/troubleshooting-step-2.png",
-            "sha256": "c72abee96cbcb846547de76ff5cd5b7f621fc9f19118285560a8b751f190a9c0",
+            "sha256": "43b5f822e9826b334a86e7335f008eeceb74dc5aa93a4db80c8eb16076fe3b11",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3179,7 +3179,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/troubleshooting-step-3.png",
-            "sha256": "60e25a8ac01ba8452385f266a24139141826e250bbaa0f8ff8492df866bfff10",
+            "sha256": "398f5517a4546f952cd080b147d6716b6b5b80d11c03e88543029738c78aae9f",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3188,7 +3188,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/troubleshooting-step-4.png",
-            "sha256": "82b5bbc5a90c336c5d009e82a463c8b0d79cc880ed36a9bfb88f2a611808b0f9",
+            "sha256": "421169192a986a2fa61c0e45c7e4ec6e286bd058732fcaca1ca8cddc9dd2f0d5",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3197,7 +3197,7 @@
         {
             "locale": "en",
             "path": "docs/en/.gitbook/assets/lms-user-guide/troubleshooting-step-5.png",
-            "sha256": "e728e3d4ef8e417143cc5cfffc700138d37cf18352ce4ea0d02305710091084a",
+            "sha256": "6eec1213b6f43815f7bc318991e1feb4b46b2ad73ed33e808b0a85b9768a5587",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3206,7 +3206,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/dashboard-overview.png",
-            "sha256": "61e79179fa1d5b1cabe3ab6063dbcf6875e8c89ed5b5f4b3001c0b7e6fe3b18d",
+            "sha256": "827c0afe88f3e19cde65e5a5d42c8b9409381661faed059db7d3b1c30ab6bebe",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3215,7 +3215,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/dashboard-overview-step-1.png",
-            "sha256": "2a69e75d8ebfc26ce7a9f8223ad3185ad3fc161583ee343c9e81502c3b8452e7",
+            "sha256": "76504e0b7c0c1fd15e0b1f38af4983bb91291528a2c7c45d38f887fdda6ce2f7",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3224,7 +3224,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/dashboard-overview-step-2.png",
-            "sha256": "b16b61e6fe130a52c9dea9eeb286f833028454ea8cdd0a0ccc62c97164e48676",
+            "sha256": "f3f31f8826b7aa31723d4c2d2f9912e059a7705aa41393c8b41b422911859f28",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3233,7 +3233,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/dashboard-overview-step-3.png",
-            "sha256": "017b8b0b6a261926e0746540eae0b1c0ee3f9e7930181e8dfaff5bbc803db881",
+            "sha256": "f8a3c9fca57f22546c5e9f6a3996c92ba46a66133f348b59e46404a30875c12c",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3242,7 +3242,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/dashboard-overview-step-4.png",
-            "sha256": "9fc069f745e39cef028c0cae1a5bb5d0ff0a38f65bb0808939f455ffb445275a",
+            "sha256": "add3679cada83325b08d1c836d81c0c8814d6d7a8123a3cd2968f6c3ccd73beb",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3251,7 +3251,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/getting-around.png",
-            "sha256": "4ff8ef8b3301193fa874f1ddb5b064c75d5ad6ba13368f6bf85d96590fd086c6",
+            "sha256": "2efbd12d9bcadec51c10de68c90c3a0c0e45310b732e57feaa22c691ece60239",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3260,7 +3260,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/getting-around-step-1.png",
-            "sha256": "134ed7a4bb92b6e9cfcf398df94c1e013040e78255c8e5bb4edc77dac78021b9",
+            "sha256": "9c878268d4281cb6c39e22d17486472dae2e53e74abc9fcc7c61f2a3bcb08178",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3269,7 +3269,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/getting-around-step-2.png",
-            "sha256": "c5297e2a84dbb9c06153a66d69f55bb6c6f957c54b0ecffdbb44f89a1bee38b3",
+            "sha256": "7baa761ffa6bdd1c90a6effd7d1f6b4368a9179e2ab96ce11bca5f004fcbeda4",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3278,7 +3278,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/getting-around-step-3.png",
-            "sha256": "a6a11ed96b4e05b28700d76f2c701d939314749e15ea4cc16f5d10f4be2e9065",
+            "sha256": "99b861296be9c38fd9893f1a8d5ab0a7b90b342e77456ea6920eaa8be8dd8c36",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3287,7 +3287,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/getting-around-step-4.png",
-            "sha256": "b833e2531989aa121cd29b850719981163166955b0d3a1fa77d18ccb1dc013ed",
+            "sha256": "c1c7e8b61b6ed8c64bbe80b3934bae66ae07f651bcced0a10e87e127f25b457c",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3296,7 +3296,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/getting-around-step-5.png",
-            "sha256": "741b90cba992e5e4871874daf36caea5310b326381262ceb94ca2f4489015959",
+            "sha256": "7b6626f4a62ac9e33e6c06414b3fee58f717bfb4e8aaf2b705d7151d01a2c8ee",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3305,7 +3305,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/learning-content-library.png",
-            "sha256": "5a8505ef22487bf6cca213bd5a3281a64cb82a48752e90512b7674f277a10e1e",
+            "sha256": "b70bc683938eeefd2220a27892c1cfc36f6bea67a3979a1930db5b9c8547cca6",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3314,7 +3314,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/learning-content-library-step-1.png",
-            "sha256": "90f1c78ec9aea85b7976579f8c16fc89161de605e93dd921b8b9d53815418a12",
+            "sha256": "8e830f06065c78af98f9648db9086938d3cf5fe192c89625b25372c630ddf6a0",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3323,7 +3323,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/learning-content-library-step-2.png",
-            "sha256": "8118750a2ae8a3bfa9901ed32f822fb630eb1b005dd168d23ca313764661a948",
+            "sha256": "1eb81dbf6549854cef0cbc3e8a72de5ce6831cec2946454ccc767ceb778a180f",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3332,7 +3332,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/learning-content-library-step-3.png",
-            "sha256": "ca687cdeeba6d9168c0b36b4d57629e7a7a364725ec21534953673cbb729bf25",
+            "sha256": "57ccd72d39e3fcb507f6520ad8c14f6a426850528546778242336c0e18cd8240",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3341,7 +3341,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/learning-content-library-step-4.png",
-            "sha256": "d9dd1071cafe6bffbc1a1834786f1bffe566ef0d14fecf7138330cb24c72a8f4",
+            "sha256": "851df5390165862cd6d8e33b9e8c4581c56ae277e953d0cad54396dad001945c",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3350,7 +3350,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/learning-content-library-step-5.png",
-            "sha256": "b60076772d9f86885f1a6fb0825ca85c25f1db63216d68abf16bec1a93b8b87d",
+            "sha256": "b982ff0db6071076f6fa0e79a0eb7d484b29c9e93dff3bc092e49a4d1233c2fa",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3359,7 +3359,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/projects.png",
-            "sha256": "7a7e1d1e19195a22f76014670152c124ab2215bd5b5b628e1fc938852699cb6f",
+            "sha256": "4ceac30d4b1a695b72a5944a4aa768caaf828da433b028cdb39be1a3c1a03c31",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3368,7 +3368,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/projects-step-1.png",
-            "sha256": "2af542d3d7faa6150a352b60217fe0ac931ead3d14d409058a7d64f1a91f0b3f",
+            "sha256": "174de9d61b8b9e227ce2c3eac8447eab1f5b1ece6682c52ffc0a1a7236bd41cb",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3377,7 +3377,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/projects-step-2.png",
-            "sha256": "6c2eb25a8c07c7f426aba1727cbc6a9addbf0a84f91a56bd8acab8f204f7db3f",
+            "sha256": "33490583804d655f8fbd77f386c4a8c1e59ecfb803d7f3f5a362a0fed53e3607",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3386,7 +3386,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/projects-step-3.png",
-            "sha256": "413610ebec9bf7f6cafe23634d75a8440e7eb2b3fa0fd9677c46e93de69562d7",
+            "sha256": "655d9d6a1038eb9b0d4f8e8a6327c84e3b0302dc86514aec2b122435b46c0e78",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3395,7 +3395,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/projects-step-4.png",
-            "sha256": "dadc7f967e7a468a5a980508f5aeb8b37fe1ae749b35ef2cdc16355525e2e868",
+            "sha256": "0543260e93ceeb30eb540202b0e96a4f1bf386be9a90816e792f23068040e499",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3404,7 +3404,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/projects-step-5.png",
-            "sha256": "0604121dffdd5d7ca204780f3b3f5e94d066e87dd510b6032240a21fa023f08b",
+            "sha256": "b452ae1b0ff3111fac2c392ef5b95ea9960bc435c65f374300e20061e2ba144f",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3413,7 +3413,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/resources-pages-links.png",
-            "sha256": "680d90f009632ee38db2330f9576245f0ac4300b9bb843ace846a0d80f1c7264",
+            "sha256": "d3af07c58c3ed9ee13cfe001f83035288b93d25c3107e115018ee6041d83fc38",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3422,7 +3422,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/resources-pages-links-step-1.png",
-            "sha256": "0e9194b5615b082b8defeaf4c3432cb879a1db7eab059d24afe4a81a9b6ab26b",
+            "sha256": "0b5aa2a083f486e6ddef171fe31c5b74d578944e2310cc882b979217067586ca",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3431,7 +3431,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/resources-pages-links-step-2.png",
-            "sha256": "d2aa47515ad32dbcc4cd17cf9c0a992946021aa290862e610473194e014a5a43",
+            "sha256": "36ff34a8d1c1619d1e3f5fcdef06d8c364aa7c02466b0ad00f0a37f6e38f48d9",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3440,7 +3440,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/resources-pages-links-step-3.png",
-            "sha256": "f480db04af091308243551412b5733bfeab2b084287339dd1e7ff589c2ea9604",
+            "sha256": "525bdb5835caeab2e9c1a94027b8c0db6b45b9250bef553421eba4dc337f5b39",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3449,7 +3449,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/resources-pages-links-step-4.png",
-            "sha256": "f5672b69b79c5f515cd66712792b5259c820f287f56d37d3deddc8ff78251282",
+            "sha256": "3a146f951f12350d9ad2ebf7c90d8aa6c75d38a124cfc989ef67ac34c32fce82",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3458,7 +3458,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/resources-pages-links-step-5.png",
-            "sha256": "cc04d3fe70d5a7019140b1286d03f95eb3eeb8a96bdceece5bea722a6dabe611",
+            "sha256": "f3643f6976436b083342348c55f71c465b30c4d47084ef391eff15f058baf977",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3467,7 +3467,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/courses.png",
-            "sha256": "251b7f3396c57a1487f3a8db0370363053300460fa9a5afc0725454227c0b335",
+            "sha256": "a7bec6f6dcbb362d02e3e101e81698271d22889d536f765331a673449a88a899",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3476,7 +3476,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/courses-step-1.png",
-            "sha256": "a23f8d51303f3dbab3efdb9290f35901827378c4b1650822bffeabd11aabdca1",
+            "sha256": "c339ec7c40cd2180316185c6303c03df0c1742869ab3923acef29cf9a1c22dee",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3485,7 +3485,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/courses-step-2.png",
-            "sha256": "e61ec37e858040599998df650ef0838a7900d2cfaa6647cac883a54ebc92f4bc",
+            "sha256": "9fb9c345eccfd90ec8c18426dc23a7c829cfd197b0231b84dca5fa973e8b6e11",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3494,7 +3494,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/courses-step-3.png",
-            "sha256": "58a611021f33890178b824499b79344dcf73d248099410da34be292f257c91fc",
+            "sha256": "dc1f12cb1bf4238ff9a79ca2b118bb2bb8e590e59eacedf6675b012567dccbae",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3503,7 +3503,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/courses-step-4.png",
-            "sha256": "750937d0b130201948aabbfcdccd38609459cfa93ac91d49d2624f269e81bba1",
+            "sha256": "3cb260937020bd436e9e73de1aed9c12af9a6269247ba077a70d354413c605f4",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3512,7 +3512,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/courses-step-5.png",
-            "sha256": "9d921726a987dfa0ef3059770d6614895917d894faaae3373bdb4214d9246545",
+            "sha256": "75b8d5abb7b78df36f9750f1f4054160f49f637dde5f9a5f7e01a42627e9916c",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3521,7 +3521,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/learning-tracks.png",
-            "sha256": "5ad710c60363563a88352223ca636b379b3079c2583af80ea6c2d3b6ac08b866",
+            "sha256": "a336211f9938c0cc444e220149845cf383e09d2678420978308b066c4352ad9a",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3530,7 +3530,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/learning-tracks-step-1.png",
-            "sha256": "3cdbb2a6edff7e43bcec8873dab7d9036e8302e1a39307e240009949b88ef6d4",
+            "sha256": "b1087a33b94510c373ec93787204590f0fb506f39dc1da856b9a4d20181a2007",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3539,7 +3539,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/learning-tracks-step-2.png",
-            "sha256": "51696440e5b89d4059105403cf322a56c1a479b13235661facc2b85ad284559f",
+            "sha256": "d9ce842f208a20e7c3c2aa39d840a925802cb508fb39ea6f9b392aff189604fa",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3548,7 +3548,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/learning-tracks-step-3.png",
-            "sha256": "078613a48c35e588e832e5ad977c90779d82bec27c3171e1b9d17efb3c99304f",
+            "sha256": "f72563e6cc88d0569d4bfa455dac3dc78caafea31416073a30cddf8b196ab122",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3557,7 +3557,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/learning-tracks-step-4.png",
-            "sha256": "73275f61fc8b0a55c20067c1de4476abe862e7f70cc4c3b8bbb96b8982015b7f",
+            "sha256": "adedd48392340c695f9015b2d6580c7d80f6a06453fb806455c3e1af444e87e8",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3566,7 +3566,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/learning-tracks-step-5.png",
-            "sha256": "1e6ceb16481b06f1998d36b0c5bff01c18a92f8d412b83b236785edc8c074137",
+            "sha256": "5d99ed7ded9969d2f590d11f3ae7e910c426ed4b2ec0a8d7c006a84831e16b1b",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3575,7 +3575,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/sharing-recent-favorites-trash.png",
-            "sha256": "d6bdd4e3ec1707068767eeca3963504c6a14567dd966c78e4774622f9057d7b1",
+            "sha256": "4bd50427e3c91b34a0ae8e4e10131e0d884e7daa23899ec58ea703c5422155bb",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3584,7 +3584,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/sharing-recent-favorites-trash-step-1.png",
-            "sha256": "83f89bb1a85b60f58a15c42c60a94d5322cb2b16f59342d3467423e1bcddadf6",
+            "sha256": "4da100db8e4a652d0bbd098a0b04b39fd3535c5b4ceb4066c713a887e808dd3f",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3593,7 +3593,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/sharing-recent-favorites-trash-step-2.png",
-            "sha256": "f654c0ddef06e55ad7fccb68044c12b81012d1ad4bac97977aded9740e5c4a4f",
+            "sha256": "c69da54665318b095d5cfae75debff4a389834fa986f8cad93c4a0e4a96f00b4",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3602,7 +3602,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/sharing-recent-favorites-trash-step-3.png",
-            "sha256": "365584c07b989dbec5d4a1a5034764c4504bd05df194ca4173deb4cfac8b32ec",
+            "sha256": "c6addde25df07798cb697e4ed707a81ece6dfc9c29333b6893d7cf3eeeeea37b",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3611,7 +3611,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/sharing-recent-favorites-trash-step-4.png",
-            "sha256": "55e75863a77fad647ba3de81494dc96f2555c3608afe4a824bf9f2ec8abfa5f5",
+            "sha256": "7587b62d0730ac1a239fda3fcc523db9ee52c6c9ebaab922d717ea29ef142e50",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3620,7 +3620,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/sharing-recent-favorites-trash-step-5.png",
-            "sha256": "9e208aa66b20e1414ae143ccf63d06dcd28045b018a6399ededbe316a1c2b532",
+            "sha256": "20dbe5a5d60ab17b31426e0d9a6936f49e50233b04467b59d68aa0fb50a74557",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3629,7 +3629,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/learner-experience.png",
-            "sha256": "09da77922796834ebefcd900cb4d626bb78c156997f70c15d30dcfc375bebce9",
+            "sha256": "e1fa26ac7a822d3e56b2d724d765fbc0bb32eb03c4c7895bbb4e0149063e2d0b",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3638,7 +3638,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/learner-experience-step-1.png",
-            "sha256": "e69f8cc8caa3d53211d4cfe1a17bbd0508a130908c54a1b5f62edf6de8e11d04",
+            "sha256": "8e09ccbbe8a6b2ee4fbc054cbd971bc048acf137420f3e5a9804af1bb671c8b7",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3647,7 +3647,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/learner-experience-step-2.png",
-            "sha256": "2a8273a76f635a04392e1ccaa239cbd2b8c3951cd1ef9ad69b57a0ef1334361c",
+            "sha256": "a5aa5ca630981f83379ee3310a29019315166502077e2c65fa32a4d9575c0b6f",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3656,7 +3656,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/learner-experience-step-3.png",
-            "sha256": "04be22a4d26752ab50d2ed58228e01ad583d37b1820518355509d0d9cc8a0090",
+            "sha256": "9e7ff01b841280b0e0b3fce6536d5b14134be40eaba2aebc1df3742432ed3d12",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3665,7 +3665,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/learner-experience-step-4.png",
-            "sha256": "1f0e821850cb638de458e4e87a36fc5f726bae7408b05db12b658e14140f68b0",
+            "sha256": "15d0d2c69f21c9050124983f1975d50cbc2fdd2a0ba4335784626d761d9c7374",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3674,7 +3674,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/learner-experience-step-5.png",
-            "sha256": "f1ab57f3e09a35276670f518589f09032e7358646441cdf82757e78b0b80a2b7",
+            "sha256": "1c25ea52a50297ea52b75ccd5eb1532d552addfb2a69c61451425873d77c6b6e",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3683,7 +3683,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/knowledge.png",
-            "sha256": "259029578b2e79ea6c2fc14e2a59837645cbd80930f31b6c95938cd982351b1f",
+            "sha256": "557ed145d77437c4f7a0f2ff2a26d830d0dbb0c041f705a7bc86aa94bb1612ba",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3692,7 +3692,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/knowledge-step-1.png",
-            "sha256": "9ec07eb9e2dcc5ca3d04784ca8ddb02848e4865826a5c39a30b0d6d9cb5c715c",
+            "sha256": "355eaaf205688db594671c26cfd1b65e53e0437611f96d5bca1ab50d56fc54ad",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3701,7 +3701,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/knowledge-step-2.png",
-            "sha256": "9b228e7269e2812928f5a910c3b64039e8011c3e6eb5e5202acda89904096fa0",
+            "sha256": "9eff8b98cd7f5eae1129227089bf7f26291fafb88213442789e5f7a7b71c609e",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3710,7 +3710,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/knowledge-step-3.png",
-            "sha256": "dd711387451f02a1344d9e256944c0b51662d7b858b72d7b654f0a523a032f2c",
+            "sha256": "22420df697663b9c41d25a2463592645606bb582d1bc65ccd4c05044ceee89d5",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3719,7 +3719,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/knowledge-step-4.png",
-            "sha256": "b52d1eefcbcb216ac85b05c51aa834dafa371ea70a8ca788983cf0218bb270e8",
+            "sha256": "403312811756bf3c1bb903d096767b542c6cdd98f85377e4d87b965412a5442e",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3728,7 +3728,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/knowledge-step-5.png",
-            "sha256": "6de25820f47d416b443e538ad8584469293328e3d60383e7de2275ad677425d6",
+            "sha256": "574f96472d824647f02f6b6fa82ad4b91afd5970e38c20b320f7ca148b827a3f",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3737,7 +3737,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/reports.png",
-            "sha256": "737ae8b29c3ef66daaaa2cf0f911ed0574f35c98614e7f2a3d7853441797faf2",
+            "sha256": "16f16d043d8e8196e8a4e59e40519f42c0115b18976c26bd6566985ab5dd9ec4",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3746,7 +3746,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/reports-step-1.png",
-            "sha256": "0504151bf851be40dfaecead22b68879d97b2eaab90fcdf3c4ebf783d2a1cda4",
+            "sha256": "e835866fb95d020805e76cb8e5fd6da6ad79b25d5ab63c18e3b974092e5910e8",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3755,7 +3755,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/reports-step-2.png",
-            "sha256": "d7bbcc05144eedb6742675f7e8fee38047ca59547fbe1fb9a0c6d45b45ea662a",
+            "sha256": "20ad8235d26e8ab19b906a481750bbd9176e35dc368436797d7a5a6d4287e42b",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3764,7 +3764,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/reports-step-3.png",
-            "sha256": "dce0b9aadc52ae463e482bd23e4c6d8f101bc34f9a58e0532645cd851d4122ad",
+            "sha256": "677cfb91c8fb5aa7f6abcdde4bc9b5c92465b429ec110b64001ac4c4a9cb968d",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3773,7 +3773,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/reports-step-4.png",
-            "sha256": "015974f5635da57ffb8e06a6b2cb8e7b79e6b186c0b2ec29d0706c0f5cb06937",
+            "sha256": "82697fc4831c83f47d10471d8c0057ff0bfd194a104af4dd0f2e07f58018f38f",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3782,7 +3782,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/reports-step-5.png",
-            "sha256": "3d9e236806873d3f826a23c2a85a545c56e034567d9014245f367b6f2f6ab629",
+            "sha256": "9933f7ba879bbd1cbc81be3ac8d8235dc85dabbe0cb79ba5987b1c6eeb721587",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3791,7 +3791,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/guest-access.png",
-            "sha256": "55d14034e11e079fa694393ec5e92d813fdc3952729205303aaba4c3ca80e368",
+            "sha256": "faf05f87a4ab6681e7e35dc890a99eed56a4764beff644304e94b60361ad2745",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3800,7 +3800,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/guest-access-step-1.png",
-            "sha256": "270da5aef1ae57ef9d751b36803d97b914be2955364b88a2aeeb9ab450c4df1e",
+            "sha256": "97ecef7e840041b8220a4fc2bd9a110ca6d7bc130eaf4406f4db157fcf9ff606",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3809,7 +3809,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/guest-access-step-2.png",
-            "sha256": "b0d33e4b91ca3c3dea09ff0852c3f2cc19a9db28b2addfc7238ca78d1966a0df",
+            "sha256": "9afd48a1f584c32dc77d57948989dfcf1c60c11932349a6f4310853f5db61930",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3818,7 +3818,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/guest-access-step-3.png",
-            "sha256": "0205c48c99ef612efb5237a5a6801a5e74486550ce99ea1209ece529c54d0571",
+            "sha256": "a12f86d99bf61a773bf04fa491c6399eb4a5815a450f8f2af00e6c565a3df91e",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3827,7 +3827,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/guest-access-step-4.png",
-            "sha256": "aeb02c3542457a11a7511ce743bdc3fa67d0b9dcd27498fa5721fb866e20afd5",
+            "sha256": "9064aaf1a0e8c25d67e58092dc9a3f4e3da648a5e0fd12e6b22c10d1cc0c931b",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3836,7 +3836,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/guest-access-step-5.png",
-            "sha256": "9f5012a277da32f883a1dcc1d97fda61fa2d9030be1564651460253137b0b0b3",
+            "sha256": "e1a19dbc6789b8bc191b10d444620819233407d9657eb448d191bd70b440e6ab",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3845,7 +3845,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/troubleshooting.png",
-            "sha256": "d429fd1bdbf62a1fff3aade33f0ecb93c9f7ffbe53119609238a194701516b2b",
+            "sha256": "6ab6c2f93064dd636ca6a98934e24631e293303fd93c9ff0a01aba05d48cb2ac",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3854,7 +3854,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/troubleshooting-step-1.png",
-            "sha256": "111d09ff273be5f6fcf3cdfc9fa32d19da210e62a6c0b50c3e0e1e8ececf99e7",
+            "sha256": "8e3e619b70a904ed5e553e0e33ee463da77d81feeac74f62519b411ad06af454",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3863,7 +3863,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/troubleshooting-step-2.png",
-            "sha256": "3f603684af240ab2925dcb88a5843cdc45177d47dbff2187af80d7cc8de2de64",
+            "sha256": "83902b20633d3dd524f219fa9e3bba2c5f0ce8a26656748e941968461e17446a",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3872,7 +3872,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/troubleshooting-step-3.png",
-            "sha256": "912c69119fcbaa60c2c6076fff3eea4a6d30eb396b47ac3f36e09838bf4edf92",
+            "sha256": "eae9c2de4efb2a558b60b17b94393c77667c1233d41c55cbaea42631d83928b6",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3881,7 +3881,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/troubleshooting-step-4.png",
-            "sha256": "b4d3b10e04c4a2d44a29b71266b1f3e273db5a13743b7a0e300ac7c75ae9b337",
+            "sha256": "b07c733d14e77a3ff35ecf17935f9e8d2fcc76cb303428f9d3eac6c525ec6f11",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
@@ -3890,7 +3890,7 @@
         {
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/lms-user-guide/troubleshooting-step-5.png",
-            "sha256": "54ba7033fc3ee048c687e587ee7689817b9ad6afb3a993eddab5faf727c830a6",
+            "sha256": "1e0ebca2c9170cfd7a0e058afa114b58ece7c1fc39474997a1065a94424fe8b6",
             "dimensions": {
                 "width": 1920,
                 "height": 1080
