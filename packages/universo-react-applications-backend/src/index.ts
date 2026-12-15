@@ -64,6 +64,7 @@ export { createLoadPublishedApplicationSyncContext } from './services'
 export type {
     LoadPublishedApplicationSyncContext,
     LoadPublishedPublicationRuntimeSource,
+    LoadSuiteArchiveMetahubAuthoringSnapshot,
     PublishedApplicationSnapshot,
     PublishedApplicationRuntimeSource,
     PublishedApplicationSyncContext

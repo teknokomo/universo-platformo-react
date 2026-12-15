@@ -164,6 +164,12 @@ const routeSources = [
         security: bearerSecurity
     },
     {
+        file: 'packages/universo-react-metahubs-backend/src/domains/metahubs/routes/metahubPublicationForkRoutes.ts',
+        mountPrefix: '',
+        tag: 'Metahubs',
+        security: bearerSecurity
+    },
+    {
         file: 'packages/universo-react-metahubs-backend/src/domains/branches/routes/branchesRoutes.ts',
         mountPrefix: '',
         tag: 'Branches',
@@ -705,6 +711,41 @@ const effectiveLayoutTargetParameters = [
 
 const packageOperationOverrides = {
     ...interpretationNetworkOperationOverrides,
+    'POST /metahub/{metahubId}/sources': {
+        summary: 'Add a published metahub source dependency',
+        requestBody: {
+            required: true,
+            ...jsonSchemaRef('MetahubSourceDependencyAddRequest')
+        }
+    },
+    'POST /metahub/{metahubId}/sources/{dependencyId}/preview-update': {
+        summary: 'Preview a metahub source dependency update',
+        description:
+            'Requires the current dependency expectedVersion and at least one proposed source change. The response previewFingerprint is required by the update operation.',
+        requestBody: {
+            required: true,
+            ...jsonSchemaRef('MetahubSourceDependencyPreviewUpdateRequest')
+        },
+        responses: {
+            200: successResponse('MetahubSourceDependencyPreviewUpdateResponse')
+        }
+    },
+    'PATCH /metahub/{metahubId}/sources/{dependencyId}': {
+        summary: 'Apply a previewed metahub source dependency update',
+        description:
+            'Requires the expectedVersion and previewFingerprint from the current preview, plus at least one proposed source change. A stale version or fingerprint is rejected.',
+        requestBody: {
+            required: true,
+            ...jsonSchemaRef('MetahubSourceDependencyUpdateRequest')
+        }
+    },
+    'DELETE /metahub/{metahubId}/sources/{dependencyId}': {
+        summary: 'Remove a metahub source dependency',
+        requestBody: {
+            required: true,
+            ...jsonSchemaRef('MetahubSourceDependencyDeleteRequest')
+        }
+    },
     'GET /applications': {
         responses: {
             200: successResponse('ApplicationListResponse')
@@ -1180,6 +1221,128 @@ const buildSpec = () => {
                     additionalProperties: true,
                     description:
                         'Generic JSON object used where the route inventory is current but payload-specific schemas remain handler-defined.'
+                },
+                MetahubSourceNamespace: {
+                    type: 'string',
+                    minLength: 1,
+                    maxLength: 96,
+                    pattern: '^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$'
+                },
+                MetahubSourceExpectedVersion: {
+                    type: 'integer',
+                    minimum: 1,
+                    maximum: 9007199254740991
+                },
+                MetahubSourceDependencyAddRequest: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: {
+                        namespace: { $ref: '#/components/schemas/MetahubSourceNamespace' },
+                        publicationId: { $ref: '#/components/schemas/UuidV7' },
+                        publicationVersionId: { $ref: '#/components/schemas/UuidV7' },
+                        updatePolicy: { type: 'string', enum: ['pinned', 'track'], default: 'pinned' },
+                        isRequired: { type: 'boolean', default: true },
+                        sortOrder: {
+                            type: 'integer',
+                            minimum: -9007199254740991,
+                            maximum: 9007199254740991,
+                            default: 0
+                        }
+                    },
+                    required: ['namespace', 'publicationId', 'publicationVersionId']
+                },
+                MetahubSourceDependencyPreviewUpdateRequest: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: {
+                        expectedVersion: { $ref: '#/components/schemas/MetahubSourceExpectedVersion' },
+                        namespace: { $ref: '#/components/schemas/MetahubSourceNamespace' },
+                        updatePolicy: { type: 'string', enum: ['pinned', 'track'] },
+                        isRequired: { type: 'boolean' },
+                        sortOrder: { type: 'integer', minimum: -9007199254740991, maximum: 9007199254740991 },
+                        refreshLatest: { type: 'boolean' }
+                    },
+                    required: ['expectedVersion'],
+                    anyOf: [
+                        { required: ['namespace'] },
+                        { required: ['updatePolicy'] },
+                        { required: ['isRequired'] },
+                        { required: ['sortOrder'] },
+                        { properties: { refreshLatest: { const: true } }, required: ['refreshLatest'] }
+                    ]
+                },
+                MetahubSourceDependencyPreviewUpdateResponse: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: {
+                        previewFingerprint: { type: 'string', pattern: '^[a-f0-9]{64}$', minLength: 64, maxLength: 64 },
+                        changed: { type: 'boolean' },
+                        currentVersionNumber: { type: 'integer', minimum: 1 },
+                        targetVersionNumber: { type: 'integer', minimum: 1 },
+                        impact: { $ref: '#/components/schemas/MetahubSourceUpdateImpact' }
+                    },
+                    required: ['previewFingerprint', 'changed', 'currentVersionNumber', 'targetVersionNumber', 'impact']
+                },
+                MetahubSourceUpdateImpactCategory: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: {
+                        added: { type: 'integer', minimum: 0 },
+                        changed: { type: 'integer', minimum: 0 },
+                        removed: { type: 'integer', minimum: 0 },
+                        examples: {
+                            type: 'object',
+                            additionalProperties: false,
+                            properties: {
+                                added: { type: 'array', maxItems: 12, items: { type: 'string' } },
+                                changed: { type: 'array', maxItems: 12, items: { type: 'string' } },
+                                removed: { type: 'array', maxItems: 12, items: { type: 'string' } }
+                            },
+                            required: ['added', 'changed', 'removed']
+                        }
+                    },
+                    required: ['added', 'changed', 'removed', 'examples']
+                },
+                MetahubSourceUpdateImpact: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: {
+                        entities: { $ref: '#/components/schemas/MetahubSourceUpdateImpactCategory' },
+                        fields: { $ref: '#/components/schemas/MetahubSourceUpdateImpactCategory' },
+                        seedRecords: { $ref: '#/components/schemas/MetahubSourceUpdateImpactCategory' },
+                        modules: { $ref: '#/components/schemas/MetahubSourceUpdateImpactCategory' },
+                        layouts: { $ref: '#/components/schemas/MetahubSourceUpdateImpactCategory' },
+                        runtimeData: { type: 'string', enum: ['preserved_until_application_sync', 'destructive_schema_changes'] },
+                        localSettings: { type: 'string', const: 'preserved' }
+                    },
+                    required: ['entities', 'fields', 'seedRecords', 'modules', 'layouts', 'runtimeData', 'localSettings']
+                },
+                MetahubSourceDependencyUpdateRequest: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: {
+                        expectedVersion: { $ref: '#/components/schemas/MetahubSourceExpectedVersion' },
+                        previewFingerprint: { type: 'string', pattern: '^[a-f0-9]{64}$', minLength: 64, maxLength: 64 },
+                        namespace: { $ref: '#/components/schemas/MetahubSourceNamespace' },
+                        updatePolicy: { type: 'string', enum: ['pinned', 'track'] },
+                        isRequired: { type: 'boolean' },
+                        sortOrder: { type: 'integer', minimum: -9007199254740991, maximum: 9007199254740991 },
+                        refreshLatest: { type: 'boolean' }
+                    },
+                    required: ['expectedVersion', 'previewFingerprint'],
+                    anyOf: [
+                        { required: ['namespace'] },
+                        { required: ['updatePolicy'] },
+                        { required: ['isRequired'] },
+                        { required: ['sortOrder'] },
+                        { properties: { refreshLatest: { const: true } }, required: ['refreshLatest'] }
+                    ]
+                },
+                MetahubSourceDependencyDeleteRequest: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: { expectedVersion: { $ref: '#/components/schemas/MetahubSourceExpectedVersion' } },
+                    required: ['expectedVersion']
                 },
                 ApplicationLocalizedInput: {
                     oneOf: [{ type: 'string' }, { type: 'object', additionalProperties: { type: 'string' } }]

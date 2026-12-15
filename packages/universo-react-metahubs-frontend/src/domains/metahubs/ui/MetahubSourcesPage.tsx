@@ -284,7 +284,7 @@ const MetahubSourcesPage = () => {
         const hasExamples = category.added > 0 || category.changed > 0 || category.removed > 0
         return (
             <Box key={label} sx={{ minWidth: 0 }}>
-                <Typography variant='body2' fontWeight={600}>
+                <Typography variant='body2' sx={{ fontWeight: 600 }}>
                     {t('metahubs:sources.impact.categorySummary', '{{label}}: +{{added}}, ~{{changed}}, −{{removed}}', {
                         label,
                         added: category.added,
@@ -364,7 +364,7 @@ const MetahubSourcesPage = () => {
                 width: 56,
                 align: 'center',
                 render: (_row, index) => (
-                    <Typography variant='body2' color='text.secondary'>
+                    <Typography variant='body2' sx={{ color: 'text.secondary' }}>
                         {index + 1}
                     </Typography>
                 )
@@ -375,10 +375,10 @@ const MetahubSourcesPage = () => {
                 width: 300,
                 render: (row) => (
                     <Stack spacing={0.25} sx={{ minWidth: 0 }}>
-                        <Typography variant='body2' fontWeight={600} noWrap>
+                        <Typography variant='body2' sx={{ fontWeight: 600 }} noWrap>
                             {row.sourceName}
                         </Typography>
-                        <Typography variant='caption' color='text.secondary' noWrap>
+                        <Typography variant='caption' sx={{ color: 'text.secondary' }} noWrap>
                             {row.publicationName} · {row.currentVersion}
                         </Typography>
                     </Stack>
@@ -406,7 +406,7 @@ const MetahubSourcesPage = () => {
                             }
                         />
                         {row.hasUpdate ? (
-                            <Typography variant='caption' color={row.updatePolicy === 'track' ? 'warning.main' : 'text.secondary'}>
+                            <Typography variant='caption' sx={{ color: row.updatePolicy === 'track' ? 'warning.main' : 'text.secondary' }}>
                                 {row.updatePolicy === 'track'
                                     ? t('metahubs:sources.updateAvailable', 'Update available: {{version}}', {
                                           version: row.latestVersion
@@ -414,7 +414,7 @@ const MetahubSourcesPage = () => {
                                     : t('metahubs:sources.pinnedUpdateAvailable', 'New version available; this source stays pinned.')}
                             </Typography>
                         ) : row.updatePolicy === 'track' ? (
-                            <Typography variant='caption' color='text.secondary'>
+                            <Typography variant='caption' sx={{ color: 'text.secondary' }}>
                                 {t('metahubs:sources.upToDate', 'Up to date')}
                             </Typography>
                         ) : null}
@@ -484,7 +484,7 @@ const MetahubSourcesPage = () => {
                     <Box component='form' onSubmit={handleAddSource}>
                         <Stack spacing={2}>
                             <Typography variant='h6'>{t('metahubs:sources.addTitle', 'Add a source')}</Typography>
-                            <Typography variant='body2' color='text.secondary'>
+                            <Typography variant='body2' sx={{ color: 'text.secondary' }}>
                                 {t('metahubs:sources.addDescription', 'Link a published version from another metahub for reuse.')}
                             </Typography>
                             <Box
@@ -621,7 +621,7 @@ const MetahubSourcesPage = () => {
                                     label={t('metahubs:sources.fields.namespace', 'Namespace')}
                                     value={namespace}
                                     onChange={(event) => setNamespace(event.target.value)}
-                                    inputProps={{ maxLength: 96, autoCapitalize: 'none', spellCheck: false }}
+                                    slotProps={{ htmlInput: { maxLength: 96, autoCapitalize: 'none', spellCheck: false } }}
                                     helperText={t('metahubs:sources.namespaceHelp', 'Use lowercase letters, numbers, dots, or hyphens.')}
                                 />
                                 <FormControl fullWidth>
@@ -645,7 +645,7 @@ const MetahubSourcesPage = () => {
                                     label={t('metahubs:sources.fields.order', 'Order')}
                                     value={sortOrderInput}
                                     onChange={(event) => setSortOrderInput(event.target.value)}
-                                    inputProps={{ min: 0, step: 1 }}
+                                    slotProps={{ htmlInput: { min: 0, step: 1 } }}
                                 />
                                 <FormControlLabel
                                     control={<Switch checked={isRequired} onChange={(event) => setIsRequired(event.target.checked)} />}
@@ -751,7 +751,7 @@ const MetahubSourcesPage = () => {
                                         )}
                                     </Alert>
                                 )}
-                                <Typography variant='caption' color='text.secondary'>
+                                <Typography variant='caption' sx={{ color: 'text.secondary' }}>
                                     {t('metahubs:sources.impact.localSettingsPreserved', 'Local metahub settings are preserved.')}
                                 </Typography>
                             </Stack>
@@ -773,7 +773,7 @@ const MetahubSourcesPage = () => {
                                 i18nNamespace='flowList'
                                 tableAriaLabel={t('metahubs:sources.tableLabel', 'Metahub source dependencies')}
                                 renderActions={(row) => (
-                                    <Stack direction='row' spacing={0.5} justifyContent='flex-end' alignItems='center'>
+                                    <Stack direction='row' spacing={0.5} sx={{ justifyContent: 'flex-end', alignItems: 'center' }}>
                                         {row.updatePolicy === 'track' && row.hasUpdate ? (
                                             <Tooltip title={t('metahubs:sources.refreshAction', 'Review update to latest')}>
                                                 <span>
