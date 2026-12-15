@@ -2,6 +2,7 @@ import { useState, useMemo, useCallback, type MouseEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Alert, Box, Button, ButtonBase, FormControlLabel, Radio, RadioGroup, Skeleton, Stack, Typography } from '@mui/material'
 import AddRoundedIcon from '@mui/icons-material/AddRounded'
+import FolderZipOutlinedIcon from '@mui/icons-material/FolderZipOutlined'
 import SettingsRoundedIcon from '@mui/icons-material/SettingsRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import LogoutRoundedIcon from '@mui/icons-material/LogoutRounded'
@@ -767,6 +768,18 @@ const ApplicationList = () => {
                                       }
                                     : undefined
                             }
+                            primaryActionMenuItems={
+                                canCreateApplications
+                                    ? [
+                                          {
+                                              label: t('suiteArchiveImport.action', 'Import suite archive'),
+                                              onClick: () => navigate('/applications/suite-archive-import'),
+                                              startIcon: <FolderZipOutlinedIcon fontSize='small' />
+                                          }
+                                      ]
+                                    : undefined
+                            }
+                            primaryActionMenuAriaLabel={t('suiteArchiveImport.action', 'Import suite archive')}
                         />
                     </ViewHeader>
 

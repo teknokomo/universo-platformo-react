@@ -29,6 +29,7 @@ const runtimeMocks = vi.hoisted(() => ({
     setPaginationModel: vi.fn(),
     dashboardStateOverrides: {} as Record<string, unknown>,
     templateKey: 'dashboard',
+    playCanvasLayoutConfig: {} as Record<string, unknown>,
     templateQueryOptions: undefined as { queryKey?: unknown; queryFn?: () => Promise<unknown> } | undefined,
     applicationDetailsData: { name: { en: 'Test application', ru: 'Тестовое приложение' } } as Record<string, unknown>,
     getApplication: vi.fn(),
@@ -61,6 +62,13 @@ const runtimeMocks = vi.hoisted(() => ({
         details?: { locale?: string }
         placementScopes?: Record<string, { widgetId: string; layoutId: string }>
     } | null,
+    capturedRingoProps: null as {
+        applicationId?: string
+        workspaceId?: string | null
+        locale?: string
+        appearance?: unknown
+    } | null,
+    capturedPlayCanvasProps: null as Record<string, unknown> | null,
     triggerRerender: undefined as undefined | (() => void)
 }))
 
@@ -151,7 +159,10 @@ vi.mock('@tanstack/react-query', async () => {
                     resolvedEntityTypeId: runtimeMocks.resolvedEntityTypeId,
                     layout: {
                         templateKey: runtimeMocks.templateKey,
-                        config: { sideMenu: { availableModes: ['wide', 'compact'], primaryMode: 'compact', rememberUserChoice: true } }
+                        config:
+                            runtimeMocks.templateKey === 'playcanvas'
+                                ? runtimeMocks.playCanvasLayoutConfig
+                                : { sideMenu: { availableModes: ['wide', 'compact'], primaryMode: 'compact', rememberUserChoice: true } }
                     },
                     widgets: runtimeMocks.effectiveLayoutWidgets ?? [
                         {
@@ -242,6 +253,20 @@ vi.mock('../../api/mutations', () => ({
     usePendingRuntimeCellMutations: vi.fn(() => []),
     buildPendingRuntimeCellMap: vi.fn(() => new Map()),
     getRuntimeCellPendingKey: vi.fn((rowId: string, field: string) => `${rowId}:${field}`)
+}))
+
+vi.mock('../application-runtime/PlayCanvasApplicationHost', () => ({
+    PlayCanvasApplicationHost: (props: Record<string, unknown>) => {
+        runtimeMocks.capturedPlayCanvasProps = props
+        return <div data-testid='playcanvas-application-host'>playcanvas</div>
+    }
+}))
+
+vi.mock('../application-runtime/RingoApplicationRuntime', () => ({
+    RingoApplicationRuntime: (props: { applicationId: string; workspaceId: string | null; locale: string; appearance?: unknown }) => {
+        runtimeMocks.capturedRingoProps = props
+        return <div data-testid='ringo-application-runtime'>ringo</div>
+    }
 }))
 
 vi.mock('@universo-react/apps-template-mui', async (importOriginal) => {
@@ -680,6 +705,7 @@ describe('ApplicationRuntime pending interaction safety', () => {
         runtimeMocks.capturedRowActionsContext = null
         runtimeMocks.dashboardStateOverrides = {}
         runtimeMocks.templateKey = 'dashboard'
+        runtimeMocks.playCanvasLayoutConfig = {}
         runtimeMocks.templateQueryOptions = undefined
         runtimeMocks.applicationDetailsData = { name: { en: 'Test application', ru: 'Тестовое приложение' } }
         runtimeMocks.getApplication.mockReset()
@@ -692,6 +718,8 @@ describe('ApplicationRuntime pending interaction safety', () => {
         runtimeMocks.capturedDashboardProps = null
         runtimeMocks.capturedMarketingProps = null
         runtimeMocks.capturedMessengerProps = null
+        runtimeMocks.capturedRingoProps = null
+        runtimeMocks.capturedPlayCanvasProps = null
         runtimeMocks.triggerRerender = undefined
     })
 
@@ -731,53 +759,99 @@ describe('ApplicationRuntime pending interaction safety', () => {
         })
     })
 
-    it('dispatches authenticated Messenger layouts to the shared Messenger shell', () => {
+    it('dispatches authenticated Messenger applications to the standalone first-party Ringo surface', async () => {
         runtimeMocks.templateKey = 'messenger-app'
-        runtimeMocks.effectiveLayoutWidgets = [
-            {
-                id: 'effective-messenger-header',
-                layoutId: 'effective-messenger-layout',
-                instanceKey: 'messenger-header',
-                parentInstanceKey: null,
-                slotKey: null,
-                zone: 'top',
-                widgetKey: 'header',
-                sortOrder: 1,
-                config: {},
-                isActive: true,
-                version: 1
-            },
-            {
-                id: 'effective-messenger-title',
-                layoutId: 'effective-messenger-layout',
-                instanceKey: 'messenger-title',
-                parentInstanceKey: null,
-                slotKey: null,
-                zone: 'center',
-                widgetKey: 'detailsTitle',
-                sortOrder: 2,
-                config: { level: 'h2' },
-                isActive: true,
-                version: 1
-            }
-        ]
 
         renderRuntimePageAt('/applications/app-1/runtime?locale=ru')
 
-        expect(screen.getByTestId('messenger-runtime-shell')).toBeInTheDocument()
+        expect(await screen.findByTestId('ringo-application-runtime')).toBeInTheDocument()
         expect(screen.queryByTestId('apps-dashboard')).not.toBeInTheDocument()
-        expect(runtimeMocks.capturedMessengerProps).toMatchObject({
-            zones: {
-                top: [expect.objectContaining({ instanceKey: 'messenger-header', widgetKey: 'header' })],
-                center: [expect.objectContaining({ instanceKey: 'messenger-title', widgetKey: 'detailsTitle' })],
-                bottom: []
-            },
-            details: { locale: 'ru' },
-            placementScopes: {
-                'messenger-header': { widgetId: 'effective-messenger-header', layoutId: 'effective-messenger-layout' },
-                'messenger-title': { widgetId: 'effective-messenger-title', layoutId: 'effective-messenger-layout' }
-            }
+        expect(screen.queryByTestId('messenger-runtime-shell')).not.toBeInTheDocument()
+        expect(runtimeMocks.capturedRingoProps).toMatchObject({
+            applicationId: 'app-1',
+            workspaceId: null,
+            locale: 'ru',
+            appearance: null
         })
+    })
+
+    it('routes authenticated PlayCanvas applications through the full-window host with server-selected bindings', async () => {
+        runtimeMocks.templateKey = 'playcanvas'
+        runtimeMocks.applicationDetailsData = {
+            name: { en: 'Test application', ru: 'Тестовое приложение' },
+            permissions: { editContent: true }
+        }
+        runtimeMocks.playCanvasLayoutConfig = {
+            appearance: { mode: 'light' },
+            runtimeManifest: {
+                source: 'publishedManifest',
+                projectId: '0190a9b5-3cde-7abc-8def-0123456789ae',
+                sceneId: null,
+                checksum: 'a'.repeat(64),
+                widgetId: '0190a9b5-3cde-7abc-8def-0123456789b0',
+                failClosed: true
+            }
+        }
+
+        renderRuntimePageAt('/applications/app-1/runtime?themeVariant=dark')
+
+        expect(await screen.findByTestId('playcanvas-application-host')).toBeInTheDocument()
+        expect(screen.queryByTestId('apps-dashboard')).not.toBeInTheDocument()
+        expect(runtimeMocks.capturedPlayCanvasProps).toMatchObject({
+            applicationId: 'app-1',
+            runtimeManifest: runtimeMocks.playCanvasLayoutConfig.runtimeManifest,
+            appearance: runtimeMocks.playCanvasLayoutConfig.appearance,
+            themeVariant: 'dark',
+            currentWorkspaceId: null,
+            canControlScene: true
+        })
+        expect(runtimeMocks.capturedPlayCanvasProps?.onReturn).toEqual(expect.any(Function))
+    })
+
+    it('applies saved MMOOMM locale and theme settings while preserving the runtime route scope', async () => {
+        runtimeMocks.templateKey = 'playcanvas'
+        runtimeMocks.applicationDetailsData = {
+            name: { en: 'Test application', ru: 'Тестовое приложение' },
+            permissions: { editContent: true }
+        }
+        runtimeMocks.playCanvasLayoutConfig = {
+            runtimeManifest: {
+                source: 'publishedManifest',
+                projectId: '0190a9b5-3cde-7abc-8def-0123456789ae',
+                sceneId: null,
+                checksum: 'a'.repeat(64),
+                widgetId: '0190a9b5-3cde-7abc-8def-0123456789b0',
+                failClosed: true
+            }
+        }
+
+        renderRuntimePageAt('/applications/app-1/runtime?workspaceId=0190a9b5-3cde-7abc-8def-0123456789af&mode=play')
+        expect(await screen.findByTestId('playcanvas-application-host')).toBeInTheDocument()
+        const applySettings = runtimeMocks.capturedPlayCanvasProps?.onApplySettings as
+            | ((settings: { locale: 'en' | 'ru'; theme: 'system' | 'light' | 'dark' }) => void)
+            | undefined
+        if (!applySettings) throw new Error('PlayCanvas host settings callback is required')
+
+        act(() => applySettings({ locale: 'ru', theme: 'dark' }))
+
+        await waitFor(() => {
+            const search = screen.getByTestId('runtime-location-search').textContent ?? ''
+            const params = new URLSearchParams(search)
+            expect(params.get('locale')).toBe('ru')
+            expect(params.get('themeVariant')).toBe('dark')
+            expect(params.get('workspaceId')).toBe('0190a9b5-3cde-7abc-8def-0123456789af')
+            expect(params.get('mode')).toBe('play')
+        })
+    })
+
+    it('fails closed when an authenticated PlayCanvas layout has no exact published manifest binding', () => {
+        runtimeMocks.templateKey = 'playcanvas'
+        runtimeMocks.playCanvasLayoutConfig = {}
+
+        renderRuntimePageAt('/applications/app-1/runtime')
+
+        expect(screen.getByText('The published 3D scene is not configured.')).toBeInTheDocument()
+        expect(screen.queryByTestId('playcanvas-application-host')).not.toBeInTheDocument()
     })
 
     it('fails closed for an unsupported authenticated template', () => {

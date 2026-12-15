@@ -36,6 +36,10 @@
             "messengerApp": {
                 "name": "Messenger app",
                 "description": "A bot-backed application layout for messaging platforms."
+            },
+            "playcanvas": {
+                "name": "PlayCanvas",
+                "description": "A full-window PlayCanvas application runtime."
             }
         },
         "add": "Add",

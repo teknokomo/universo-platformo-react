@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next'
 import '@universo-react/admin-frontend/i18n'
 import '@universo-react/start-frontend/i18n'
 import '@universo-react/applications-frontend/i18n'
+import '@universo-react/metahubs-frontend/i18n'
 import '@universo-react/metapanel-frontend/i18n'
 
 import {
@@ -43,6 +44,9 @@ const PrivacyPage = Loadable(lazy(() => import('@universo-react/start-frontend/v
 const MetapanelDashboard = Loadable(lazy(() => import('@universo-react/metapanel-frontend/views/MetapanelDashboard')))
 
 const ApplicationsApplicationList = Loadable(lazy(() => import('@universo-react/applications-frontend/pages/ApplicationList')))
+const ApplicationsSuiteArchiveImport = Loadable(
+    lazy(() => import('@universo-react/applications-frontend/pages/SuiteArchiveImport'))
+)
 const ApplicationsApplicationBoard = Loadable(lazy(() => import('@universo-react/applications-frontend/pages/ApplicationBoard')))
 const ApplicationsApplicationMembers = Loadable(lazy(() => import('@universo-react/applications-frontend/pages/ApplicationMembers')))
 const ApplicationsApplicationMigrations = Loadable(lazy(() => import('@universo-react/applications-frontend/pages/ApplicationMigrations')))
@@ -62,6 +66,9 @@ const PublicGuestRuntimePage = Loadable(lazy(() => import('@universo-react/apps-
 const MetahubList = Loadable(lazy(() => import('@universo-react/metahubs-frontend').then((m) => ({ default: m.MetahubList }))))
 const MetahubBoard = Loadable(lazy(() => import('@universo-react/metahubs-frontend').then((m) => ({ default: m.MetahubBoard }))))
 const PublicationList = Loadable(lazy(() => import('@universo-react/metahubs-frontend').then((m) => ({ default: m.PublicationList }))))
+const MetahubSourcesPage = Loadable(
+    lazy(() => import('@universo-react/metahubs-frontend').then((m) => ({ default: m.MetahubSourcesPage })))
+)
 const BranchList = Loadable(lazy(() => import('@universo-react/metahubs-frontend').then((m) => ({ default: m.BranchList }))))
 const EntitiesWorkspace = Loadable(lazy(() => import('@universo-react/metahubs-frontend').then((m) => ({ default: m.EntitiesWorkspace }))))
 const StandardEntityChildCollectionPage = Loadable(
@@ -360,7 +367,10 @@ const MainRoutes = {
         {
             path: 'applications',
             element: <Outlet />,
-            children: [{ index: true, element: <ApplicationsApplicationList /> }]
+            children: [
+                { index: true, element: <ApplicationsApplicationList /> },
+                { path: 'suite-archive-import', element: <ApplicationsSuiteArchiveImport /> }
+            ]
         },
         {
             path: 'metahubs',
@@ -377,6 +387,7 @@ const MainRoutes = {
             children: [
                 { index: true, element: <MetahubBoard /> },
                 { path: 'publications', element: <PublicationList /> },
+                { path: 'sources', element: <MetahubSourcesPage /> },
                 { path: 'publication/:publicationId/versions', element: <PublicationVersionList /> },
                 { path: 'publication/:publicationId/applications', element: <PublicationApplicationList /> },
                 { path: 'migrations', element: <MetahubMigrations /> },

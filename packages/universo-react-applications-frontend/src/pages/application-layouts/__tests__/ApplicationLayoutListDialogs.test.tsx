@@ -2,22 +2,27 @@ import { useState } from 'react'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { TFunction } from 'i18next'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import commonEn from '@universo-react/i18n/locales/en/common.json'
 import commonRu from '@universo-react/i18n/locales/ru/common.json'
 import type { ApplicationLayout, ApplicationLayoutScope, ApplicationTemplateKey } from '@universo-react/types'
+import { fetchRuntimePlayCanvasManifests } from '@universo-react/apps-template-mui/api/playcanvas-runtime'
 import { ApplicationLayoutListDialogs } from '../ApplicationLayoutListDialogs'
+
+vi.mock('@universo-react/apps-template-mui/api/playcanvas-runtime', () => ({ fetchRuntimePlayCanvasManifests: vi.fn() }))
 
 const commonTranslations = { en: commonEn.common, ru: commonRu.common }
 let activeLocale: keyof typeof commonTranslations = 'en'
 
-const translate = ((key: string, fallback?: string | { defaultValue?: string }) => {
+const translate = ((key: string, fallback?: string | { defaultValue?: string; [key: string]: unknown }) => {
     const translated = key.split('.').reduce<unknown>((value, segment) => {
         if (!value || typeof value !== 'object') return undefined
         return (value as Record<string, unknown>)[segment]
     }, commonTranslations[activeLocale])
-    if (typeof translated === 'string') return translated
-    return typeof fallback === 'string' ? fallback : fallback?.defaultValue ?? key
+    const template = typeof translated === 'string' ? translated : typeof fallback === 'string' ? fallback : fallback?.defaultValue ?? key
+    const values = typeof fallback === 'object' && fallback ? fallback : {}
+    return template.replace(/\{\{(\w+)\}\}/gu, (_match, name: string) => String(values[name] ?? ''))
 }) as unknown as TFunction
 
 afterEach(() => {
@@ -74,36 +79,41 @@ function CreateHarness({ onCreate, canSelectGlobalTemplate = true }: { onCreate:
     const [scopeId, setScopeId] = useState('global')
     const [templateKey, setTemplateKey] = useState<ApplicationTemplateKey>('dashboard')
 
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     return (
-        <ApplicationLayoutListDialogs
-            t={translate}
-            tc={translate}
-            scopes={scopes}
-            templateKey={templateKey}
-            defaultTemplateKey='dashboard'
-            canSelectGlobalTemplate={canSelectGlobalTemplate}
-            setTemplateKey={setTemplateKey}
-            createOpen={createOpen}
-            setCreateOpen={setCreateOpen}
-            name={name}
-            setName={setName}
-            scopeId={scopeId}
-            setScopeId={setScopeId}
-            onCreate={onCreate}
-            isCreating={false}
-            editingLayout={null}
-            setEditingLayout={() => undefined}
-            nameEn=''
-            setNameEn={() => undefined}
-            nameRu=''
-            setNameRu={() => undefined}
-            descriptionEn=''
-            setDescriptionEn={() => undefined}
-            descriptionRu=''
-            setDescriptionRu={() => undefined}
-            onSave={() => undefined}
-            isSaving={false}
-        />
+        <QueryClientProvider client={queryClient}>
+            <ApplicationLayoutListDialogs
+                t={translate}
+                tc={translate}
+                locale={activeLocale}
+                applicationId='test-application'
+                scopes={scopes}
+                templateKey={templateKey}
+                defaultTemplateKey='dashboard'
+                canSelectGlobalTemplate={canSelectGlobalTemplate}
+                setTemplateKey={setTemplateKey}
+                createOpen={createOpen}
+                setCreateOpen={setCreateOpen}
+                name={name}
+                setName={setName}
+                scopeId={scopeId}
+                setScopeId={setScopeId}
+                onCreate={onCreate}
+                isCreating={false}
+                editingLayout={null}
+                setEditingLayout={() => undefined}
+                nameEn=''
+                setNameEn={() => undefined}
+                nameRu=''
+                setNameRu={() => undefined}
+                descriptionEn=''
+                setDescriptionEn={() => undefined}
+                descriptionRu=''
+                setDescriptionRu={() => undefined}
+                onSave={() => undefined}
+                isSaving={false}
+            />
+        </QueryClientProvider>
     )
 }
 
@@ -114,43 +124,107 @@ function EditHarness({ onSave }: { onSave: () => void }) {
     const [descriptionEn, setDescriptionEn] = useState('')
     const [descriptionRu, setDescriptionRu] = useState('')
 
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     return (
-        <ApplicationLayoutListDialogs
-            t={translate}
-            tc={translate}
-            scopes={scopes}
-            templateKey='dashboard'
-            defaultTemplateKey='dashboard'
-            canSelectGlobalTemplate={false}
-            setTemplateKey={() => undefined}
-            createOpen={false}
-            setCreateOpen={() => undefined}
-            name=''
-            setName={() => undefined}
-            scopeId='global'
-            setScopeId={() => undefined}
-            onCreate={() => undefined}
-            isCreating={false}
-            editingLayout={editingLayout}
-            setEditingLayout={setEditingLayout}
-            nameEn={nameEn}
-            setNameEn={setNameEn}
-            nameRu={nameRu}
-            setNameRu={setNameRu}
-            descriptionEn={descriptionEn}
-            setDescriptionEn={setDescriptionEn}
-            descriptionRu={descriptionRu}
-            setDescriptionRu={setDescriptionRu}
-            onSave={onSave}
-            isSaving={false}
-        />
+        <QueryClientProvider client={queryClient}>
+            <ApplicationLayoutListDialogs
+                t={translate}
+                tc={translate}
+                locale={activeLocale}
+                applicationId='test-application'
+                scopes={scopes}
+                templateKey='dashboard'
+                defaultTemplateKey='dashboard'
+                canSelectGlobalTemplate={false}
+                setTemplateKey={() => undefined}
+                createOpen={false}
+                setCreateOpen={() => undefined}
+                name=''
+                setName={() => undefined}
+                scopeId='global'
+                setScopeId={() => undefined}
+                onCreate={() => undefined}
+                isCreating={false}
+                editingLayout={editingLayout}
+                setEditingLayout={setEditingLayout}
+                nameEn={nameEn}
+                setNameEn={setNameEn}
+                nameRu={nameRu}
+                setNameRu={setNameRu}
+                descriptionEn={descriptionEn}
+                setDescriptionEn={setDescriptionEn}
+                descriptionRu={descriptionRu}
+                setDescriptionRu={setDescriptionRu}
+                onSave={onSave}
+                isSaving={false}
+            />
+        </QueryClientProvider>
     )
 }
 
 describe('ApplicationLayoutListDialogs', () => {
+    it('requires and stores an exact published PlayCanvas scene binding', async () => {
+        const user = userEvent.setup()
+        const onCreate = vi.fn()
+        vi.mocked(fetchRuntimePlayCanvasManifests).mockResolvedValue({
+            manifests: [
+                {
+                    schemaVersion: 1,
+                    projectId: '019f3100-0000-7000-8000-000000000101',
+                    sceneId: '019f3100-0000-7000-8000-000000000102',
+                    checksum: 'a'.repeat(64),
+                    assets: [],
+                    scripts: [],
+                    sourceWidgets: [
+                        {
+                            widgetId: '019f3100-0000-7000-8000-000000000103',
+                            scopeEntityId: null,
+                            title: { en: 'Flight controls', ru: 'Управление полётом' }
+                        },
+                        {
+                            widgetId: '019f3100-0000-7000-8000-000000000104',
+                            scopeEntityId: '019f3100-0000-7000-8000-000000000105',
+                            title: { en: 'Landing controls', ru: 'Управление посадкой' }
+                        }
+                    ],
+                    browserAdapter: {
+                        productId: 'universo-mmoomm',
+                        productVersion: '0.1.0',
+                        protocolVersion: 1,
+                        schemaFingerprint: 'mmoomm:test:v1',
+                        adapterAbiVersion: 3,
+                        artifactHash: 'b'.repeat(64)
+                    }
+                }
+            ]
+        })
+        render(<CreateHarness onCreate={onCreate} />)
+
+        await user.type(screen.getByRole('textbox', { name: /^Name/ }), 'MMOOMM runtime')
+        await user.click(screen.getByRole('combobox', { name: 'Template' }))
+        await user.click(screen.getByRole('option', { name: 'PlayCanvas' }))
+        await user.click(screen.getByRole('button', { name: 'Create layout' }))
+        expect(await screen.findByText('Choose a published scene for this application.')).toBeVisible()
+        await user.click(screen.getByRole('combobox', { name: 'Published PlayCanvas scene' }))
+        expect(await screen.findByRole('option', { name: 'Published scene 1 — Flight controls' })).toBeVisible()
+        expect(screen.getByRole('option', { name: 'Published scene 2 — Landing controls' })).toBeVisible()
+        expect(screen.getByRole('dialog', { hidden: true })).not.toHaveTextContent('019f3100-0000-7000-8000-000000000103')
+        await user.click(screen.getByRole('option', { name: 'Published scene 1 — Flight controls' }))
+        await user.click(screen.getByRole('button', { name: 'Create layout' }))
+
+        expect(onCreate).toHaveBeenCalledWith({
+            source: 'publishedManifest',
+            projectId: '019f3100-0000-7000-8000-000000000101',
+            sceneId: '019f3100-0000-7000-8000-000000000102',
+            checksum: 'a'.repeat(64),
+            widgetId: '019f3100-0000-7000-8000-000000000103',
+            failClosed: true
+        })
+    })
+
     it.each([
-        { locale: 'en' as const, labels: ['Dashboard', 'Marketing page', 'Messenger app'] },
-        { locale: 'ru' as const, labels: ['Дашборд', 'Маркетинговая страница', 'Приложение для мессенджера'] }
+        { locale: 'en' as const, labels: ['Dashboard', 'Marketing page', 'Messenger app', 'PlayCanvas'] },
+        { locale: 'ru' as const, labels: ['Дашборд', 'Маркетинговая страница', 'Приложение для мессенджера', 'PlayCanvas'] }
     ])('renders registry template choices with shared $locale labels', async ({ locale, labels }) => {
         activeLocale = locale
         const user = userEvent.setup()

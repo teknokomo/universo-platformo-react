@@ -14,6 +14,13 @@ const resolvedSchemaVersion = (entry: string): string => {
 }
 
 describe('@universo-react/colyseus-client Schema runtime audit', () => {
+    it('loads the generated CommonJS entrypoint and exposes the SDK API', () => {
+        const sdk = require(path.join(packageRoot, 'dist/index.js')) as { Client?: unknown; Room?: unknown }
+
+        expect(sdk.Client).toBeTypeOf('function')
+        expect(sdk.Room).toBeTypeOf('function')
+    })
+
     it('resolves the SDK and direct dependency to one physical Schema 4.0.31 runtime', () => {
         const schemaEntry = require.resolve('@colyseus/schema')
         const sdkEntry = require.resolve('@colyseus/sdk')
@@ -36,6 +43,7 @@ describe('@universo-react/colyseus-client Schema runtime audit', () => {
     it('emits exactly one Schema 4.0.31 module in a real browser bundle containing the SDK and direct Schema import', async () => {
         const virtualEntry = 'virtual:colyseus-schema-browser-audit'
         const browserModuleIds: string[] = []
+        let browserBundleCode = ''
         await build({
             root: packageRoot,
             configFile: false,
@@ -73,7 +81,10 @@ describe('@universo-react/colyseus-client Schema runtime audit', () => {
                     },
                     generateBundle(_options, bundle) {
                         for (const output of Object.values(bundle)) {
-                            if (output.type === 'chunk') browserModuleIds.push(...Object.keys(output.modules))
+                            if (output.type === 'chunk') {
+                                browserModuleIds.push(...Object.keys(output.modules))
+                                browserBundleCode += output.code
+                            }
                         }
                     }
                 }
@@ -85,5 +96,7 @@ describe('@universo-react/colyseus-client Schema runtime audit', () => {
         expect(schemaModules).toHaveLength(1)
         expect(schemaModules[0]).toContain('@colyseus+schema@4.0.31')
         expect(browserModuleIds.join('\n')).not.toContain('@colyseus+schema@4.0.25')
+        expect(browserBundleCode).toMatch(/registerSerializer\(["']schema["']/)
+        expect(browserBundleCode).toMatch(/registerSerializer\(["']none["']/)
     }, 20_000)
 })

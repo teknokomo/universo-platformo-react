@@ -36,6 +36,10 @@
             "messengerApp": {
                 "name": "Приложение для мессенджера",
                 "description": "Макет приложения бота для платформ обмена сообщениями."
+            },
+            "playcanvas": {
+                "name": "PlayCanvas",
+                "description": "Полноэкранная среда приложения PlayCanvas."
             }
         },
         "add": "Добавить",

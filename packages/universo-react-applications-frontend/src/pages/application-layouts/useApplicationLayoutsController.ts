@@ -13,7 +13,8 @@ import type {
     ApplicationLayoutWidgetMutation,
     ApplicationLayoutDetailResponse,
     LayoutLogicalPlacement,
-    ApplicationTemplateKey
+    ApplicationTemplateKey,
+    PlayCanvasApplicationConfig
 } from '@universo-react/types'
 import { canAddApplicationLayoutWidget, getLayoutWidgetDefinition } from '@universo-react/types'
 import { extractAxiosError } from '@universo-react/utils'
@@ -669,6 +670,8 @@ export const useApplicationLayoutsController = () => {
                 return t('layouts.templates.marketingPage', 'Marketing page')
             case 'messenger-app':
                 return tc('templates.messengerApp.name', { defaultValue: 'Messenger app' })
+            case 'playcanvas':
+                return tc('templates.playcanvas.name', { defaultValue: 'PlayCanvas' })
         }
     }
 
@@ -686,7 +689,7 @@ export const useApplicationLayoutsController = () => {
         setCreateOpen(true)
     }
 
-    const handleCreate = () => {
+    const handleCreate = (runtimeManifest?: PlayCanvasApplicationConfig['runtimeManifest']) => {
         const selectedScope = scopesById.get(scopeId)
         const normalizedName = name.trim()
         if (!normalizedName || (scopeId !== 'global' && !selectedScope?.scopeEntityId)) return
@@ -700,7 +703,7 @@ export const useApplicationLayoutsController = () => {
             isActive: true,
             isDefault: false,
             sortOrder: layouts.length + 1,
-            config: {}
+            config: createTemplateKey === 'playcanvas' && runtimeManifest ? { runtimeManifest } : {}
         })
     }
 
@@ -712,7 +715,7 @@ export const useApplicationLayoutsController = () => {
         setLayoutDescriptionRu(resolveLocalizedText(layout.description ?? {}, 'ru', ''))
     }
 
-    const handleLayoutSave = async () => {
+    const handleLayoutSave = async (runtimeManifest?: PlayCanvasApplicationConfig['runtimeManifest']) => {
         if (!editingLayout) return
         const normalizedNameEn = layoutNameEn.trim()
         const normalizedNameRu = layoutNameRu.trim()
@@ -731,7 +734,10 @@ export const useApplicationLayoutsController = () => {
                                   en: layoutDescriptionEn.trim() || layoutDescriptionRu.trim(),
                                   ru: layoutDescriptionRu.trim() || layoutDescriptionEn.trim()
                               }
-                            : null
+                            : null,
+                    ...(editingLayout.templateKey === 'playcanvas' && runtimeManifest
+                        ? { config: { ...editingLayout.config, runtimeManifest } }
+                        : {})
                 }
             })
             setEditingLayout(null)

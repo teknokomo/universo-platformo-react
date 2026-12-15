@@ -118,8 +118,12 @@ vi.mock('@universo-react/template-mui', async () => {
     return {
         ...actual,
         TemplateMainCard: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-        ToolbarControls: ({ primaryAction }: { primaryAction?: { label: string; onClick: () => void } }) =>
-            primaryAction ? <button onClick={primaryAction.onClick}>{primaryAction.label}</button> : null,
+        ToolbarControls: ({ primaryAction }: { primaryAction?: { label: string; onClick: () => void; disabled?: boolean } }) =>
+            primaryAction ? (
+                <button onClick={primaryAction.onClick} disabled={primaryAction.disabled}>
+                    {primaryAction.label}
+                </button>
+            ) : null,
         EmptyListState: ({ title, description }: { title: string; description: string }) => (
             <div>
                 <div>{title}</div>
@@ -414,6 +418,68 @@ describe('ComponentList system tab', () => {
             keepPreviousDataOnQueryKeyChange: false
         })
         expect(goToPageMock).toHaveBeenCalledWith(1)
+    })
+
+    it('keeps create disabled until the component list finishes loading', async () => {
+        usePaginatedMock.mockReturnValue({
+            data: [],
+            isLoading: true,
+            isFetching: true,
+            isPending: true,
+            error: null,
+            meta: {
+                totalAll: 0,
+                limit: 100,
+                limitReached: false,
+                childSearchMatchParentIds: []
+            },
+            pagination: { totalItems: 0, page: 1, limit: 20, totalPages: 1, hasNextPage: false, hasPrevPage: false },
+            actions: { setSearch: vi.fn(), goToPage: goToPageMock }
+        })
+
+        render(
+            <MemoryRouter initialEntries={['/metahub/metahub-1/entities/object/instance/object-1/components']}>
+                <Routes>
+                    <Route
+                        path='/metahub/:metahubId/entities/:kindKey/instance/:objectCollectionId/components'
+                        element={<ComponentList />}
+                    />
+                </Routes>
+            </MemoryRouter>
+        )
+
+        expect(await screen.findByRole('button', { name: 'create' })).toBeDisabled()
+    })
+
+    it('keeps create disabled while an already-mounted component query is refetching', async () => {
+        usePaginatedMock.mockReturnValue({
+            data: [],
+            isLoading: false,
+            isFetching: true,
+            isPending: false,
+            error: null,
+            meta: {
+                totalAll: 0,
+                limit: 100,
+                limitReached: false,
+                childSearchMatchParentIds: []
+            },
+            pagination: { totalItems: 0, page: 1, limit: 20, totalPages: 1, hasNextPage: false, hasPrevPage: false },
+            actions: { setSearch: vi.fn(), goToPage: goToPageMock }
+        })
+
+        render(
+            <MemoryRouter initialEntries={['/metahub/metahub-1/entities/object/instance/object-1/components']}>
+                <Routes>
+                    <Route
+                        path='/metahub/:metahubId/entities/:kindKey/instance/:objectCollectionId/components'
+                        element={<ComponentList />}
+                    />
+                </Routes>
+            </MemoryRouter>
+        )
+
+        expect(await screen.findByRole('button', { name: 'create' })).toBeDisabled()
     })
 
     it('renders shared rows as read-only and keeps local rows editable in merged views', async () => {

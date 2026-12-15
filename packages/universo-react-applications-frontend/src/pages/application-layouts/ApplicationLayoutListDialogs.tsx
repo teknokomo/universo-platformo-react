@@ -1,20 +1,38 @@
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
 import { Button, FormControl, FormHelperText, InputLabel, MenuItem, Stack, TextField } from '@mui/material'
+import { useQuery } from '@tanstack/react-query'
 import type { TFunction } from 'i18next'
 import { StandardDialog } from '@universo-react/template-mui'
 import {
     getLayoutWidgetTemplateMetadataList,
     type ApplicationLayout,
     type ApplicationLayoutScope,
-    type ApplicationTemplateKey
+    type ApplicationTemplateKey,
+    type PlayCanvasApplicationConfig
 } from '@universo-react/types'
+import { fetchRuntimePlayCanvasManifests } from '@universo-react/apps-template-mui/api/playcanvas-runtime'
 import { DropdownSelect as Select } from '@universo-react/template-mui/dropdowns'
+import { resolveLocalizedText } from './applicationLayoutSupport'
 
 type Translate = TFunction
+
+const formatScopeLabel = (scope: ApplicationLayoutScope, t: Translate): string => {
+    if (scope.scopeKind === 'global' || scope.scopeEntityId === null) return t('layouts.scopeKinds.global', 'Global')
+    const kind = (scope.scopeEntityKind ?? scope.kind ?? '').toLowerCase()
+    const kindLabel =
+        kind === 'page'
+            ? t('layouts.scopeKinds.page', 'Page')
+            : kind === 'object'
+            ? t('layouts.scopeKinds.object', 'Object')
+            : t('layouts.scopeKinds.entity', 'Entity')
+    return `${kindLabel}: ${scope.name}`
+}
 
 export interface ApplicationLayoutListDialogsProps {
     t: Translate
     tc: Translate
+    locale: string
+    applicationId: string
     scopes: ApplicationLayoutScope[]
     templateKey: ApplicationTemplateKey
     defaultTemplateKey: ApplicationTemplateKey
@@ -26,7 +44,7 @@ export interface ApplicationLayoutListDialogsProps {
     setName: Dispatch<SetStateAction<string>>
     scopeId: string
     setScopeId: Dispatch<SetStateAction<string>>
-    onCreate: () => void
+    onCreate: (runtimeManifest?: PlayCanvasApplicationConfig['runtimeManifest']) => void
     isCreating: boolean
     editingLayout: ApplicationLayout | null
     setEditingLayout: Dispatch<SetStateAction<ApplicationLayout | null>>
@@ -38,14 +56,62 @@ export interface ApplicationLayoutListDialogsProps {
     setDescriptionEn: Dispatch<SetStateAction<string>>
     descriptionRu: string
     setDescriptionRu: Dispatch<SetStateAction<string>>
-    onSave: () => void
+    onSave: (runtimeManifest?: PlayCanvasApplicationConfig['runtimeManifest']) => void
     isSaving: boolean
 }
 
 export function ApplicationLayoutListDialogs(props: ApplicationLayoutListDialogsProps) {
     const { t, tc } = props
-    const [createValidation, setCreateValidation] = useState<'name' | 'target' | null>(null)
-    const [editValidation, setEditValidation] = useState(false)
+    const [createValidation, setCreateValidation] = useState<'name' | 'target' | 'manifest' | null>(null)
+    const [editValidation, setEditValidation] = useState<'name' | 'manifest' | null>(null)
+    const [createManifestKey, setCreateManifestKey] = useState('')
+    const [editManifestKey, setEditManifestKey] = useState('')
+    const manifestsQuery = useQuery({
+        queryKey: ['applications', props.applicationId, 'playcanvas-layout-manifests'],
+        queryFn: ({ signal }) => fetchRuntimePlayCanvasManifests({ apiBaseUrl: '/api/v1', applicationId: props.applicationId, signal }),
+        enabled: (props.createOpen && props.templateKey === 'playcanvas') || props.editingLayout?.templateKey === 'playcanvas',
+        staleTime: 60_000
+    })
+    const manifestChoices = useMemo(() => {
+        const manifests = manifestsQuery.data?.manifests.filter((manifest) => Boolean(manifest.browserAdapter)) ?? []
+        const choices = manifests.flatMap((manifest) =>
+            manifest.sourceWidgets.map((sourceWidget) => {
+                const sourceScope = props.scopes.find((scope) => scope.scopeEntityId === sourceWidget.scopeEntityId)
+                const sourceTitle =
+                    typeof sourceWidget.title === 'string' ? sourceWidget.title : resolveLocalizedText(sourceWidget.title, props.locale, '')
+                const sourceLabel =
+                    sourceTitle ||
+                    (sourceScope ? formatScopeLabel(sourceScope, t) : t('layouts.playCanvasSourceWidget', 'Application layout'))
+                return {
+                    key: `${manifest.projectId}/${manifest.sceneId ?? 'main'}/${manifest.checksum}/${sourceWidget.widgetId}`,
+                    manifest,
+                    sourceWidget,
+                    sourceLabel
+                }
+            })
+        )
+        return choices.map((choice, index) => ({
+            ...choice,
+            label: t('layouts.playCanvasManifestOption', {
+                index: index + 1,
+                source: choice.sourceLabel,
+                defaultValue: `Published scene ${index + 1} — ${choice.sourceLabel}`
+            })
+        }))
+    }, [manifestsQuery.data?.manifests, props.locale, props.scopes, t])
+    const toRuntimeManifestBinding = (key: string): PlayCanvasApplicationConfig['runtimeManifest'] | undefined => {
+        const choice = manifestChoices.find((item) => item.key === key)
+        if (!choice) return undefined
+        const { manifest, sourceWidget } = choice
+        return {
+            source: 'publishedManifest',
+            projectId: manifest.projectId,
+            sceneId: manifest.sceneId ?? null,
+            checksum: manifest.checksum,
+            widgetId: sourceWidget.widgetId,
+            failClosed: true
+        }
+    }
     const globalScope = useMemo(
         () => props.scopes.find((scope) => scope.scopeKind === 'global' || scope.scopeEntityId === null),
         [props.scopes]
@@ -59,24 +125,19 @@ export function ApplicationLayoutListDialogs(props: ApplicationLayoutListDialogs
     const scopeMode = isGlobalScope ? 'global' : 'entity'
 
     useEffect(() => {
-        if (props.createOpen) setCreateValidation(null)
+        if (props.createOpen) {
+            setCreateValidation(null)
+            setCreateManifestKey('')
+        }
     }, [props.createOpen])
 
     useEffect(() => {
-        if (props.editingLayout) setEditValidation(false)
+        if (props.editingLayout) {
+            setEditValidation(null)
+            const binding = (props.editingLayout.config as PlayCanvasApplicationConfig).runtimeManifest
+            setEditManifestKey(binding ? `${binding.projectId}/${binding.sceneId ?? 'main'}/${binding.checksum}/${binding.widgetId}` : '')
+        }
     }, [props.editingLayout])
-
-    const formatScopeLabel = (scope: ApplicationLayoutScope): string => {
-        if (scope.scopeKind === 'global' || scope.scopeEntityId === null) return t('layouts.scopeKinds.global', 'Global')
-        const kind = (scope.scopeEntityKind ?? scope.kind ?? '').toLowerCase()
-        const kindLabel =
-            kind === 'page'
-                ? t('layouts.scopeKinds.page', 'Page')
-                : kind === 'object'
-                ? t('layouts.scopeKinds.object', 'Object')
-                : t('layouts.scopeKinds.entity', 'Entity')
-        return `${kindLabel}: ${scope.name}`
-    }
 
     const selectScope = (nextScopeId: string) => {
         props.setScopeId(nextScopeId)
@@ -105,17 +166,25 @@ export function ApplicationLayoutListDialogs(props: ApplicationLayoutListDialogs
             setCreateValidation('target')
             return
         }
+        if (props.templateKey === 'playcanvas' && !toRuntimeManifestBinding(createManifestKey)) {
+            setCreateValidation('manifest')
+            return
+        }
         setCreateValidation(null)
-        props.onCreate()
+        props.onCreate(toRuntimeManifestBinding(createManifestKey))
     }
 
     const handleSave = () => {
         if (!props.nameEn.trim() && !props.nameRu.trim()) {
-            setEditValidation(true)
+            setEditValidation('name')
             return
         }
-        setEditValidation(false)
-        props.onSave()
+        if (props.editingLayout?.templateKey === 'playcanvas' && !toRuntimeManifestBinding(editManifestKey)) {
+            setEditValidation('manifest')
+            return
+        }
+        setEditValidation(null)
+        props.onSave(toRuntimeManifestBinding(editManifestKey))
     }
 
     return (
@@ -180,7 +249,7 @@ export function ApplicationLayoutListDialogs(props: ApplicationLayoutListDialogs
                                 {entityScopes.length > 0 ? (
                                     entityScopes.map((scope) => (
                                         <MenuItem key={scope.id} value={scope.id}>
-                                            {formatScopeLabel(scope)}
+                                            {formatScopeLabel(scope, t)}
                                         </MenuItem>
                                     ))
                                 ) : (
@@ -218,6 +287,43 @@ export function ApplicationLayoutListDialogs(props: ApplicationLayoutListDialogs
                             </MenuItem>
                         ))}
                     </TextField>
+                    {props.templateKey === 'playcanvas' ? (
+                        <FormControl fullWidth error={createValidation === 'manifest'}>
+                            <InputLabel id='application-layout-playcanvas-manifest-label'>
+                                {t('layouts.playCanvasManifest', 'Published PlayCanvas scene')}
+                            </InputLabel>
+                            <Select
+                                labelId='application-layout-playcanvas-manifest-label'
+                                value={createManifestKey}
+                                label={t('layouts.playCanvasManifest', 'Published PlayCanvas scene')}
+                                onChange={(event) => {
+                                    setCreateManifestKey(event.target.value)
+                                    if (event.target.value) setCreateValidation(null)
+                                }}
+                                displayEmpty
+                            >
+                                {manifestChoices.map((choice) => (
+                                    <MenuItem key={choice.key} value={choice.key}>
+                                        {choice.label}
+                                    </MenuItem>
+                                ))}
+                            </Select>
+                            <FormHelperText>
+                                {createValidation === 'manifest'
+                                    ? t('layouts.playCanvasManifestRequired', 'Choose a published scene for this application.')
+                                    : manifestsQuery.isLoading
+                                    ? t('layouts.playCanvasManifestLoading', 'Loading published scenes…')
+                                    : manifestsQuery.isError
+                                    ? t('layouts.playCanvasManifestLoadError', 'Published scenes could not be loaded.')
+                                    : manifestChoices.length === 0
+                                    ? t(
+                                          'layouts.playCanvasManifestEmpty',
+                                          'No active published PlayCanvas widget source is available for these scenes.'
+                                      )
+                                    : t('layouts.playCanvasManifestHint', 'The application will use this exact published scene revision.')}
+                            </FormHelperText>
+                        </FormControl>
+                    ) : null}
                 </Stack>
             </StandardDialog>
 
@@ -248,12 +354,12 @@ export function ApplicationLayoutListDialogs(props: ApplicationLayoutListDialogs
                         value={props.nameEn}
                         onChange={(event) => {
                             props.setNameEn(event.target.value)
-                            if (event.target.value.trim() || props.nameRu.trim()) setEditValidation(false)
+                            if (event.target.value.trim() || props.nameRu.trim()) setEditValidation(null)
                         }}
                         fullWidth
-                        error={editValidation}
+                        error={editValidation === 'name'}
                         helperText={
-                            editValidation
+                            editValidation === 'name'
                                 ? t('layouts.validation.localizedNameRequired', 'Enter a name in English or Russian.')
                                 : undefined
                         }
@@ -263,10 +369,10 @@ export function ApplicationLayoutListDialogs(props: ApplicationLayoutListDialogs
                         value={props.nameRu}
                         onChange={(event) => {
                             props.setNameRu(event.target.value)
-                            if (event.target.value.trim() || props.nameEn.trim()) setEditValidation(false)
+                            if (event.target.value.trim() || props.nameEn.trim()) setEditValidation(null)
                         }}
                         fullWidth
-                        error={editValidation}
+                        error={editValidation === 'name'}
                     />
                     <TextField
                         label={t('layouts.descriptionEn', 'Description (English)')}
@@ -284,6 +390,43 @@ export function ApplicationLayoutListDialogs(props: ApplicationLayoutListDialogs
                         multiline
                         minRows={2}
                     />
+                    {props.editingLayout?.templateKey === 'playcanvas' ? (
+                        <FormControl fullWidth error={editValidation === 'manifest'}>
+                            <InputLabel id='application-layout-edit-playcanvas-manifest-label'>
+                                {t('layouts.playCanvasManifest', 'Published PlayCanvas scene')}
+                            </InputLabel>
+                            <Select
+                                labelId='application-layout-edit-playcanvas-manifest-label'
+                                value={editManifestKey}
+                                label={t('layouts.playCanvasManifest', 'Published PlayCanvas scene')}
+                                onChange={(event) => {
+                                    setEditManifestKey(event.target.value)
+                                    if (event.target.value) setEditValidation(null)
+                                }}
+                                displayEmpty
+                            >
+                                {manifestChoices.map((choice) => (
+                                    <MenuItem key={choice.key} value={choice.key}>
+                                        {choice.label}
+                                    </MenuItem>
+                                ))}
+                            </Select>
+                            <FormHelperText>
+                                {editValidation === 'manifest'
+                                    ? t('layouts.playCanvasManifestRequired', 'Choose a published scene for this application.')
+                                    : manifestsQuery.isLoading
+                                    ? t('layouts.playCanvasManifestLoading', 'Loading published scenes…')
+                                    : manifestsQuery.isError
+                                    ? t('layouts.playCanvasManifestLoadError', 'Published scenes could not be loaded.')
+                                    : manifestChoices.length === 0
+                                    ? t(
+                                          'layouts.playCanvasManifestEmpty',
+                                          'No active published PlayCanvas widget source is available for these scenes.'
+                                      )
+                                    : t('layouts.playCanvasManifestHint', 'The application will use this exact published scene revision.')}
+                            </FormHelperText>
+                        </FormControl>
+                    ) : null}
                 </Stack>
             </StandardDialog>
         </>

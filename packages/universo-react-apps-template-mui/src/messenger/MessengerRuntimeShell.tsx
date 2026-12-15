@@ -18,6 +18,7 @@ import PageBlocksView from '../dashboard/components/PageBlocksView'
 import { loadMessengerBridgeScript } from './bridgeScriptLoader'
 import { getMaxMessengerBridge, type MaxMessengerBridge } from './bridges/max'
 import { getTelegramMessengerBridge, type TelegramMessengerBridge } from './bridges/telegram'
+import { RingoConsumerPanel } from './RingoConsumerPanel'
 import { detectMessengerLaunchPlatform, readMessengerLaunchHint, type MessengerLaunchPlatform } from './launchHints'
 
 type MessengerBridge = TelegramMessengerBridge | MaxMessengerBridge
@@ -285,6 +286,7 @@ export function MessengerRuntimeShell({
                 onProgressChange={details.pagePlayer?.onProgressChange}
             />
         ) : null)
+    const showRingoConsumer = details.runtimeAccessMode === 'member'
 
     return (
         <DashboardDetailsProvider value={shellDetails}>
@@ -360,6 +362,11 @@ export function MessengerRuntimeShell({
                             {zone === 'center' ? (
                                 <>
                                     {details.banner ? <Box sx={{ minWidth: 0 }}>{details.banner}</Box> : null}
+                                    {showRingoConsumer ? (
+                                        <Box sx={{ minWidth: 0, maxWidth: '100%' }}>
+                                            <RingoConsumerPanel details={details} />
+                                        </Box>
+                                    ) : null}
                                     {details.contentMode === 'page'
                                         ? content.map(({ key, element }) => (
                                               <Box key={key} sx={{ minWidth: 0, maxWidth: '100%' }}>
@@ -368,7 +375,7 @@ export function MessengerRuntimeShell({
                                           ))
                                         : null}
                                     {hostContent ? <Box data-testid='messenger-host-content'>{hostContent}</Box> : null}
-                                    {!hostContent && content.length === 0 ? (
+                                    {!showRingoConsumer && !hostContent && content.length === 0 ? (
                                         <Alert severity='info'>{t('messenger.empty', 'No application content is available yet.')}</Alert>
                                     ) : null}
                                     {details.contentMode !== 'page'

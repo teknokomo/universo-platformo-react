@@ -277,7 +277,7 @@ beforeEach(() => {
             adapterAbiVersion: BROWSER_ADAPTER_ABI_VERSION,
             productId: 'universo-mmoomm',
             productVersion: '0.1.0',
-            protocolVersion: 1,
+            protocolVersion: 2,
             schemaFingerprint: 'mmoomm:schema-v1'
         },
         projectRuntimeConfiguration: () => ({
@@ -456,7 +456,7 @@ describe('PlayCanvasCanvasWidget', () => {
             adapterAbiVersion: BROWSER_ADAPTER_ABI_VERSION,
             productId: 'universo-mmoomm',
             productVersion: '0.1.0',
-            protocolVersion: 1,
+            protocolVersion: 2,
             schemaFingerprint: 'mmoomm:schema-v1',
             artifactHash: 'a'.repeat(64)
         }
@@ -825,7 +825,7 @@ describe('PlayCanvasCanvasWidget', () => {
             adapterAbiVersion: BROWSER_ADAPTER_ABI_VERSION,
             productId: 'universo-mmoomm',
             productVersion: '0.1.0',
-            protocolVersion: 1,
+            protocolVersion: 2,
             schemaFingerprint: 'mmoomm:schema-v1',
             artifactHash: 'a'.repeat(64)
         }
