@@ -104,45 +104,47 @@ export class PlayCanvasProjectsServiceScenes extends PlayCanvasProjectsServicePr
         userId: string,
         executor: DbExecutor = this.exec
     ): Promise<{ scene: PlayCanvasScene & { version: number }; payload: PlayCanvasEditorScenePayload | null }> {
-        const scene = await this.getScene(metahubId, projectId, sceneId, userId, executor)
-        if (!scene.payloadFile?.path) {
-            if (!scene.payload) {
-                return { scene, payload: null }
+        return this.runProjectLifecycleReadLockedWithExecutor(executor, metahubId, projectId, async (lockedExecutor) => {
+            const scene = await this.getScene(metahubId, projectId, sceneId, userId, lockedExecutor)
+            if (!scene.payloadFile?.path) {
+                if (!scene.payload) {
+                    return { scene, payload: null }
+                }
+                const parsed = playCanvasEditorScenePayloadSchema.safeParse(scene.payload)
+                if (!parsed.success) {
+                    throw new MetahubValidationError('PlayCanvas editor scene payload is not supported', {
+                        messageCode: 'playcanvas.editor.scenePayloadUnsupported'
+                    })
+                }
+                return { scene, payload: parsed.data }
             }
-            const parsed = playCanvasEditorScenePayloadSchema.safeParse(scene.payload)
+
+            const file = await this.readProjectFile(metahubId, projectId, scene.payloadFile.path, userId, lockedExecutor)
+            const persistedChecksums = [scene.checksum, scene.payloadFile.hash].filter(
+                (checksum): checksum is string => typeof checksum === 'string' && checksum.length > 0
+            )
+            if (persistedChecksums.length === 0 || persistedChecksums.some((checksum) => checksum !== file.checksum)) {
+                throw new MetahubValidationError('Current file checksum does not match', {
+                    messageCode: 'playcanvas.files.path.currentChecksumMismatch'
+                })
+            }
+
+            let raw: unknown
+            try {
+                raw = JSON.parse(Buffer.from(file.contentBase64, 'base64').toString('utf8')) as unknown
+            } catch {
+                throw new MetahubValidationError('PlayCanvas editor scene payload is not supported', {
+                    messageCode: 'playcanvas.editor.scenePayloadUnsupported'
+                })
+            }
+            const parsed = playCanvasEditorScenePayloadSchema.safeParse(raw)
             if (!parsed.success) {
                 throw new MetahubValidationError('PlayCanvas editor scene payload is not supported', {
                     messageCode: 'playcanvas.editor.scenePayloadUnsupported'
                 })
             }
-            return { scene, payload: parsed.data }
-        }
-
-        const file = await this.readProjectFile(metahubId, projectId, scene.payloadFile.path, userId, executor)
-        const persistedChecksums = [scene.checksum, scene.payloadFile.hash].filter(
-            (checksum): checksum is string => typeof checksum === 'string' && checksum.length > 0
-        )
-        if (persistedChecksums.length === 0 || persistedChecksums.some((checksum) => checksum !== file.checksum)) {
-            throw new MetahubValidationError('Current file checksum does not match', {
-                messageCode: 'playcanvas.files.path.currentChecksumMismatch'
-            })
-        }
-
-        let raw: unknown
-        try {
-            raw = JSON.parse(Buffer.from(file.contentBase64, 'base64').toString('utf8')) as unknown
-        } catch {
-            throw new MetahubValidationError('PlayCanvas editor scene payload is not supported', {
-                messageCode: 'playcanvas.editor.scenePayloadUnsupported'
-            })
-        }
-        const parsed = playCanvasEditorScenePayloadSchema.safeParse(raw)
-        if (!parsed.success) {
-            throw new MetahubValidationError('PlayCanvas editor scene payload is not supported', {
-                messageCode: 'playcanvas.editor.scenePayloadUnsupported'
-            })
-        }
-        return { scene: { ...scene, checksum: file.checksum }, payload: parsed.data }
+            return { scene: { ...scene, checksum: file.checksum }, payload: parsed.data }
+        })
     }
 
     async writeScene(

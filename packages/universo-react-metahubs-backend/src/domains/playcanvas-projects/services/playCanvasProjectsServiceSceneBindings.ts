@@ -43,8 +43,6 @@ export const parseNativeSceneScriptBindings = (payload: PlayCanvasEditorScenePay
     const seenScripts = new Set<string>()
     const seenEntities = new Set<string>()
     let managed = false
-    let sortOrder = 0
-
     for (const entity of payload.entities) {
         if (!entity || typeof entity.id !== 'string' || !entity.id.trim() || entity.id.trim() !== entity.id || entity.id.length > 160) {
             invalidPayload({ sceneId, reason: 'sceneEntityIdInvalid' })
@@ -91,7 +89,7 @@ export const parseNativeSceneScriptBindings = (payload: PlayCanvasEditorScenePay
             invalidPayload({ entityId: entity.id, reason: 'scriptOrderMismatch' })
         }
 
-        for (const scriptName of order) {
+        for (const [sortOrder, scriptName] of order.entries()) {
             if (!scriptName.trim() || scriptName.length > 160 || scriptName.trim() !== scriptName) {
                 invalidPayload({ sceneId, entityId: entity.id, scriptName, reason: 'scriptNameInvalid' })
             }
@@ -117,7 +115,7 @@ export const parseNativeSceneScriptBindings = (payload: PlayCanvasEditorScenePay
                 sceneEntityStableId: entity.id,
                 scriptName,
                 attributeValues: attributes,
-                sortOrder: sortOrder++,
+                sortOrder,
                 enabled,
                 effectiveEnabled: entity.enabled !== false && component.enabled !== false && enabled
             })
@@ -136,22 +134,20 @@ export const applyDirectSceneScriptBindingToPayload = (
     payload: PlayCanvasEditorScenePayload,
     input: DirectSceneScriptBindingPayload
 ): PlayCanvasEditorScenePayload => {
-    const current = parseNativeSceneScriptBindings(payload, input.sceneId)
+    parseNativeSceneScriptBindings(payload, input.sceneId)
     if (!payload.entities.some((entity) => entity.id === input.sceneEntityStableId)) {
         invalidPayload({ entityId: input.sceneEntityStableId, reason: 'sceneEntityMissing' })
     }
-
-    const remainingOrder = current.bindings
-        .filter((binding) => binding.scriptName !== input.scriptName)
-        .map((binding) => binding.scriptName)
-    const insertAt = Math.min(Math.max(input.sortOrder, 0), remainingOrder.length)
-    remainingOrder.splice(insertAt, 0, input.scriptName)
 
     const entities = payload.entities.map((entity) => {
         const components = entity.components ?? {}
         const hasScriptComponent = Object.prototype.hasOwnProperty.call(components, 'script')
         const scriptComponent = isRecord(components.script) ? components.script : {}
         const scripts = isRecord(scriptComponent.scripts) ? { ...scriptComponent.scripts } : {}
+        const currentOrder = Array.isArray(scriptComponent.order) ? (scriptComponent.order as string[]) : Object.keys(scripts)
+        const order = currentOrder.filter(
+            (scriptName) => scriptName !== input.scriptName && Object.prototype.hasOwnProperty.call(scripts, scriptName)
+        )
         delete scripts[input.scriptName]
 
         if (entity.id === input.sceneEntityStableId) {
@@ -164,13 +160,14 @@ export const applyDirectSceneScriptBindingToPayload = (
                 configurable: true,
                 writable: true
             })
+            const insertAt = Math.min(Math.max(input.sortOrder, 0), order.length)
+            order.splice(insertAt, 0, input.scriptName)
         }
 
         if (!hasScriptComponent && entity.id !== input.sceneEntityStableId) {
             return entity
         }
 
-        const order = remainingOrder.filter((scriptName) => Object.prototype.hasOwnProperty.call(scripts, scriptName))
         return {
             ...entity,
             components: {
@@ -187,7 +184,7 @@ export const applyDirectSceneScriptBindingToPayload = (
     const nextPayload = { ...payload, entities }
     const reconciled = parseNativeSceneScriptBindings(nextPayload, input.sceneId)
     const savedBinding = reconciled.bindings.find((binding) => binding.scriptName === input.scriptName)
-    if (!savedBinding || savedBinding.sortOrder !== input.sortOrder) {
+    if (!savedBinding || savedBinding.sceneEntityStableId !== input.sceneEntityStableId || savedBinding.sortOrder !== input.sortOrder) {
         invalidPayload({ sceneId: input.sceneId, scriptName: input.scriptName, reason: 'scriptOrderMismatch' })
     }
     return nextPayload

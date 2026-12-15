@@ -569,6 +569,55 @@ describe('PlayCanvasProjectsService', () => {
         readProjectFile.mockRestore()
     })
 
+    it('reads file-backed scene metadata and payload from the same lifecycle read transaction', async () => {
+        const checksum = 'c'.repeat(64)
+        const scene = {
+            ...createProjectSceneRow(),
+            payloadFile: {
+                provider: 'local',
+                root: 'playcanvas-projects',
+                path: `playcanvas-projects/${PROJECT_ID}/scenes/${SCENE_ID}.json`,
+                hash: checksum,
+                mime: 'application/json',
+                status: 'ready'
+            },
+            checksum
+        }
+        const tx = {
+            query: jest.fn(async (sql: string) => {
+                if (sql.includes('pg_advisory_xact_lock_shared')) return []
+                if (sql.includes('SELECT') && sql.includes('_mhb_playcanvas_scenes')) return [scene]
+                throw new Error(`Unexpected transaction SQL: ${sql}`)
+            }),
+            isReleased: () => false
+        } as unknown as DbExecutor
+        const exec = {
+            query: jest.fn(async (sql: string) => {
+                throw new Error(`Scene metadata escaped lifecycle read lock: ${sql}`)
+            }),
+            isReleased: () => false,
+            transaction: jest.fn(async (work: (executor: DbExecutor) => Promise<unknown>) => work(tx))
+        } as unknown as DbExecutor
+        const service = createTestPlayCanvasProjectsService(exec, makeSchemaService() as never)
+        const payload = { schemaVersion: '1', entities: [{ id: 'entity-1', name: 'Entity' }] }
+        const readProjectFile = jest.spyOn(service, 'readProjectFile').mockResolvedValue({
+            sourcePath: scene.payloadFile.path,
+            checksum,
+            size: 64,
+            contentBase64: Buffer.from(JSON.stringify(payload)).toString('base64')
+        })
+
+        await expect(service.readEditorScene('metahub-1', PROJECT_ID, SCENE_ID, 'user-1')).resolves.toMatchObject({
+            scene: { checksum },
+            payload
+        })
+
+        expect(exec.transaction).toHaveBeenCalledTimes(1)
+        expect(exec.query).not.toHaveBeenCalled()
+        expect(readProjectFile).toHaveBeenCalledWith('metahub-1', PROJECT_ID, scene.payloadFile.path, 'user-1', tx)
+        readProjectFile.mockRestore()
+    })
+
     it('stores user-scoped PlayCanvas Editor compatibility settings by document id', async () => {
         const exec = {
             query: jest.fn(async (sql: string, params?: unknown[]) => {
