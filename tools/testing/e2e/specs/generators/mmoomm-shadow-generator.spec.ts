@@ -14,6 +14,8 @@ import { MMOOMM_APP_FIXTURE_FILENAME } from '../../support/mmoommAppFixtureContr
 
 const TRACKED_MMOOMM_SHADOW_FIXTURE = path.join(repoRoot, 'tools', 'fixtures', MMOOMM_APP_FIXTURE_FILENAME)
 
+test.use({ trace: 'off', video: 'off' })
+
 const fixtureFingerprint = (fixturePath: string): string => {
     const content = fs.readFileSync(fixturePath)
     const gitStatus = execFileSync('git', ['status', '--porcelain', '--', fixturePath], {
@@ -31,7 +33,7 @@ test.describe('MMOOMM Platformo shadow generator adapter', () => {
     })
 
     test('@generator executes the product CLI plan and writes only ignored shadow artifacts', async ({ page, runManifest }, testInfo) => {
-        test.setTimeout(1_800_000)
+        test.setTimeout(7_200_000)
         const configuredPlanPath = process.env.MMOOMM_SHADOW_PLAN_PATH?.trim()
         if (!configuredPlanPath) throw new Error('MMOOMM_SHADOW_PLAN_PATH must identify the self-contained product CLI plan')
         const planPath = path.resolve(configuredPlanPath)

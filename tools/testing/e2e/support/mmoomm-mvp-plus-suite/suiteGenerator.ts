@@ -103,7 +103,12 @@ export const slugForRun = (runId: string, key: string): string => {
     if (runPrefixLength < 1 || !normalizedKey || !/^[a-z0-9][a-z0-9-]*$/u.test(normalizedKey)) {
         throw new Error(`Cannot make a metahub codename from ${key}`)
     }
-    const runPrefix = normalizedRun.slice(0, runPrefixLength).replace(/-+$/gu, '')
+    const needsHashSuffix = normalizedRun.length > runPrefixLength
+    const hashSuffix = needsHashSuffix ? `-${createHash('sha256').update(normalizedRun).digest('hex').slice(0, 12)}` : ''
+    const readablePrefixLength = runPrefixLength - hashSuffix.length
+    if (readablePrefixLength < 1) throw new Error(`Cannot make a metahub codename from ${key}`)
+    const readablePrefix = normalizedRun.slice(0, readablePrefixLength).replace(/-+$/gu, '')
+    const runPrefix = `${readablePrefix}${hashSuffix}`
     const value = `${runPrefix}-${normalizedKey}`
     if (!runPrefix || !/^[a-z0-9][a-z0-9-]*$/u.test(value)) throw new Error(`Cannot make a metahub codename from ${key}`)
     return value

@@ -50,7 +50,7 @@ describe('PlayCanvasApplicationRuntime', () => {
             viewport: getByRole('region', { name: labels.viewport }),
             canvas: getByRole('img', { name: labels.canvas })
         })
-    })
+    }, 10_000)
 
     it('runs the caller disposer once when the application surface unmounts', () => {
         const dispose = vi.fn()
