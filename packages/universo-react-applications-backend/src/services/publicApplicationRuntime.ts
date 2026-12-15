@@ -133,7 +133,7 @@ const readNullableUuidV7 = (value: unknown): string | null | undefined => {
 export const hasCoherentInstalledMaterialization = (application: PublicRuntimeApplicationRow): boolean => {
     if (!isRecord(application.installedReleaseMetadata)) return false
     const metadata = application.installedReleaseMetadata
-    if (metadata.kind !== 'application_release_installation' || metadata.bundleVersion !== 1) return false
+    if (metadata.kind !== 'application_release_installation' || metadata.bundleVersion !== 2) return false
     if (metadata.sourceKind !== 'publication' && metadata.sourceKind !== 'release_bundle') return false
     if (typeof metadata.snapshotHash !== 'string' || !SHA256_RE.test(metadata.snapshotHash)) return false
 
