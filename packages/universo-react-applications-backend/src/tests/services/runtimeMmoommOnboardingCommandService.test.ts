@@ -1,7 +1,14 @@
 import type { MmoommDomainField, MmoommDomainObject, MmoommDomainRow } from '../../persistence/runtimeMmoommDomainStore'
-import { executeMmoommOnboardingCommand } from '../../services/runtimeMmoommOnboardingCommandService'
+import { lockRuntimeMmoommInventory, readRuntimeMmoommInventory } from '../../services/runtimeMmoommInventoryLedger'
+import { executeMmoommOnboardingCommand as executeMmoommOnboardingCommandImplementation } from '../../services/runtimeMmoommOnboardingCommandService'
+import { hasCompletedMmoommStartSelection } from '../../services/runtimeMmoommOnboardingState'
 import type { MmoommCommandPolicy } from '../../services/runtimeMmoommCommandPolicySelection'
 import type { MmoommRuntimeCommandContext, ParsedMmoommRuntimeCommand } from '../../services/runtimeMmoommCommandTypes'
+
+jest.mock('../../services/runtimeMmoommInventoryLedger', () => ({
+    lockRuntimeMmoommInventory: jest.fn(),
+    readRuntimeMmoommInventory: jest.fn()
+}))
 
 const ids = {
     actor: '550e8400-e29b-41d4-a716-446655440002',
@@ -27,6 +34,18 @@ const context: MmoommRuntimeCommandContext = {
     workspacesEnabled: true,
     runtimeScopeId: 'mmoomm-runtime-scope'
 }
+
+const inventoryContext = {
+    executor: {} as Parameters<typeof executeMmoommOnboardingCommandImplementation>[0]['inventoryContext']['executor'],
+    applicationId: ids.application,
+    schemaName: context.schemaName,
+    actorId: ids.actor,
+    workspaceId: ids.workspace
+}
+
+const executeMmoommOnboardingCommand = (
+    input: Omit<Parameters<typeof executeMmoommOnboardingCommandImplementation>[0], 'inventoryContext'>
+) => executeMmoommOnboardingCommandImplementation({ ...input, inventoryContext })
 
 const objectColumns: Record<string, Record<string, string>> = {
     MmoommPlayerProfile: { OwnerUserId: 'STRING', Revision: 'NUMBER', StateJson: 'STRING' },
@@ -57,7 +76,6 @@ const objectColumns: Record<string, Record<string, string>> = {
         ShipId: 'REF',
         OwnerUserId: 'STRING',
         ModelCode: 'STRING',
-        CargoJson: 'STRING',
         FittingJson: 'STRING',
         PresetsJson: 'STRING',
         UpdatedAtMs: 'NUMBER'
@@ -150,7 +168,6 @@ const makeShipOperationsState = (fittingJson: string, fieldOverrides: Record<str
         ShipId: ids.ship,
         OwnerUserId: ids.actor,
         ModelCode: 'scout',
-        CargoJson: '{}',
         FittingJson: fittingJson,
         PresetsJson: '[]',
         UpdatedAtMs: 0,
@@ -293,7 +310,86 @@ const command = (payload: Record<string, unknown>): ParsedMmoommRuntimeCommand =
     payload
 })
 
+describe('hasCompletedMmoommStartSelection', () => {
+    it('requires a valid owner-scoped profile with a complete persisted start selection', () => {
+        const state = {
+            ...makeState(ids.actor),
+            revision: 1,
+            selection: { avatarCode: 'robot-amber', shipModelCode: 'cargo-skiff', worldCode: 'FRONTIER' }
+        }
+        const profile = row(ids.profile, { OwnerUserId: ids.actor, Revision: 1, StateJson: JSON.stringify(state) })
+
+        expect(hasCompletedMmoommStartSelection(profile, ids.actor)).toBe(true)
+        expect(hasCompletedMmoommStartSelection(profile, ids.otherActor)).toBe(false)
+        expect(hasCompletedMmoommStartSelection(row(ids.profile, { ...profile.fields, Revision: 2 }), ids.actor)).toBe(false)
+        expect(
+            hasCompletedMmoommStartSelection(
+                row(ids.profile, {
+                    OwnerUserId: ids.actor,
+                    Revision: 0,
+                    StateJson: JSON.stringify(makeState(ids.actor))
+                }),
+                ids.actor
+            )
+        ).toBe(false)
+        expect(hasCompletedMmoommStartSelection(null, ids.actor)).toBe(false)
+    })
+})
+
 describe('MMOOMM onboarding command persistence', () => {
+    beforeEach(() => {
+        jest.mocked(lockRuntimeMmoommInventory).mockReset().mockResolvedValue(undefined)
+        jest.mocked(readRuntimeMmoommInventory).mockReset().mockResolvedValue({})
+    })
+
+    it('holds the shared inventory lock while rejecting a start change after a ledger grant', async () => {
+        const events: string[] = []
+        jest.mocked(lockRuntimeMmoommInventory).mockImplementation(async () => {
+            events.push('lock')
+        })
+        jest.mocked(readRuntimeMmoommInventory).mockImplementation(async () => {
+            events.push('read')
+            return { ORE: 1 }
+        })
+        const { store } = makeStore()
+
+        await expect(
+            executeMmoommOnboardingCommand({
+                store: store as unknown as Parameters<typeof executeMmoommOnboardingCommand>[0]['store'],
+                context,
+                policy: policy(),
+                command: command({}),
+                payload: {
+                    expectedRevision: 0,
+                    change: { type: 'select-start', avatarCode: 'robot-amber', shipModelCode: 'cargo-skiff', worldCode: 'FRONTIER' }
+                },
+                nowMs: 1_000
+            })
+        ).rejects.toMatchObject({
+            statusCode: 409,
+            body: { code: 'RUNTIME_ONBOARDING_START_LOCKED' }
+        })
+
+        expect(events).toEqual(['lock', 'read'])
+        expect(lockRuntimeMmoommInventory).toHaveBeenCalledWith(inventoryContext)
+    })
+
+    it('serves onboarding snapshots with ledger-backed ship inventory metadata', async () => {
+        const { store, mutableShipOperationsState } = makeStore({ shipOperationsState: makeShipOperationsState('{}') })
+        const result = await executeMmoommOnboardingCommand({
+            store: store as unknown as Parameters<typeof executeMmoommOnboardingCommand>[0]['store'],
+            context,
+            policy: policy(),
+            command: { ...command({}), commandName: 'mmoomm.onboarding.snapshot' },
+            payload: {},
+            nowMs: 1_000
+        })
+
+        expect(result.response).toMatchObject({ result: { kind: 'snapshot', choices: { shipModels: expect.any(Array) } } })
+        expect(readRuntimeMmoommInventory).not.toHaveBeenCalled()
+        expect(mutableShipOperationsState?.fields).not.toHaveProperty('CargoJson')
+    })
+
     it('creates the selected starter ship for a new player before saving the start choice', async () => {
         const { store, profileRows, mutableShip } = makeStore({ withoutShip: true })
         const result = await executeMmoommOnboardingCommand({
@@ -464,7 +560,6 @@ describe('MMOOMM onboarding command persistence', () => {
         for (const storeOptions of [
             { activeLease: '2000' },
             { shipOperationsState: makeShipOperationsState('{"high-1":"mining-laser"}') },
-            { shipOperationsState: makeShipOperationsState('{}', { CargoJson: '{"iron-ore":1}' }) },
             {
                 shipOperationsState: makeShipOperationsState('{}', {
                     PresetsJson: JSON.stringify([
@@ -496,10 +591,9 @@ describe('MMOOMM onboarding command persistence', () => {
         }
     })
 
-    it('fails closed when the existing ship cargo state is malformed', async () => {
-        const { store, profileRows, mutableShip } = makeStore({
-            shipOperationsState: makeShipOperationsState('{}', { CargoJson: '{invalid-json' })
-        })
+    it('locks first-flight choices while ledger-backed cargo is present', async () => {
+        jest.mocked(readRuntimeMmoommInventory).mockResolvedValueOnce({ ORE: 1 })
+        const { store, profileRows, mutableShip } = makeStore({ shipOperationsState: makeShipOperationsState('{}') })
         const originalShipFields = { ...mutableShip.fields }
 
         await expect(
@@ -514,7 +608,31 @@ describe('MMOOMM onboarding command persistence', () => {
                 },
                 nowMs: 1_000
             })
-        ).rejects.toMatchObject({ statusCode: 409 })
+        ).rejects.toMatchObject({ statusCode: 409, body: { code: 'RUNTIME_ONBOARDING_START_LOCKED' } })
+
+        expect(profileRows).toHaveLength(0)
+        expect(store.update).not.toHaveBeenCalled()
+        expect(mutableShip.fields).toEqual(originalShipFields)
+    })
+
+    it('fails closed without mutating the ship when the inventory ledger is unavailable', async () => {
+        jest.mocked(readRuntimeMmoommInventory).mockRejectedValueOnce(new Error('inventory ledger unavailable'))
+        const { store, profileRows, mutableShip } = makeStore()
+        const originalShipFields = { ...mutableShip.fields }
+
+        await expect(
+            executeMmoommOnboardingCommand({
+                store: store as unknown as Parameters<typeof executeMmoommOnboardingCommand>[0]['store'],
+                context,
+                policy: policy(),
+                command: command({}),
+                payload: {
+                    expectedRevision: 0,
+                    change: { type: 'select-start', avatarCode: 'robot-amber', shipModelCode: 'scout', worldCode: 'FRONTIER' }
+                },
+                nowMs: 1_000
+            })
+        ).rejects.toThrow('inventory ledger unavailable')
 
         expect(profileRows).toHaveLength(0)
         expect(store.update).not.toHaveBeenCalled()

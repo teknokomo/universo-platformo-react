@@ -10,6 +10,8 @@ import {
 } from '../shared/runtimeHelpers'
 import type { ProductRuntimeAdapterRegistry } from '../realtime/productRuntimeAdapterRegistry'
 import { dispatchRuntimeLifecycleAfterCommit } from '../services/runtimeLifecycleDispatch'
+import { createMmoommDomainStore } from '../persistence/runtimeMmoommDomainStore'
+import { hasCompletedMmoommStartSelection } from '../services/runtimeMmoommOnboardingState'
 import {
     createRuntimeEconomyService,
     fingerprintEconomyTradeBody,
@@ -93,6 +95,17 @@ export function createRuntimeEconomyController(getDbExecutor: () => DbExecutor) 
             getDbExecutor,
             query,
             economyPolicy: policySelection.economyPolicy,
+            shouldBootstrapStarterGrant: async (executor, currentCtx) => {
+                const onboardingStore = createMmoommDomainStore({
+                    executor,
+                    schemaName: currentCtx.schemaName,
+                    workspaceId: currentCtx.currentWorkspaceId,
+                    workspacesEnabled: currentCtx.workspacesEnabled,
+                    actorId: currentCtx.userId
+                })
+                const profile = await onboardingStore.findByField('MmoommPlayerProfile', 'OwnerUserId', currentCtx.userId, false)
+                return hasCompletedMmoommStartSelection(profile, currentCtx.userId)
+            },
             ...(policySelection.pilotSkillEffectsPolicy ? { pilotSkillEffectsPolicy: policySelection.pilotSkillEffectsPolicy } : {})
         })
     }

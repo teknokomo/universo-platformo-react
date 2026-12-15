@@ -109,6 +109,8 @@ describe('suite archive import host trust verifier', () => {
         expect(trustedProductIds).toEqual(new Set([productId]))
         expect(matchingProvenance.packageIntegritySha256).not.toBe(matchingProvenance.adapterArtifactSha256)
         expect(executor.query).toHaveBeenCalledWith(expect.stringContaining('"metahubs"."obj_packages"'), [[packageName], [productId]])
+        expect(executor.query).toHaveBeenCalledWith(expect.stringContaining('AND _upl_archived = false'), [[packageName], [productId]])
+        expect(executor.query).toHaveBeenCalledWith(expect.stringContaining('AND _app_archived = false'), [[packageName], [productId]])
     })
 
     it('blocks package hash mismatches against active host trust records', async () => {

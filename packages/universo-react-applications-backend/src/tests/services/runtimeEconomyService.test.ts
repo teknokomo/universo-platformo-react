@@ -27,7 +27,8 @@ import {
     createRuntimeEconomyService,
     fingerprintEconomyTradeBody,
     hashEconomyIdempotencyKey,
-    parseEconomyIdempotencyKey
+    parseEconomyIdempotencyKey,
+    type RuntimeEconomyServiceDeps
 } from '../../services/runtimeEconomyService'
 import { logEconomyEvent, REQUIRED_CONSTANT_CODES, throwEconomyFailure, toFiniteNumber } from '../../services/runtimeEconomySupport'
 
@@ -698,7 +699,11 @@ const routeEconomyQueries = (state: EconomyStubState) => {
     }
 }
 
-const buildService = (state: EconomyStubState, economyPolicy = createRuntimeEconomyPolicyFixture()) => {
+const buildService = (
+    state: EconomyStubState,
+    economyPolicy = createRuntimeEconomyPolicyFixture(),
+    shouldBootstrapStarterGrant: RuntimeEconomyServiceDeps['shouldBootstrapStarterGrant'] = async () => true
+) => {
     const { executor } = createMockDbExecutor()
     executor.query.mockImplementation(routeEconomyQueries(state))
     const ctx = buildCtx(executor)
@@ -723,7 +728,8 @@ const buildService = (state: EconomyStubState, economyPolicy = createRuntimeEcon
     const service = createRuntimeEconomyService({
         getDbExecutor: () => executor,
         query: async (_req, sql, parameters) => executor.query(sql, parameters),
-        economyPolicy
+        economyPolicy,
+        shouldBootstrapStarterGrant
     })
     return { executor, ctx, service }
 }
@@ -1038,6 +1044,39 @@ describe('runtimeEconomyService', () => {
     })
 
     describe('wallet ensure and StarterGrant bootstrap (D6/D11)', () => {
+        it('does not issue the StarterGrant while the trusted onboarding gate is closed', async () => {
+            const state = buildStubState({ walletRows: [], grantRows: [] })
+            const harness = buildService(state, createRuntimeEconomyPolicyFixture(), async () => false)
+
+            await harness.service.getEconomySummary(harness.ctx, APPLICATION_ID)
+
+            const operationInserts = harness.executor.query.mock.calls.filter(([sql]) =>
+                String(sql).includes(`INSERT INTO ${SCHEMA_IDENT}."operation"`)
+            )
+            const walletInserts = harness.executor.query.mock.calls.filter(([sql]) =>
+                String(sql).includes(`INSERT INTO ${SCHEMA_IDENT}."wallet"`)
+            )
+            expect(operationInserts).toHaveLength(0)
+            expect(walletInserts).toHaveLength(1)
+        })
+
+        it('does not bypass the onboarding gate when the first economy request is a trade', async () => {
+            const state = buildStubState({
+                grantRows: [],
+                postSourceRow: { id: CREATED_OPERATION_ID, _app_record_state: 'draft', _upl_locked: false, _upl_version: 1 },
+                postUpdatedRow: { id: CREATED_OPERATION_ID, _app_record_state: 'posted', _upl_version: 1 }
+            })
+            const harness = buildService(state, createRuntimeEconomyPolicyFixture(), async () => false)
+
+            await harness.service.executeTrade(harness.ctx, APPLICATION_ID, 'sell', { nomenclatureCode: 'ORE', quantity: 1 })
+
+            const operationInserts = harness.executor.query.mock.calls.filter(([sql]) =>
+                String(sql).includes(`INSERT INTO ${SCHEMA_IDENT}."operation"`)
+            )
+            expect(operationInserts).toHaveLength(1)
+            expect(operationInserts[0]?.[1]).not.toContain(STARTER_TYPE_VALUE_ID)
+        })
+
         it('creates the wallet and the once-only StarterGrant inside the same advisory-locked flow', async () => {
             const state = buildStubState({
                 walletRows: [],

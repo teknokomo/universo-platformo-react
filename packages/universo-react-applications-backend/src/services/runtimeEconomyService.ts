@@ -183,12 +183,19 @@ export type RuntimeEconomyServiceDeps = {
     getDbExecutor: () => DbExecutor
     query: <TRow = unknown>(req: import('express').Request, sql: string, parameters?: unknown[]) => Promise<TRow[]>
     economyPolicy: ProductRuntimeEconomyPolicy
+    shouldBootstrapStarterGrant?: (executor: DbExecutor, ctx: RuntimeSchemaContext) => Promise<boolean>
     pilotSkillEffectsPolicy?: {
         calculateMmoommPilotSkillEffects: (input: { state: unknown; catalog: unknown }) => unknown
     }
 }
 
-export function createRuntimeEconomyService({ getDbExecutor, query, economyPolicy, pilotSkillEffectsPolicy }: RuntimeEconomyServiceDeps) {
+export function createRuntimeEconomyService({
+    getDbExecutor,
+    query,
+    economyPolicy,
+    shouldBootstrapStarterGrant,
+    pilotSkillEffectsPolicy
+}: RuntimeEconomyServiceDeps) {
     const ledgerService = new RuntimeLedgerService()
     const recordCommandService = new RuntimeRecordCommandService()
     const postingMovementService = new RuntimePostingMovementService()
@@ -436,6 +443,18 @@ export function createRuntimeEconomyService({ getDbExecutor, query, economyPolic
         })
     }
 
+    const ensureEligibleStarterGrantInTx = async (
+        executor: DbExecutor,
+        ctx: RuntimeSchemaContext,
+        applicationId: string,
+        economy: EconomyResolvedConfig,
+        walletId: string,
+        afterLifecycleRequests: RuntimeLifecycleDispatchRequest[]
+    ): Promise<void> => {
+        if (!shouldBootstrapStarterGrant || !(await shouldBootstrapStarterGrant(executor, ctx))) return
+        await ensureStarterGrantInTx(executor, ctx, applicationId, economy, walletId, afterLifecycleRequests)
+    }
+
     const bootstrapStarterGrant = async (
         executor: DbExecutor,
         ctx: RuntimeSchemaContext,
@@ -454,7 +473,7 @@ export function createRuntimeEconomyService({ getDbExecutor, query, economyPolic
         // guards the wallet check-then-create AND the once-only StarterGrant check.
         await acquireAdvisoryXactLock(executor, `${applicationId}:${ctx.userId}:${economy.currencyCode}`)
         const wallet = await ensureWalletForUserInTx(executor, ctx, applicationId, economy.wallet, economy.currencyCode, requests)
-        await ensureStarterGrantInTx(executor, ctx, applicationId, economy, wallet.walletId, requests)
+        await ensureEligibleStarterGrantInTx(executor, ctx, applicationId, economy, wallet.walletId, requests)
         return requests
     }
 
@@ -530,10 +549,9 @@ export function createRuntimeEconomyService({ getDbExecutor, query, economyPolic
     const getEconomySummary = async (ctx: RuntimeSchemaContext, applicationId: string): Promise<EconomySummaryResult> => {
         const economy = await resolveEconomyConfig(ctx.manager, ctx)
 
-        // D11 — documented side-effecting GET: the wallet + once-only
-        // StarterGrant bootstrap runs in its own advisory-locked transaction
-        // before the payload is computed (replay-safe: the StarterGrant
-        // Operation exists exactly once per user).
+        // The summary may arrive before first-flight onboarding. Keep the
+        // StarterGrant bootstrap idempotent, but release it only after the
+        // server-validated start selection has been persisted.
         const afterLifecycleRequests = await withTransactionSavepoint(ctx.manager, (tx) =>
             bootstrapStarterGrant(tx, ctx, applicationId, economy)
         )
@@ -622,7 +640,7 @@ export function createRuntimeEconomyService({ getDbExecutor, query, economyPolic
                 // posts the starting ore synchronously inside this transaction, so a
                 // user's very first direct trade (no prior summary GET) can sell the
                 // granted starting inventory instead of failing on an empty cargo.
-                await ensureStarterGrantInTx(tx, ctx, applicationId, economy, wallet.walletId, afterLifecycleRequests)
+                await ensureEligibleStarterGrantInTx(tx, ctx, applicationId, economy, wallet.walletId, afterLifecycleRequests)
 
                 // ⑦ Balance/cargo validation computed AFTER the grant: all reads
                 // observe the grant facts and every committed concurrent trade for

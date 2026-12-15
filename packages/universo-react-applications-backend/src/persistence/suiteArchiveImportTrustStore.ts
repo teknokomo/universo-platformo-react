@@ -19,6 +19,8 @@ export const listActiveSuiteArchiveHostPackageTrustRows = async (
          FROM ${PACKAGE_REGISTRY_TABLE}
          WHERE _upl_deleted = false
            AND _app_deleted = false
+           AND _upl_archived = false
+           AND _app_archived = false
            AND is_active = true
            AND (
                 package_name = ANY($1::text[])

@@ -863,7 +863,8 @@ describeIntegration('Runtime economy service PostgreSQL integration', () => {
         return createRuntimeEconomyService({
             getDbExecutor: () => executor,
             query: async (_req, sql, parameters) => executor.query(sql, parameters),
-            economyPolicy
+            economyPolicy,
+            shouldBootstrapStarterGrant: async () => true
         })
     }
 

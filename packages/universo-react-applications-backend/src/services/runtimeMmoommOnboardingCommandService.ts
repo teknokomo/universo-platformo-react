@@ -15,22 +15,24 @@ import {
 import { onboardingPayloadSchemas } from './runtimeMmoommOnboardingContract'
 import type { MmoommCommandPolicy } from './runtimeMmoommCommandPolicySelection'
 import type { MmoommRuntimeCommandContext, MmoommRuntimeCommandExecution, ParsedMmoommRuntimeCommand } from './runtimeMmoommCommandTypes'
-import { parseShipOperationsCargoJson, parseShipOperationsModels, parseShipOperationsState } from './runtimeMmoommShipOperationsData'
+import { lockRuntimeMmoommInventory, readRuntimeMmoommInventory, type RuntimeMmoommInventoryContext } from './runtimeMmoommInventoryLedger'
+import {
+    MAX_MMOOMM_ONBOARDING_PROFILE_JSON_BYTES,
+    MAX_MMOOMM_ONBOARDING_STEPS,
+    mmoommOnboardingCodeSchema,
+    mmoommOnboardingStateSchema,
+    type MmoommOnboardingState
+} from './runtimeMmoommOnboardingState'
+import { parseShipOperationsModels, parseShipOperationsState } from './runtimeMmoommShipOperationsData'
 
 const PROFILE_OBJECT = 'MmoommPlayerProfile'
 const CATALOG_OBJECT = 'MmoommOnboardingCatalog'
 const SHIP_MODEL_OBJECT = 'MmoommShipModel'
 const STARTER_CATALOG_CODE = 'starter'
 const MAX_CATALOG_JSON_BYTES = 4_096
-const MAX_PROFILE_JSON_BYTES = 256 * 1_024
 const MAX_CHOICES = 64
-const MAX_STEPS = 64
-
-const codeSchema = z
-    .string()
-    .min(1)
-    .max(64)
-    .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/u)
+const codeSchema = mmoommOnboardingCodeSchema
+const MAX_STEPS = MAX_MMOOMM_ONBOARDING_STEPS
 const localizedTextSchema = z.object({ en: z.string().trim().min(1).max(256), ru: z.string().trim().min(1).max(256) }).strict()
 const avatarCatalogSchema = z
     .array(
@@ -70,55 +72,6 @@ const trainingCatalogSchema = z
     )
     .max(MAX_STEPS)
 const localizedChoiceSchema = z.object({ code: codeSchema, name: localizedTextSchema }).strict()
-const receiptSchema = z
-    .object({
-        operationId: z.string().uuid().refine(isUuidV7),
-        requestFingerprint: z.string().min(1).max(2_048),
-        revision: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
-    })
-    .strict()
-
-const onboardingStateSchema = z
-    .object({
-        ownerUserId: z.string().uuid(),
-        revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
-        selection: z
-            .object({ avatarCode: codeSchema.nullable(), shipModelCode: codeSchema.nullable(), worldCode: codeSchema.nullable() })
-            .strict(),
-        training: z
-            .object({
-                status: z.enum(['not_started', 'in_progress', 'skipped', 'completed']),
-                currentStepId: codeSchema.nullable(),
-                completedStepIds: z.array(codeSchema).max(MAX_STEPS)
-            })
-            .strict(),
-        settingsConfigured: z.boolean(),
-        settings: z
-            .object({
-                locale: z.enum(['en', 'ru']),
-                theme: z.enum(['system', 'light', 'dark']),
-                cameraSensitivity: z.number().int().min(25).max(200)
-            })
-            .strict(),
-        operations: z.array(receiptSchema).max(256)
-    })
-    .strict()
-    .superRefine((state, context) => {
-        if (new Set(state.training.completedStepIds).size !== state.training.completedStepIds.length) {
-            context.addIssue({ code: 'custom', path: ['training', 'completedStepIds'], message: 'Completed steps must be unique.' })
-        }
-        if (new Set(state.operations.map(({ operationId }) => operationId)).size !== state.operations.length) {
-            context.addIssue({ code: 'custom', path: ['operations'], message: 'Operation IDs must be unique.' })
-        }
-        let previousRevision = 0
-        for (const operation of state.operations) {
-            if (operation.revision <= previousRevision || operation.revision > state.revision) {
-                context.addIssue({ code: 'custom', path: ['operations'], message: 'Operation revisions must be ordered.' })
-            }
-            previousRevision = operation.revision
-        }
-    })
-
 const transitionResultSchema = z
     .object({
         ok: z.boolean(),
@@ -137,7 +90,7 @@ const hostCommandSchema = z
     .strict()
 
 type DomainStore = ReturnType<typeof createMmoommDomainStore>
-type OnboardingState = z.infer<typeof onboardingStateSchema>
+type OnboardingState = MmoommOnboardingState
 type LocalizedChoice = z.infer<typeof localizedChoiceSchema>
 type TrainingStep = Readonly<{
     id: z.infer<typeof codeSchema>
@@ -245,7 +198,6 @@ const requireSchema = async (store: DomainStore): Promise<void> => {
                 ['ShipId', 'REF'],
                 ['OwnerUserId', 'STRING'],
                 ['ModelCode', 'STRING'],
-                ['CargoJson', 'STRING'],
                 ['FittingJson', 'STRING'],
                 ['PresetsJson', 'STRING'],
                 ['UpdatedAtMs', 'NUMBER']
@@ -343,13 +295,13 @@ const parseProductState = (policy: OnboardingPolicy, value: unknown): Onboarding
         .strict()
         .safeParse(candidate)
     if (!safeParse.success) return commandUnavailable()
-    const parsed = onboardingStateSchema.safeParse(safeParse.data.data)
+    const parsed = mmoommOnboardingStateSchema.safeParse(safeParse.data.data)
     return parsed.success ? parsed.data : commandUnavailable()
 }
 
 const parseProfile = (row: MmoommDomainRow, policy: OnboardingPolicy, actorId: string): OnboardingState => {
     if (readFieldString(row, 'OwnerUserId') !== actorId) return invalidProfile()
-    const state = parseProductState(policy, parseBoundedJson(row.fields.StateJson, MAX_PROFILE_JSON_BYTES))
+    const state = parseProductState(policy, parseBoundedJson(row.fields.StateJson, MAX_MMOOMM_ONBOARDING_PROFILE_JSON_BYTES))
     if (state.ownerUserId !== actorId || state.revision !== readFieldNumber(row, 'Revision')) return invalidProfile()
     return state
 }
@@ -404,11 +356,12 @@ const assertProfileCatalogCompatibility = (state: OnboardingState, catalog: Onbo
 const applyStartSelectionToUnusedShip = async (params: {
     store: DomainStore
     context: MmoommRuntimeCommandContext
+    inventoryContext: RuntimeMmoommInventoryContext
     state: OnboardingState
     catalog: OnboardingCatalog
     nowMs: number
 }): Promise<boolean> => {
-    const { store, context, state, catalog, nowMs } = params
+    const { store, context, inventoryContext, state, catalog, nowMs } = params
     const selection = state.selection
     if (!selection.avatarCode || !selection.shipModelCode || !selection.worldCode) return commandUnavailable()
     const destinationWorldId = catalog.worldIdsByCode.get(selection.worldCode)
@@ -448,6 +401,16 @@ const applyStartSelectionToUnusedShip = async (params: {
     if (!isUnstarted) {
         throw new UpdateFailure(409, { error: 'Starting choices are locked after flight begins', code: 'RUNTIME_ONBOARDING_START_LOCKED' })
     }
+    // Serialize the empty-ledger check with StarterGrant and all other
+    // inventory writers until this onboarding transaction commits.
+    await lockRuntimeMmoommInventory(inventoryContext)
+    const cargo = await readRuntimeMmoommInventory(inventoryContext)
+    if (Object.keys(cargo).length > 0) {
+        throw new UpdateFailure(409, {
+            error: 'Starting choices are locked after inventory has been granted',
+            code: 'RUNTIME_ONBOARDING_START_LOCKED'
+        })
+    }
     const shipOperations = await store.findByField('MmoommShipOperationsState', 'ShipId', ship.id, false)
     let shipOperationsUpdateValues: Record<string, unknown> | null = null
     if (shipOperations) {
@@ -461,13 +424,7 @@ const applyStartSelectionToUnusedShip = async (params: {
         ) {
             return commandUnavailable()
         }
-        const cargo = parseShipOperationsCargoJson(shipOperations.fields.CargoJson)
-        if (!cargo) return commandUnavailable()
-        if (
-            Object.keys(cargo).length > 0 ||
-            Object.values(operationsState.fitting).some((itemCode) => itemCode !== null) ||
-            operationsState.presets.length > 0
-        ) {
+        if (Object.values(operationsState.fitting).some((itemCode) => itemCode !== null) || operationsState.presets.length > 0) {
             throw new UpdateFailure(409, {
                 error: 'Starting choices are locked after ship operations have been configured',
                 code: 'RUNTIME_ONBOARDING_START_LOCKED'
@@ -513,7 +470,7 @@ const saveProfile = async (params: {
     actorId: string
 }): Promise<void> => {
     const serialized = JSON.stringify(params.state)
-    if (Buffer.byteLength(serialized, 'utf8') > MAX_PROFILE_JSON_BYTES) return commandUnavailable()
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_MMOOMM_ONBOARDING_PROFILE_JSON_BYTES) return commandUnavailable()
     if (!params.row) {
         await params.store.insert({
             codename: PROFILE_OBJECT,
@@ -542,6 +499,7 @@ const conflictForPolicy = (reason: string): never => {
 
 export const executeMmoommOnboardingCommand = async (input: {
     store: DomainStore
+    inventoryContext: RuntimeMmoommInventoryContext
     context: MmoommRuntimeCommandContext
     policy: MmoommCommandPolicy
     command: ParsedMmoommRuntimeCommand
@@ -621,6 +579,7 @@ export const executeMmoommOnboardingCommand = async (input: {
                 : await applyStartSelectionToUnusedShip({
                       store: input.store,
                       context: input.context,
+                      inventoryContext: input.inventoryContext,
                       state: next,
                       catalog,
                       nowMs: input.nowMs

@@ -27,6 +27,7 @@ import { executeMmoommRemoteFactoryCommand } from './runtimeMmoommRemoteFactoryC
 import { remoteFactoryPayloadSchemas } from './runtimeMmoommRemoteFactoryContract'
 import { executeMmoommOnboardingCommand } from './runtimeMmoommOnboardingCommandService'
 import { onboardingPayloadSchemas } from './runtimeMmoommOnboardingContract'
+import type { RuntimeMmoommInventoryContext } from './runtimeMmoommInventoryLedger'
 import { executeMmoommOrganizationCommand } from './runtimeMmoommOrganizationCommandService'
 import { executeMmoommLogisticsCommand, logisticsPayloadSchemas } from './runtimeMmoommLogisticsCommandService'
 import { executeMmoommPilotSkillsCommand, pilotSkillsPayloadSchemas } from './runtimeMmoommPilotSkillsCommandService'
@@ -382,6 +383,13 @@ export const executeMmoommRuntimeCommand = async (params: {
         if (params.command.commandName.startsWith('mmoomm.onboarding.')) {
             const execution = await executeMmoommOnboardingCommand({
                 store,
+                inventoryContext: {
+                    executor: params.executor,
+                    applicationId: params.context.applicationId,
+                    schemaName: params.context.schemaName,
+                    actorId: params.context.actorId,
+                    workspaceId: params.context.workspaceId
+                } satisfies RuntimeMmoommInventoryContext,
                 context: params.context,
                 policy: params.policy,
                 command: params.command,
