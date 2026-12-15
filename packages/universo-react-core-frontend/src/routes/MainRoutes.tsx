@@ -44,9 +44,7 @@ const PrivacyPage = Loadable(lazy(() => import('@universo-react/start-frontend/v
 const MetapanelDashboard = Loadable(lazy(() => import('@universo-react/metapanel-frontend/views/MetapanelDashboard')))
 
 const ApplicationsApplicationList = Loadable(lazy(() => import('@universo-react/applications-frontend/pages/ApplicationList')))
-const ApplicationsSuiteArchiveImport = Loadable(
-    lazy(() => import('@universo-react/applications-frontend/pages/SuiteArchiveImport'))
-)
+const ApplicationsSuiteArchiveImport = Loadable(lazy(() => import('@universo-react/applications-frontend/pages/SuiteArchiveImport')))
 const ApplicationsApplicationBoard = Loadable(lazy(() => import('@universo-react/applications-frontend/pages/ApplicationBoard')))
 const ApplicationsApplicationMembers = Loadable(lazy(() => import('@universo-react/applications-frontend/pages/ApplicationMembers')))
 const ApplicationsApplicationMigrations = Loadable(lazy(() => import('@universo-react/applications-frontend/pages/ApplicationMigrations')))
