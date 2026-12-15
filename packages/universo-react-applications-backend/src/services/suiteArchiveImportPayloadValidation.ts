@@ -18,6 +18,9 @@ const MAX_RELEASE_JSON_BYTES = 64 * 1024 * 1024
 const MAX_RELEASE_JSON_DEPTH = 64
 
 const MAX_RELEASE_JSON_NODES = 250_000
+const MAX_LAYOUT_NAME_CHARACTERS = 256
+const MAX_LAYOUT_DESCRIPTION_CHARACTERS = 4_096
+const MAX_LAYOUT_LOCALES = 16
 
 export const SHA256_PATTERN = /^[a-f0-9]{64}$/u
 
@@ -95,6 +98,27 @@ const PLAYCANVAS_SNAPSHOT_ROOT_SECTIONS = new Set(['playcanvasprojects', 'playca
 const isCanonicalMetahubRuntimePolicy = (value: unknown): boolean => {
     const policy = asRecord(value)
     return policy !== null && Object.keys(policy).length === 1 && isWorkspaceModePolicy(policy.workspaceMode)
+}
+
+const hasUnsupportedControlCharacter = (text: string): boolean => {
+    for (let index = 0; index < text.length; index += 1) {
+        const code = text.charCodeAt(index)
+        if (code <= 8 || code === 11 || code === 12 || (code >= 14 && code <= 31) || code === 127) return true
+    }
+    return false
+}
+
+const isSafeArchiveLayoutLocalizedText = (value: unknown, maxCharacters: number): boolean => {
+    const localizedText = asRecord(value)
+    if (!localizedText || Object.keys(localizedText).length > MAX_LAYOUT_LOCALES) return false
+
+    return Object.entries(localizedText).every(
+        ([locale, text]) =>
+            /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/u.test(locale) &&
+            typeof text === 'string' &&
+            text.length <= maxCharacters &&
+            !hasUnsupportedControlCharacter(text)
+    )
 }
 
 const PLAYCANVAS_SNAPSHOT_DATA_KEYS = new Set([
@@ -557,6 +581,35 @@ export const scanJsonPayload = (
     }
 }
 
+const releaseBundleForCanonicalComparison = (candidate: unknown, parsed: unknown): unknown => {
+    const candidateRecord = asRecord(candidate)
+    const parsedRecord = asRecord(parsed)
+    const candidateLayoutState = asRecord(candidateRecord?.applicationLayoutState)
+    const parsedLayoutState = asRecord(parsedRecord?.applicationLayoutState)
+    if (!candidateRecord || !parsedRecord || !candidateLayoutState || !parsedLayoutState) return parsed
+
+    const comparableLayoutState: JsonRecord = { ...parsedLayoutState }
+    for (const collectionKey of ['layouts', 'scopedLayouts'] as const) {
+        const candidateLayouts = candidateLayoutState[collectionKey]
+        const parsedLayouts = parsedLayoutState[collectionKey]
+        if (!Array.isArray(candidateLayouts) || !Array.isArray(parsedLayouts)) continue
+
+        comparableLayoutState[collectionKey] = parsedLayouts.map((parsedLayout, index) => {
+            const candidateLayout = asRecord(candidateLayouts[index])
+            const parsedLayoutRecord = asRecord(parsedLayout)
+            if (!candidateLayout || !parsedLayoutRecord) return parsedLayout
+
+            const comparableLayout: JsonRecord = { ...parsedLayoutRecord }
+            for (const optionalKey of ['name', 'description'] as const) {
+                if (!Object.prototype.hasOwnProperty.call(candidateLayout, optionalKey)) delete comparableLayout[optionalKey]
+            }
+            return comparableLayout
+        })
+    }
+
+    return { ...parsedRecord, applicationLayoutState: comparableLayoutState }
+}
+
 export const parseReleaseBundle = (bytes: Uint8Array, blockers: SuiteArchiveImportBlocker[]): ApplicationReleaseBundle => {
     if (bytes.byteLength > MAX_RELEASE_JSON_BYTES) {
         throw new SuiteArchiveImportValidationError(413, 'RELEASE_BUNDLE_SIZE_LIMIT_EXCEEDED')
@@ -597,7 +650,10 @@ export const parseReleaseBundle = (bytes: Uint8Array, blockers: SuiteArchiveImpo
         }
     }
     const parsed = applicationReleaseBundleSchema.safeParse(candidate)
-    if (!parsed.success || stableJson(candidate) !== stableJson(parsed.data)) {
+    if (!parsed.success) {
+        throw new SuiteArchiveImportValidationError(422, 'INVALID_OR_NONCANONICAL_RELEASE_BUNDLE')
+    }
+    if (stableJson(candidate) !== stableJson(releaseBundleForCanonicalComparison(candidate, parsed.data))) {
         throw new SuiteArchiveImportValidationError(422, 'INVALID_OR_NONCANONICAL_RELEASE_BUNDLE')
     }
 
@@ -613,6 +669,21 @@ export const parseReleaseBundle = (bytes: Uint8Array, blockers: SuiteArchiveImpo
             ) {
                 throw new SuiteArchiveImportValidationError(422, 'INVALID_APPLICATION_LAYOUT_ARCHIVE_STATE')
             }
+            if (
+                (layout.name !== undefined && !isSafeArchiveLayoutLocalizedText(layout.name, MAX_LAYOUT_NAME_CHARACTERS)) ||
+                (layout.description !== undefined &&
+                    layout.description !== null &&
+                    !isSafeArchiveLayoutLocalizedText(layout.description, MAX_LAYOUT_DESCRIPTION_CHARACTERS))
+            ) {
+                throw new SuiteArchiveImportValidationError(422, 'INVALID_APPLICATION_LAYOUT_ARCHIVE_STATE')
+            }
+            scanJsonPayload(
+                {
+                    ...(layout.name !== undefined ? { name: layout.name } : {}),
+                    ...(layout.description !== undefined ? { description: layout.description } : {})
+                },
+                blockers
+            )
             try {
                 const decoded = decodeLayoutConfigEnvelope(layout.config ?? {}, { templateKey: layout.templateKey })
                 parseApplicationLayoutConfig(layout.templateKey, decoded.rendererConfig)

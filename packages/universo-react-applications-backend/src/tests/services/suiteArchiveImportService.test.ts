@@ -490,6 +490,62 @@ describe('suite archive import service', () => {
         expect(analysis.blockers).toEqual([])
     })
 
+    it('rejects unbounded or structured localized layout metadata in an application archive', async () => {
+        const layout = (name?: Record<string, unknown>, description?: Record<string, unknown>) => ({
+            id: '019ccefc-2f7b-7b36-82f4-85cdb1312298',
+            templateKey: 'messenger-app',
+            scopeKind: 'global',
+            scopeEntityId: null,
+            ...(name !== undefined ? { name } : {}),
+            ...(description !== undefined ? { description } : {}),
+            config: {},
+            sourceKind: 'application',
+            sourceLayoutId: null,
+            compositionMode: 'independent',
+            baseLayoutId: null,
+            isActive: true,
+            isDefault: true,
+            sortOrder: 0,
+            widgets: []
+        })
+        const invalidLayouts = [
+            layout({ en: { apiKey: 'untrusted' } }),
+            layout({ en: 'Messenger' }, { ru: { privateKey: 'untrusted' } }),
+            layout({ en: 'Messenger' }, { en: 'x'.repeat(4_097) }),
+            layout({ en: 'Unsafe\u0001 label' })
+        ]
+
+        const validArchive = await buildArchive(undefined, (releaseJson) => {
+            const bundle = JSON.parse(releaseJson) as Record<string, unknown>
+            bundle.applicationLayoutState = {
+                layouts: [layout({ en: 'Messenger', ru: 'Мессенджер' }, { en: 'Conversations', ru: 'Беседы' })]
+            }
+            return JSON.stringify(bundle)
+        })
+        const validAnalysis = await analyzeSuiteArchiveForImport(validArchive, applicationId)
+        expect(validAnalysis.blockers).toEqual([])
+
+        const unnamedArchive = await buildArchive(undefined, (releaseJson) => {
+            const bundle = JSON.parse(releaseJson) as Record<string, unknown>
+            bundle.applicationLayoutState = { layouts: [layout()] }
+            return JSON.stringify(bundle)
+        })
+        const unnamedAnalysis = await analyzeSuiteArchiveForImport(unnamedArchive, applicationId)
+        expect(unnamedAnalysis.blockers).toEqual([])
+
+        for (const invalidLayout of invalidLayouts) {
+            const archive = await buildArchive(undefined, (releaseJson) => {
+                const bundle = JSON.parse(releaseJson) as Record<string, unknown>
+                bundle.applicationLayoutState = { layouts: [invalidLayout] }
+                return JSON.stringify(bundle)
+            })
+
+            await expect(analyzeSuiteArchiveForImport(archive, applicationId)).rejects.toMatchObject({
+                code: 'INVALID_APPLICATION_LAYOUT_ARCHIVE_STATE'
+            })
+        }
+    })
+
     it('validates a transitive publication source graph and snapshot bytes before host restoration is available', async () => {
         const analysis = await analyzeSuiteArchiveForImport(await buildPublicationArchive(), applicationId)
         const blockerCodes = analysis.blockers.map(({ code }) => code)
