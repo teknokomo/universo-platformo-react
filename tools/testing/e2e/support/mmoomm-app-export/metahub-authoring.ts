@@ -243,7 +243,8 @@ const fillNameAndCodename = async (dialog: Locator, values: { name: string; code
     await dialog.getByLabel('Codename').first().fill(values.codename)
 }
 
-const createStandardEntityThroughBrowser = async (
+/** Creates one standard metahub entity through the established browser authoring flow. */
+export const createStandardEntityThroughBrowser = async (
     page: Page,
     metahubId: string,
     kind: 'object' | 'set' | 'enumeration',
@@ -834,7 +835,8 @@ const listComponentsQuiet = async (api: ApiContext, metahubId: string, objectCol
     return response.json()
 }
 
-const resolveObjectIdByCodename = async (api: ApiContext, metahubId: string, codename: string): Promise<string> => {
+/** Resolves a planned object codename to its persisted metahub UUID. */
+export const resolveObjectIdByCodename = async (api: ApiContext, metahubId: string, codename: string): Promise<string> => {
     let objectId: string | null = null
     await expect
         .poll(
@@ -876,7 +878,8 @@ const resolveEnumerationIdByCodename = async (api: ApiContext, metahubId: string
     return enumerationId
 }
 
-const resolveSeedEnumerationReferences = async (
+/** Resolves the established enumeration/value reference leaves in seed data. */
+export const resolveSeedEnumerationReferences = async (
     api: ApiContext,
     metahubId: string,
     value: unknown,
@@ -995,46 +998,61 @@ export const createObjectComponentsThroughBrowser = async (
 
     const componentsPath = `/metahub/${metahubId}/entities/object/instance/${objectCollectionId}/components`
     await page.goto(componentsPath, { waitUntil: 'domcontentloaded', timeout: AUTHORING_TIMEOUT_MS })
-    await expect(page.getByTestId('view-header-title-region').getByText('Components', { exact: true })).toBeVisible({
+    const language = (await page.locator('html').getAttribute('lang'))?.toLowerCase() ?? 'en'
+    const isRussian = language.startsWith('ru')
+    const componentsTitle = isRussian ? 'Компоненты' : 'Components'
+    await expect(page.getByTestId('view-header-title-region').getByText(componentsTitle, { exact: true })).toBeVisible({
         timeout: AUTHORING_TIMEOUT_MS
     })
 
-    for (const component of scalarComponents) {
+    for (const [scalarIndex, component] of scalarComponents.entries()) {
         await expect(page.getByTestId(toolbarSelectors.primaryAction)).toBeVisible({ timeout: AUTHORING_TIMEOUT_MS })
         await page.getByTestId(toolbarSelectors.primaryAction).click()
-        const dialog = page.getByRole('dialog', { name: 'Create Component' })
+        const dialog = page.getByRole('dialog', { name: isRussian ? 'Создать компонент' : 'Create Component' })
         await expect(dialog).toBeVisible()
-        await fillLocalizedInlineField(page, dialog, 'Name', { en: component.codename, ru: component.codename })
-        await dialog.getByLabel('Data Type').click()
-        const dataTypeLabels = {
-            STRING: 'String',
-            NUMBER: 'Number',
-            DATE: 'Date',
-            BOOLEAN: 'Boolean'
-        } as const
+        await fillLocalizedInlineField(page, dialog, isRussian ? 'Название' : 'Name', { en: component.codename, ru: component.codename })
+        await dialog.getByLabel(isRussian ? 'Тип данных' : 'Data Type').click()
+        const dataTypeLabels = isRussian
+            ? {
+                  STRING: 'Строка',
+                  NUMBER: 'Число',
+                  DATE: 'Дата',
+                  BOOLEAN: 'Булево'
+              }
+            : {
+                  STRING: 'String',
+                  NUMBER: 'Number',
+                  DATE: 'Date',
+                  BOOLEAN: 'Boolean'
+              }
         await page.getByRole('option', { name: dataTypeLabels[component.dataType] }).click()
+        const typeSettingsLabel = isRussian ? 'Настройки типа' : 'Type Settings'
         const needsTypeSettings =
-            (component.dataType === 'NUMBER' && typeof component.scale === 'number') || component.dataType === 'STRING'
+            (component.dataType === 'NUMBER' && (typeof component.precision === 'number' || typeof component.scale === 'number')) ||
+            component.dataType === 'STRING'
         if (needsTypeSettings) {
             // Precision/Scale/Max Length sit inside the collapsed 'Type Settings' section.
-            const typeSettingsToggle = dialog.getByRole('button', { name: 'Type Settings' })
+            const typeSettingsToggle = dialog.getByRole('button', { name: typeSettingsLabel })
             if ((await typeSettingsToggle.getAttribute('aria-expanded')) !== 'true') {
                 await typeSettingsToggle.click()
             }
         }
+        if (component.dataType === 'NUMBER' && typeof component.precision === 'number') {
+            await dialog.getByLabel(isRussian ? 'Длина' : 'Length').fill(String(component.precision))
+        }
         if (component.dataType === 'NUMBER' && typeof component.scale === 'number') {
             // Default scale is 0; fractional seed values (TZ §7.6 VolumePerUnit 0.001)
             // need the decimal Places rule widened before the record is validated.
-            await dialog.getByLabel('Decimal places').fill(String(component.scale))
+            await dialog.getByLabel(isRussian ? 'Точность (после запятой)' : 'Decimal places').fill(String(component.scale))
         }
         if (component.dataType === 'STRING') {
             // The dialog defaults STRING maxLength to 10 (localizedFormDefaults), but
             // economy STRING values include UUIDs (36 chars) — clear the limit so the
             // column is TEXT ('Leave empty when the value should not have a fixed
             // length limit.' per the field helper text).
-            await dialog.getByLabel('Max Length').fill('')
+            await dialog.getByLabel(isRussian ? 'Макс. длина' : 'Max Length').fill('')
         }
-        const requiredSwitch = dialog.getByRole('switch', { name: 'Required' })
+        const requiredSwitch = dialog.getByRole('switch', { name: isRussian ? 'Обязательный' : 'Required' })
         const desiredRequired = component.required === true
         const currentRequired = await requiredSwitch.isChecked().catch(() => false)
         if (await requiredSwitch.isEnabled().catch(() => false)) {
@@ -1052,7 +1070,10 @@ export const createObjectComponentsThroughBrowser = async (
             expect(desiredRequired, `Component ${component.codename} is forced required as the first component`).toBe(true)
             expect(currentRequired).toBe(true)
         }
-        await dialog.getByLabel('Codename').first().fill(component.codename)
+        await dialog
+            .getByLabel(isRussian ? 'Кодовое имя' : 'Codename')
+            .first()
+            .fill(component.codename)
 
         const createResponse = waitForSettledMutationResponse(
             page,
@@ -1063,6 +1084,20 @@ export const createObjectComponentsThroughBrowser = async (
         await parseJsonResponse<CreatedEntityResponse>(await createResponse, `Creating component ${component.codename}`)
         await expect(dialog).toHaveCount(0)
         await waitForObjectComponentPersisted(api, metahubId, objectCollectionId, component.codename, `Component ${component.codename}`)
+        if (scalarIndex === 0 && refComponents.length === 0 && scalarComponents.length > 1) {
+            // A fresh collection forces its first component to be required and
+            // the display component. Re-enter the route after that component is
+            // persisted so the next create dialog derives defaults from the
+            // now non-empty collection and can preserve optional components.
+            await page.goto(componentsPath, { waitUntil: 'domcontentloaded', timeout: AUTHORING_TIMEOUT_MS })
+            await expect(page.getByTestId('view-header-title-region').getByText(componentsTitle, { exact: true })).toBeVisible({
+                timeout: AUTHORING_TIMEOUT_MS
+            })
+            await expect(
+                page.getByRole('row', { name: new RegExp(`\\b${escapeRegExp(component.codename)}\\b`) }).first(),
+                `Component ${component.codename} must be visible before creating the next component`
+            ).toBeVisible({ timeout: AUTHORING_TIMEOUT_MS })
+        }
     }
     await persistServerOwnedFlags()
 }
