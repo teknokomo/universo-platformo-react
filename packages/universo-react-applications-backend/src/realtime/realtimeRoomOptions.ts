@@ -2,7 +2,7 @@ import type { Request } from 'express'
 import { randomUUID } from 'crypto'
 import { getPoolExecutor, qSchemaTable } from '@universo-react/database'
 import { playcanvasCanvasWidgetConfigSchema } from '@universo-react/types'
-import type { DbExecutor } from '@universo-react/utils'
+import { isValidUuid, isUuidV7, type DbExecutor } from '@universo-react/utils'
 import { ensureApplicationAccess, resolveEffectiveRolePermissions, type ApplicationRole, type RolePermission } from '../routes/guards'
 import { findApplicationSchemaInfo } from '../persistence/applicationsStore'
 import { resolveRuntimeWorkspaceAccess } from '../services/applicationWorkspaces'
@@ -16,6 +16,9 @@ import { resolveUserIdFromRequest, selectRealtimeDbExecutor } from './realtimeRo
 import { loadPublishedRuntimeSceneConfig } from './realtimeSceneConfig'
 import { parseProductRuntimeSelection, productRoomIdentityKey } from './productRuntimeSelection'
 import { signRoomAuthOptions } from './realtimeRoomAuth'
+import { createMmoommDomainStore, MmoommDomainStoreError } from '../persistence/runtimeMmoommDomainStore'
+import { OBJECTS, readFieldString } from '../services/runtimeMmoommCommandSupport'
+import { ensureMmoommStarterShip } from '../services/runtimeMmoommStarterShip'
 
 interface MatchmakeAccessOptions {
     accessMode?: unknown
@@ -59,6 +62,43 @@ const normalizeAccessOptions = (value: unknown): NormalizedMatchmakeAccessOption
                 ? candidate.widgetId.trim().slice(0, 128)
                 : undefined,
         workspaceId: workspaceId || undefined
+    }
+}
+
+const resolveMmoommRoomPartitionId = async (input: {
+    executor: DbExecutor
+    applicationId: string
+    schemaName: string
+    workspaceId: string | null
+    workspacesEnabled: boolean
+    actorId: string
+}): Promise<string> => {
+    try {
+        return await input.executor.transaction(async (transactionExecutor) => {
+            const store = createMmoommDomainStore({
+                executor: transactionExecutor,
+                schemaName: input.schemaName,
+                workspaceId: input.workspaceId,
+                workspacesEnabled: input.workspacesEnabled,
+                actorId: input.actorId
+            })
+            const ship = await ensureMmoommStarterShip(store, {
+                applicationId: input.applicationId,
+                actorId: input.actorId,
+                workspaceId: input.workspaceId
+            })
+            const worldId = readFieldString(ship, 'WorldId').toLowerCase()
+            if (!isUuidV7(worldId)) {
+                throw Object.assign(new Error('MMOOMM world partition is invalid'), { statusCode: 409 })
+            }
+            await store.findById(OBJECTS.world, worldId, false)
+            return worldId
+        })
+    } catch (error) {
+        if (error instanceof MmoommDomainStoreError) {
+            throw Object.assign(new Error('MMOOMM world partition is unavailable'), { statusCode: 409 })
+        }
+        throw error
     }
 }
 
@@ -284,12 +324,33 @@ export const loadRoomOptionsFromApplicationSchema = async (
         ? `${runtimeModuleId}:${runtimeModuleChecksum ?? 'runtime'}:${roomConfigHash}:${productKey}`
         : `${widgetModuleCodename ?? 'playcanvas'}:${roomConfigHash}:${productKey}`
 
+    let roomPartitionId: string | null = null
+    if (params.accessMode === 'member' && productAdapter.manifest.productId === 'universo-mmoomm') {
+        if (!params.currentUserId || !isValidUuid(params.currentUserId)) {
+            throw Object.assign(new Error('MMOOMM runtime authentication is required'), { statusCode: 401 })
+        }
+        roomPartitionId = await resolveMmoommRoomPartitionId({
+            executor,
+            applicationId: params.applicationId,
+            schemaName: application.schemaName,
+            workspaceId: params.workspaceId ?? null,
+            workspacesEnabled: Boolean(application.workspacesEnabled),
+            actorId: params.currentUserId
+        })
+    }
+
     // Keep matchmaking scope bounded and opaque while binding every room selector.
-    const scopeHash = hashRoomIdentity({ objectCollectionKey, widgetId: rows[0].widgetId, moduleKey })
+    const scopeHash = hashRoomIdentity({
+        objectCollectionKey,
+        widgetId: rows[0].widgetId,
+        moduleKey,
+        ...(roomPartitionId ? { roomPartitionId } : {})
+    })
     return {
         scopeId: `${params.applicationId}:${params.accessMode}:${workspaceKey}:${scopeHash}:${productKey}`,
         accessMode: params.accessMode,
         applicationId: params.applicationId,
+        roomPartitionId,
         publicationId: params.publicationId ?? null,
         workspaceId: params.workspaceId ?? null,
         objectCollectionId: objectCollectionKey === 'default' ? null : objectCollectionKey,
@@ -318,16 +379,19 @@ export const authorizeAndBuildRoomOptions = async (
     token: string | null,
     options: unknown,
     req?: Request,
-    productAdapterRegistry?: ProductRuntimeAdapterRegistry
+    productAdapterRegistry?: ProductRuntimeAdapterRegistry,
+    executorOverride?: DbExecutor
 ): Promise<FixedTickSceneRoomOptions> => {
     const access = normalizeAccessOptions(options)
     if (access.accessMode === 'public' && !(typeof req?.headers.origin === 'string' && req.headers.origin.length > 0)) {
         throw Object.assign(new Error('Public realtime matchmaking requires an Origin'), { statusCode: 403 })
     }
-    const executor = selectRealtimeDbExecutor(access.accessMode, req, getPoolExecutor())
+    const executor = executorOverride ?? selectRealtimeDbExecutor(access.accessMode, req, getPoolExecutor())
     let currentWorkspaceId: string | null = null
     let currentUserId: string | null = null
     let permissions: Record<RolePermission, boolean> | null = null
+    let currentRole: ApplicationRole | null = null
+    let currentApplicationSettings: Record<string, unknown> | null = null
     let clientCanControl = false
     let roomOptions: FixedTickSceneRoomOptions | null = null
 
@@ -361,8 +425,9 @@ export const authorizeAndBuildRoomOptions = async (
             throw Object.assign(new Error('Application runtime is not configured'), { statusCode: 404 })
         }
         const role = (accessContext.membership.role || 'member') as ApplicationRole
+        currentRole = role
+        currentApplicationSettings = application.settings ?? {}
         permissions = resolveEffectiveRolePermissions(role, application.settings ?? {})
-        clientCanControl = resolveRealtimeClientCanControl(access.accessMode, role, application.settings ?? {})
         if (application.workspacesEnabled) {
             const workspaceAccess = await resolveRuntimeWorkspaceAccess(executor, {
                 schemaName: application.schemaName,
@@ -391,6 +456,9 @@ export const authorizeAndBuildRoomOptions = async (
         permissions,
         productAdapterRegistry
     })
+    clientCanControl = currentRole
+        ? resolveRealtimeClientCanControl(access.accessMode, currentRole, currentApplicationSettings, roomOptions.productId)
+        : false
     const authIssuedAt = Date.now()
     const authNonce = randomUUID()
     const signedRoomOptions = {

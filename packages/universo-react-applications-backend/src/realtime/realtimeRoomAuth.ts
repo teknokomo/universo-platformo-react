@@ -76,6 +76,7 @@ export const isClientAuthScopedForRoom = (auth: RealtimeClientAuth | undefined, 
             (roomOptions.accessMode !== 'member' || (typeof auth.userId === 'string' && auth.userId.trim().length > 0)) &&
             auth.applicationId === roomOptions.applicationId &&
             auth.scopeId === roomOptions.scopeId &&
+            (auth.roomPartitionId ?? null) === roomOptions.roomPartitionId &&
             (auth.workspaceId ?? null) === roomOptions.workspaceId &&
             (auth.objectCollectionId ?? null) === roomOptions.objectCollectionId &&
             (auth.roomConfigHash ?? null) === roomOptions.roomConfigHash &&

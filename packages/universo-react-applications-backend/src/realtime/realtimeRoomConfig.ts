@@ -1,5 +1,6 @@
 import { createHash } from 'crypto'
 import stableStringify from 'json-stable-stringify'
+import { isUuidV7 } from '@universo-react/utils'
 import { DEFAULT_ROOM_OPTIONS, type FixedTickSceneRoomOptions } from './fixedTickSceneRoomTypes'
 import { parseProductRuntimeDescriptor } from './productRuntimeSelection'
 
@@ -35,6 +36,8 @@ export const parseRoomOptions = (value: unknown): FixedTickSceneRoomOptions => {
             typeof candidate.applicationId === 'string' && candidate.applicationId.trim()
                 ? candidate.applicationId.slice(0, 128)
                 : DEFAULT_ROOM_OPTIONS.applicationId,
+        roomPartitionId:
+            typeof candidate.roomPartitionId === 'string' && isUuidV7(candidate.roomPartitionId) ? candidate.roomPartitionId : null,
         publicationId: typeof candidate.publicationId === 'string' ? candidate.publicationId.slice(0, 128) : null,
         workspaceId: typeof candidate.workspaceId === 'string' && isUuid(candidate.workspaceId) ? candidate.workspaceId : null,
         objectCollectionId:

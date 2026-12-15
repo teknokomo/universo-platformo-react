@@ -53,7 +53,10 @@ export const validateRuntimeAccess: RuntimeAccessValidator = async (subject, roo
             return false
         }
         const role = (accessContext.membership.role || 'member') as ApplicationRole
-        if (subject.canControl && !resolveRealtimeClientCanControl(roomOptions.accessMode, role, application.settings ?? {})) {
+        if (
+            subject.canControl &&
+            !resolveRealtimeClientCanControl(roomOptions.accessMode, role, application.settings ?? {}, roomOptions.productId)
+        ) {
             return false
         }
         if (application.workspacesEnabled) {

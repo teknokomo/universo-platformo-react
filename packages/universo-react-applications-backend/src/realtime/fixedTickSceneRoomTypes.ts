@@ -14,6 +14,7 @@ export interface FixedTickSceneRoomOptions {
     scopeId: string
     accessMode: 'member' | 'public'
     applicationId: string
+    roomPartitionId: string | null
     publicationId: string | null
     workspaceId: string | null
     objectCollectionId: string | null
@@ -38,6 +39,7 @@ export const DEFAULT_ROOM_OPTIONS: FixedTickSceneRoomOptions = {
     scopeId: 'default',
     accessMode: 'member',
     applicationId: 'default',
+    roomPartitionId: null,
     publicationId: null,
     workspaceId: null,
     objectCollectionId: null,
@@ -64,6 +66,7 @@ export interface RealtimeClientAuth {
     displayName?: unknown
     applicationId?: unknown
     scopeId?: unknown
+    roomPartitionId?: unknown
     workspaceId?: unknown
     objectCollectionId?: unknown
     roomConfigHash?: unknown
