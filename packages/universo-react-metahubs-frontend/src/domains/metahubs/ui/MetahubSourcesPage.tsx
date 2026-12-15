@@ -93,7 +93,7 @@ const getSourceErrorCode = (error: unknown): string | null => {
 const resolveSourceError = (error: unknown, t: TFunction, fallback: string): string => {
     const code = getSourceErrorCode(error)
     const key = code ? sourceErrorKeys[code] : undefined
-    if (key) return t('metahubs:sources.errors.' + key, fallback)
+    if (key) return t(`metahubs:sources.errors.${key}`, fallback)
 
     const status = (error as { response?: { status?: number } } | null)?.response?.status
     if (status === 401 || status === 403) return t('metahubs:sources.errors.accessDenied', fallback)
