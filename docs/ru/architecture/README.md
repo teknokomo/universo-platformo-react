@@ -26,4 +26,6 @@ description: Архитектура репозитория Universo Platformo Re
 
 См. страницу [Modules System](modules-system.md) с описанием границ между design-time, publication и runtime для модулей, создаваемых в метахабе.
 
+См. страницу [Решения по интеграции MMOOMM MVP Plus](mmoomm-mvp-plus-integration-decisions.md) с описанием владения между репозиториями, доверия к артефактам и проверенных ревизий.
+
 Нижележащие страницы раскрывают детали по структуре, бэкенду, фронтенду, базе и аутентификации.

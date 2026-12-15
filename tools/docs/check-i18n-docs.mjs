@@ -122,6 +122,7 @@ const screenshotExemptPages = new Set([
     'architecture/system-app-convergence.md',
     'architecture/system-app-migration-lifecycle.md',
     'architecture/interpretation-network-data-model.md',
+    'architecture/mmoomm-mvp-plus-integration-decisions.md',
     'platform/1c-compatible-template.md',
     'platform/playcanvas-editor.md',
     'platform/playcanvas-editor-skills.md',

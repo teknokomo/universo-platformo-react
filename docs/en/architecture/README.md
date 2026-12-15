@@ -26,4 +26,6 @@ Read [System App Migration Lifecycle](system-app-migration-lifecycle.md) for how
 
 Read [Modules System](modules-system.md) for the design-time, publication, and runtime boundaries of metahub-authored modules.
 
+Read [MMOOMM MVP Plus Integration Decisions](mmoomm-mvp-plus-integration-decisions.md) for the cross-repository ownership, artifact trust, and revision matrix.
+
 Read the pages below for structure, backend, frontend, database, and auth details.

@@ -1,6 +1,6 @@
 ---
 name: browser-game-runtime-qa
-description: Use when QA-reviewing implemented browser game, WebGL, PlayCanvas canvas, Colyseus realtime, reconnect, multi-client, or MMOOMM runtime UI surfaces. Checks canvas rendering, movement, responsive layout, no page overflow, keyboard/focus behavior, localized states, no raw IDs/JSON/protocol leakage, and Playwright evidence inside Universo `apps-template-mui`.
+description: Use when QA-reviewing implemented browser game, WebGL, PlayCanvas canvas, Colyseus realtime, reconnect, multi-client, or MMOOMM runtime UI surfaces. Checks bounded-widget or approved full-window rendering, movement, responsive layout, no page overflow, keyboard/focus behavior, localized states, no raw IDs/JSON/protocol leakage, and Playwright evidence.
 metadata:
     version: '1.0.0'
     scope: 'mmoomm-browser-game-runtime-qa'
@@ -33,8 +33,9 @@ Return:
 
 ## Required Checks
 
--   Canvas is present, visible, bounded by its MUI container, and nonblank after
-    load.
+-   Canvas is present, visible, and nonblank after load. For the existing
+    widget it stays bounded by its MUI container; for the approved full-window
+    renderer it fills the game viewport without an MUI dashboard frame.
 -   Primary object/camera is framed on desktop, tablet, and mobile.
 -   Movement or animation changes over time where the feature claims
     interactivity.
@@ -48,9 +49,10 @@ Return:
 -   Semantic long-text fields use multiline controls by default.
 -   Optional resource-source fields do not show errors before a source is
     selected.
--   Implemented canvas widgets reuse existing `apps-template-mui` or MUI
-    dashboard/widget/dialog/list/table/card primitives, or document a product
-    reason for any new primitive.
+-   Platform administration and bounded canvas widgets reuse existing
+    `apps-template-mui` or MUI dashboard/widget/dialog/list/table/card
+    primitives. The isolated full-window MMOOMM extension uses the approved
+    PCUI/semantic-DOM boundary and does not import the MUI template package.
 -   No raw IDs, JSON, `[object Object]`, protocol errors, room IDs, player IDs,
     session IDs, or server stack details are visible.
 -   WebSocket/multiplayer assertions prove state propagation when the feature is
