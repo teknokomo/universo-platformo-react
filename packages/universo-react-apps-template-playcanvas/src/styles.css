@@ -1,0 +1,164 @@
+.playcanvasApplicationRuntime {
+    position: relative;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    inline-size: 100%;
+    max-inline-size: 100vw;
+    min-inline-size: 0;
+    block-size: 100vh;
+    block-size: 100dvh;
+    min-block-size: 0;
+    box-sizing: border-box;
+    overflow: hidden;
+    color: var(--playcanvas-runtime-color, #f4f6f8);
+    background: var(--playcanvas-runtime-background, #101820);
+    font: inherit;
+}
+
+.playcanvasApplicationRuntime[data-fullscreen-fallback='true'] {
+    position: fixed;
+    inset: 0;
+    z-index: 2147483000;
+    inline-size: 100vw;
+    max-inline-size: 100vw;
+    block-size: 100vh;
+    block-size: 100dvh;
+}
+
+.playcanvasApplicationRuntime[data-theme='light'] {
+    --playcanvas-runtime-color: #17212b;
+    --playcanvas-runtime-background: #f4f6f8;
+    --playcanvas-runtime-toolbar-background: #e8edf2;
+    --playcanvas-runtime-panel-background: #eef2f5;
+    --playcanvas-runtime-status-background: #e8edf2;
+}
+
+.playcanvasApplicationRuntime *,
+.playcanvasApplicationRuntime *::before,
+.playcanvasApplicationRuntime *::after {
+    box-sizing: border-box;
+    min-inline-size: 0;
+}
+
+.playcanvasApplicationRuntime__toolbar {
+    position: relative;
+    z-index: 3;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    padding: 0.5rem;
+    overflow-x: hidden;
+    overflow-y: hidden;
+    background: var(--playcanvas-runtime-toolbar-background, #18232d);
+}
+
+.playcanvasApplicationRuntime__fullscreenControl {
+    flex: 0 1 auto;
+    max-inline-size: 100%;
+    min-inline-size: 0;
+}
+
+.playcanvasApplicationRuntime__return {
+    flex: 0 0 auto;
+    min-block-size: 2.5rem;
+    max-inline-size: 100%;
+    padding: 0.375rem 0.75rem;
+    border: 1px solid currentColor;
+    border-radius: 0.25rem;
+    color: inherit;
+    background: transparent;
+    font: inherit;
+    white-space: normal;
+}
+
+.playcanvasApplicationRuntime__fullscreenFallback,
+.playcanvasApplicationRuntime__fullscreenControl :is(button, [role='button']) {
+    max-inline-size: 100%;
+    min-block-size: 2.5rem;
+    block-size: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.3;
+}
+
+.playcanvasApplicationRuntime__workspace {
+    display: flex;
+    min-inline-size: 0;
+    min-block-size: 0;
+    overflow: hidden;
+}
+
+.playcanvasApplicationRuntime__navigation,
+.playcanvasApplicationRuntime__panel {
+    flex: 0 0 min(22rem, 30vw);
+    inline-size: min(22rem, 30vw);
+    max-inline-size: min(22rem, 30vw);
+    min-inline-size: 0;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    overscroll-behavior: contain;
+    background: var(--playcanvas-runtime-panel-background, #18232d);
+}
+
+.playcanvasApplicationRuntime__navigation:empty,
+.playcanvasApplicationRuntime__panel:empty {
+    display: none;
+}
+
+.playcanvasApplicationRuntime__viewport {
+    position: relative;
+    flex: 1 1 0;
+    min-inline-size: 0;
+    min-block-size: 0;
+    overflow: hidden;
+}
+
+.playcanvasApplicationRuntime__canvas {
+    display: block;
+    inline-size: 100%;
+    max-inline-size: 100%;
+    block-size: 100%;
+    min-inline-size: 0;
+    min-block-size: 0;
+}
+
+.playcanvasApplicationRuntime__overlay {
+    position: absolute;
+    z-index: 2;
+    inset: 0;
+    min-inline-size: 0;
+    overflow: hidden;
+    pointer-events: none;
+}
+
+.playcanvasApplicationRuntime__overlay > * {
+    max-inline-size: 100%;
+    pointer-events: auto;
+}
+
+.playcanvasApplicationRuntime__status {
+    position: relative;
+    z-index: 3;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    padding: 0.375rem 0.75rem;
+    overflow-wrap: anywhere;
+    background: var(--playcanvas-runtime-status-background, #18232d);
+}
+
+@media (max-width: 48rem) {
+    .playcanvasApplicationRuntime__workspace {
+        flex-direction: column;
+    }
+
+    .playcanvasApplicationRuntime__navigation,
+    .playcanvasApplicationRuntime__panel {
+        flex: 0 0 auto;
+        inline-size: 100%;
+        max-inline-size: 100%;
+        max-block-size: min(38dvh, 24rem);
+    }
+}
