@@ -216,15 +216,13 @@ function RingoApplicationRuntimeScope({ applicationId, workspaceId, locale, appe
     const sendInFlight = useRef(false)
     const currentScopeKeyRef = useRef(scopeKey)
     const selectedConversationIdRef = useRef<string | null>(selectedConversationId)
-    const pendingSend = useRef<{
-        scopeKey: string
-        conversationId: string
-        content: string
-        attachmentIdentity: string | null
-        operationId: string
-    } | null>(null)
+    const pendingSendOperations = useRef(new Map<string, string>())
     currentScopeKeyRef.current = scopeKey
     selectedConversationIdRef.current = selectedConversationId
+
+    useEffect(() => {
+        pendingSendOperations.current.clear()
+    }, [scopeKey])
 
     useEffect(() => {
         const nextClient = createMmoommBrowserRingoClient({ applicationId, workspaceId, locale })
@@ -599,21 +597,16 @@ function RingoApplicationRuntimeScope({ applicationId, workspaceId, locale, appe
 
     const handleSendMessage = async (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault()
-        if (!client || !selectedConversationId || sendInFlight.current) return
+        if (!client || !selectedConversation || !selectedConversationId || selectedConversation.isSystemEventStream || sendInFlight.current)
+            return
         const content = messageDraft.trim()
         if (!content || content.length > MAX_MESSAGE_CHARACTERS || preparingAttachment || attachmentValidationError) return
         const conversationId = selectedConversationId
         const attachment = selectedAttachment?.upload
         const attachmentIdentity = selectedAttachment?.retryIdentity ?? null
-        const retry = pendingSend.current
-        const operationId =
-            retry?.scopeKey === scopeKey &&
-            retry.conversationId === conversationId &&
-            retry.content === content &&
-            retry.attachmentIdentity === attachmentIdentity
-                ? retry.operationId
-                : client.createOperationId()
-        pendingSend.current = { scopeKey, conversationId, content, attachmentIdentity, operationId }
+        const retryKey = JSON.stringify([scopeKey, conversationId, content, attachmentIdentity])
+        const operationId = pendingSendOperations.current.get(retryKey) ?? client.createOperationId()
+        pendingSendOperations.current.set(retryKey, operationId)
         sendInFlight.current = true
         setSendingMessage(true)
         setSendMessageError(false)
@@ -624,7 +617,7 @@ function RingoApplicationRuntimeScope({ applicationId, workspaceId, locale, appe
                 idempotencyKey: operationId,
                 ...(attachment ? { attachment } : {})
             })
-            pendingSend.current = null
+            pendingSendOperations.current.delete(retryKey)
             if (currentScopeKeyRef.current === scopeKey && selectedConversationIdRef.current === conversationId) {
                 setMessages((current) => mergeMessages(current, [message]))
                 setMessageDraft((current) => (current.trim() === content ? '' : current))
@@ -948,130 +941,141 @@ function RingoApplicationRuntimeScope({ applicationId, workspaceId, locale, appe
                                                 </List>
                                             )}
                                         </Box>
-                                        {sendMessageError ? (
-                                            <Alert severity='error' role='alert' sx={{ mt: 1 }}>
-                                                {t(
-                                                    'app.ringo.sendError',
-                                                    'Could not send the message. Try again; the same message retry is safe.'
-                                                )}
-                                            </Alert>
-                                        ) : null}
-                                        <Box
-                                            component='form'
-                                            onSubmit={(event) => void handleSendMessage(event)}
-                                            sx={{ minWidth: 0, mt: 1.5 }}
-                                        >
-                                            <TextField
-                                                fullWidth
-                                                multiline
-                                                minRows={3}
-                                                maxRows={8}
-                                                label={t('app.ringo.messageLabel', 'Message')}
-                                                placeholder={t('app.ringo.messagePlaceholder', 'Write your message…')}
-                                                value={messageDraft}
-                                                onChange={(event) => {
-                                                    setMessageDraft(event.target.value)
-                                                    setSendMessageError(false)
-                                                }}
-                                                helperText={t('app.ringo.messageCounter', {
-                                                    count: messageDraft.length,
-                                                    max: MAX_MESSAGE_CHARACTERS,
-                                                    defaultValue: '{{count}} / {{max}}'
-                                                })}
-                                                slotProps={{ htmlInput: { maxLength: MAX_MESSAGE_CHARACTERS } }}
-                                            />
-                                            <Stack spacing={0.75} sx={{ mt: 1 }}>
-                                                <Stack
-                                                    direction={{ xs: 'column', sm: 'row' }}
-                                                    spacing={1}
-                                                    sx={{ alignItems: { xs: 'stretch', sm: 'center' } }}
-                                                >
-                                                    <Button
-                                                        component='label'
-                                                        variant='outlined'
-                                                        disabled={!client || sendingMessage || preparingAttachment}
-                                                        sx={{ alignSelf: { xs: 'stretch', sm: 'flex-start' } }}
-                                                    >
-                                                        {preparingAttachment
-                                                            ? t('app.ringo.preparingAttachment', 'Checking file…')
-                                                            : t('app.ringo.attachFile', 'Attach file')}
-                                                        <input
-                                                            ref={attachmentInputRef}
-                                                            hidden
-                                                            type='file'
-                                                            accept={ATTACHMENT_ACCEPT}
-                                                            aria-label={t('app.ringo.attachFile', 'Attach file')}
-                                                            onChange={(event) =>
-                                                                void handleAttachmentSelection(event.currentTarget.files?.[0])
-                                                            }
-                                                        />
-                                                    </Button>
-                                                    {selectedAttachment ? (
-                                                        <Box sx={{ minWidth: 0, flex: 1 }}>
-                                                            <Typography variant='body2' sx={{ overflowWrap: 'anywhere' }}>
-                                                                {selectedAttachment.upload.fileName}
-                                                            </Typography>
-                                                            <Typography variant='caption' sx={{ color: 'text.secondary' }}>
-                                                                {t('app.ringo.attachmentMetadata', {
-                                                                    mediaType: selectedAttachment.upload.mediaType,
-                                                                    byteSize: selectedAttachment.upload.content.byteLength,
-                                                                    defaultValue: '{{mediaType}} · {{byteSize}} bytes'
-                                                                })}
-                                                            </Typography>
-                                                        </Box>
-                                                    ) : null}
-                                                    {selectedAttachment || attachmentValidationError ? (
-                                                        <Button
-                                                            onClick={clearSelectedAttachment}
-                                                            disabled={sendingMessage}
-                                                            sx={{ flexShrink: 0 }}
-                                                        >
-                                                            {t('app.ringo.removeAttachment', 'Remove attachment')}
-                                                        </Button>
-                                                    ) : null}
-                                                </Stack>
-                                                <Typography variant='caption' sx={{ color: 'text.secondary' }}>
-                                                    {t(
-                                                        'app.ringo.attachmentHint',
-                                                        'JPEG, PNG, WebP, PDF, or plain text. Maximum size: 5 MiB.'
-                                                    )}
-                                                </Typography>
-                                                {attachmentValidationError ? (
-                                                    <Typography variant='caption' role='alert' sx={{ color: 'error' }}>
-                                                        {attachmentValidationError === 'tooLarge'
-                                                            ? t('app.ringo.attachmentTooLarge', 'The attachment must be 5 MiB or smaller.')
-                                                            : attachmentValidationError === 'unsupportedType'
-                                                            ? t(
-                                                                  'app.ringo.attachmentUnsupportedType',
-                                                                  'Choose a JPEG, PNG, WebP, PDF, or plain-text file.'
-                                                              )
-                                                            : attachmentValidationError === 'empty'
-                                                            ? t('app.ringo.attachmentEmpty', 'The attachment cannot be empty.')
-                                                            : t(
-                                                                  'app.ringo.attachmentReadError',
-                                                                  'Could not read this attachment. Choose another file.'
-                                                              )}
-                                                    </Typography>
+                                        {selectedConversation.isSystemEventStream ? (
+                                            <Typography role='status' aria-live='polite' sx={[{ color: 'text.secondary' }, { mt: 1.5 }]}>
+                                                {t('app.ringo.systemEventsReadOnly', 'System events are read-only.')}
+                                            </Typography>
+                                        ) : (
+                                            <>
+                                                {sendMessageError ? (
+                                                    <Alert severity='error' role='alert' sx={{ mt: 1 }}>
+                                                        {t(
+                                                            'app.ringo.sendError',
+                                                            'Could not send the message. Try again; the same message retry is safe.'
+                                                        )}
+                                                    </Alert>
                                                 ) : null}
-                                            </Stack>
-                                            <Stack direction='row' sx={[{ justifyContent: 'flex-end' }, { mt: 1 }]}>
-                                                <Button
-                                                    type='submit'
-                                                    variant='contained'
-                                                    disabled={
-                                                        !client ||
-                                                        sendingMessage ||
-                                                        preparingAttachment ||
-                                                        attachmentValidationError !== null ||
-                                                        messageDraft.trim().length === 0
-                                                    }
+                                                <Box
+                                                    component='form'
+                                                    onSubmit={(event) => void handleSendMessage(event)}
+                                                    sx={{ minWidth: 0, mt: 1.5 }}
                                                 >
-                                                    {sendingMessage
-                                                        ? t('app.ringo.sendingMessage', 'Sending…')
-                                                        : t('app.ringo.sendMessage', 'Send')}
-                                                </Button>
-                                            </Stack>
-                                        </Box>
+                                                    <TextField
+                                                        fullWidth
+                                                        multiline
+                                                        minRows={3}
+                                                        maxRows={8}
+                                                        label={t('app.ringo.messageLabel', 'Message')}
+                                                        placeholder={t('app.ringo.messagePlaceholder', 'Write your message…')}
+                                                        value={messageDraft}
+                                                        onChange={(event) => {
+                                                            setMessageDraft(event.target.value)
+                                                            setSendMessageError(false)
+                                                        }}
+                                                        helperText={t('app.ringo.messageCounter', {
+                                                            count: messageDraft.length,
+                                                            max: MAX_MESSAGE_CHARACTERS,
+                                                            defaultValue: '{{count}} / {{max}}'
+                                                        })}
+                                                        slotProps={{ htmlInput: { maxLength: MAX_MESSAGE_CHARACTERS } }}
+                                                    />
+                                                    <Stack spacing={0.75} sx={{ mt: 1 }}>
+                                                        <Stack
+                                                            direction={{ xs: 'column', sm: 'row' }}
+                                                            spacing={1}
+                                                            sx={{ alignItems: { xs: 'stretch', sm: 'center' } }}
+                                                        >
+                                                            <Button
+                                                                component='label'
+                                                                variant='outlined'
+                                                                disabled={!client || sendingMessage || preparingAttachment}
+                                                                sx={{ alignSelf: { xs: 'stretch', sm: 'flex-start' } }}
+                                                            >
+                                                                {preparingAttachment
+                                                                    ? t('app.ringo.preparingAttachment', 'Checking file…')
+                                                                    : t('app.ringo.attachFile', 'Attach file')}
+                                                                <input
+                                                                    ref={attachmentInputRef}
+                                                                    hidden
+                                                                    type='file'
+                                                                    accept={ATTACHMENT_ACCEPT}
+                                                                    aria-label={t('app.ringo.attachFile', 'Attach file')}
+                                                                    onChange={(event) =>
+                                                                        void handleAttachmentSelection(event.currentTarget.files?.[0])
+                                                                    }
+                                                                />
+                                                            </Button>
+                                                            {selectedAttachment ? (
+                                                                <Box sx={{ minWidth: 0, flex: 1 }}>
+                                                                    <Typography variant='body2' sx={{ overflowWrap: 'anywhere' }}>
+                                                                        {selectedAttachment.upload.fileName}
+                                                                    </Typography>
+                                                                    <Typography variant='caption' sx={{ color: 'text.secondary' }}>
+                                                                        {t('app.ringo.attachmentMetadata', {
+                                                                            mediaType: selectedAttachment.upload.mediaType,
+                                                                            byteSize: selectedAttachment.upload.content.byteLength,
+                                                                            defaultValue: '{{mediaType}} · {{byteSize}} bytes'
+                                                                        })}
+                                                                    </Typography>
+                                                                </Box>
+                                                            ) : null}
+                                                            {selectedAttachment || attachmentValidationError ? (
+                                                                <Button
+                                                                    onClick={clearSelectedAttachment}
+                                                                    disabled={sendingMessage}
+                                                                    sx={{ flexShrink: 0 }}
+                                                                >
+                                                                    {t('app.ringo.removeAttachment', 'Remove attachment')}
+                                                                </Button>
+                                                            ) : null}
+                                                        </Stack>
+                                                        <Typography variant='caption' sx={{ color: 'text.secondary' }}>
+                                                            {t(
+                                                                'app.ringo.attachmentHint',
+                                                                'JPEG, PNG, WebP, PDF, or plain text. Maximum size: 5 MiB.'
+                                                            )}
+                                                        </Typography>
+                                                        {attachmentValidationError ? (
+                                                            <Typography variant='caption' role='alert' sx={{ color: 'error' }}>
+                                                                {attachmentValidationError === 'tooLarge'
+                                                                    ? t(
+                                                                          'app.ringo.attachmentTooLarge',
+                                                                          'The attachment must be 5 MiB or smaller.'
+                                                                      )
+                                                                    : attachmentValidationError === 'unsupportedType'
+                                                                    ? t(
+                                                                          'app.ringo.attachmentUnsupportedType',
+                                                                          'Choose a JPEG, PNG, WebP, PDF, or plain-text file.'
+                                                                      )
+                                                                    : attachmentValidationError === 'empty'
+                                                                    ? t('app.ringo.attachmentEmpty', 'The attachment cannot be empty.')
+                                                                    : t(
+                                                                          'app.ringo.attachmentReadError',
+                                                                          'Could not read this attachment. Choose another file.'
+                                                                      )}
+                                                            </Typography>
+                                                        ) : null}
+                                                    </Stack>
+                                                    <Stack direction='row' sx={[{ justifyContent: 'flex-end' }, { mt: 1 }]}>
+                                                        <Button
+                                                            type='submit'
+                                                            variant='contained'
+                                                            disabled={
+                                                                !client ||
+                                                                sendingMessage ||
+                                                                preparingAttachment ||
+                                                                attachmentValidationError !== null ||
+                                                                messageDraft.trim().length === 0
+                                                            }
+                                                        >
+                                                            {sendingMessage
+                                                                ? t('app.ringo.sendingMessage', 'Sending…')
+                                                                : t('app.ringo.sendMessage', 'Send')}
+                                                        </Button>
+                                                    </Stack>
+                                                </Box>
+                                            </>
+                                        )}
                                     </>
                                 )}
                             </CardContent>

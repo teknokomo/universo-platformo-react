@@ -1320,6 +1320,7 @@
                 "loadingOlderMessages": "Загрузка предыдущих сообщений…",
                 "olderMessagesError": "Не удалось загрузить предыдущие сообщения.",
                 "emptyMessages": "В этой беседе пока нет сообщений.",
+                "systemEventsReadOnly": "Системные события доступны только для чтения.",
                 "senderYou": "Вы",
                 "senderOther": "Другой участник",
                 "messageLabel": "Сообщение",

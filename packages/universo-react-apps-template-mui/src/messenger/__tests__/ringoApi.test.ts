@@ -237,6 +237,36 @@ describe('Ringo API client', () => {
         expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({ providerApplicationId })
     })
 
+    it('bounds attachment downloads before consuming oversized response bodies', async () => {
+        window.sessionStorage.setItem('up.auth.csrf', 'test-csrf')
+        let oversizedBodyCancelled = false
+        const oversizedBody = new ReadableStream<Uint8Array>({
+            cancel() {
+                oversizedBodyCancelled = true
+            }
+        })
+        const oversizedHeaderResponse = {
+            ok: true,
+            headers: new Headers({ 'content-length': String(5 * 1024 * 1024 + 1) }),
+            body: oversizedBody
+        } as Response
+        const oversizedStreamResponse = new Response(new Uint8Array([1, 2, 3, 4]))
+        const fetchMock = vi.fn().mockResolvedValueOnce(oversizedHeaderResponse).mockResolvedValueOnce(oversizedStreamResponse)
+        vi.stubGlobal('fetch', fetchMock)
+
+        const client = createRingoApiClient({ apiBaseUrl: '/api/v1', applicationId, workspaceId: null, locale: 'en' })
+        const baseAttachment = { id: messageId, fileName: 'report.txt', mediaType: 'text/plain' as const, sha256: 'a'.repeat(64) }
+
+        await expect(client.downloadAttachment({ conversationId, attachment: { ...baseAttachment, byteSize: 1 } })).rejects.toThrow(
+            'RINGO_ATTACHMENT_RESPONSE_INVALID'
+        )
+        expect(oversizedBodyCancelled).toBe(true)
+
+        await expect(client.downloadAttachment({ conversationId, attachment: { ...baseAttachment, byteSize: 3 } })).rejects.toThrow(
+            'RINGO_ATTACHMENT_RESPONSE_INVALID'
+        )
+    })
+
     it('adds an eligible participant through the existing PUT endpoint', async () => {
         window.sessionStorage.setItem('up.auth.csrf', 'test-csrf')
         const fetchMock = vi.fn(async () =>

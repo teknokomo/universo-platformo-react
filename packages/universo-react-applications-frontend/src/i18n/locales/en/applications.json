@@ -1320,6 +1320,7 @@
                 "loadingOlderMessages": "Loading older messages…",
                 "olderMessagesError": "Couldn't load older messages.",
                 "emptyMessages": "No messages in this conversation yet.",
+                "systemEventsReadOnly": "System events are read-only.",
                 "senderYou": "You",
                 "senderOther": "Other participant",
                 "messageLabel": "Message",

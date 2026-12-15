@@ -127,7 +127,7 @@ export const createMmoommBrowserActivityClient = (options: { applicationId: stri
     return {
         async listPage(input) {
             if (disposed) throw new Error('MMOOMM_ACTIVITY_CLIENT_DISPOSED')
-            const request = requestSchema.parse({ filter: input.filter, ...(input.cursor ? { cursor: input.cursor } : {}) })
+            const request = requestSchema.parse({ filter: input.filter, ...(input.cursor !== undefined ? { cursor: input.cursor } : {}) })
             const controller = new AbortController()
             requests.add(controller)
             const abortFromCaller = () => controller.abort()
@@ -144,7 +144,7 @@ export const createMmoommBrowserActivityClient = (options: { applicationId: stri
                         query: {
                             widgetId,
                             filter: request.filter,
-                            ...(request.cursor ? { cursor: request.cursor } : {})
+                            ...(request.cursor !== undefined ? { cursor: request.cursor } : {})
                         }
                     },
                     controller.signal

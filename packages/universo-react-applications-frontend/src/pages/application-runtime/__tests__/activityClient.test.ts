@@ -52,6 +52,7 @@ describe('MMOOMM activity host client', () => {
         await expect(client.listPage({ filter: 'all' })).rejects.toThrow()
 
         await expect(client.listPage({ filter: 'missions', cursor: 'contains spaces' })).rejects.toThrow()
+        await expect(client.listPage({ filter: 'missions', cursor: '' })).rejects.toThrow()
         expect(requestMock).toHaveBeenCalledTimes(1)
         client.dispose()
     })

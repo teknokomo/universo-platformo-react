@@ -344,11 +344,43 @@ export const createRingoApiClient = (scope: RingoApiScope): RingoApiClient => {
                 { method: 'GET', credentials: 'include' }
             )
             if (!response.ok) await throwAppsApiError(response, 'Ringo attachment download failed')
-            const bytes = await response.arrayBuffer()
-            if (bytes.byteLength !== attachment.byteSize || bytes.byteLength > PLAYCANVAS_RINGO_LIMITS.maxAttachmentBytes) {
+
+            const maximumBytes = PLAYCANVAS_RINGO_LIMITS.maxAttachmentBytes
+            if (!Number.isSafeInteger(attachment.byteSize) || attachment.byteSize < 1 || attachment.byteSize > maximumBytes) {
                 throw new Error('RINGO_ATTACHMENT_RESPONSE_INVALID')
             }
-            return new Uint8Array(bytes)
+            const contentLength = response.headers.get('content-length')
+            if (contentLength !== null) {
+                const declaredBytes = Number(contentLength)
+                if (!/^(0|[1-9]\d*)$/u.test(contentLength) || !Number.isSafeInteger(declaredBytes) || declaredBytes > maximumBytes) {
+                    await response.body?.cancel().catch(() => undefined)
+                    throw new Error('RINGO_ATTACHMENT_RESPONSE_INVALID')
+                }
+            }
+
+            if (!response.body) throw new Error('RINGO_ATTACHMENT_RESPONSE_INVALID')
+            const reader = response.body.getReader()
+            const bytes = new Uint8Array(attachment.byteSize)
+            let receivedBytes = 0
+            try {
+                for (;;) {
+                    const { done, value } = await reader.read()
+                    if (done) break
+                    if (!value) continue
+                    const nextReceivedBytes = receivedBytes + value.byteLength
+                    if (nextReceivedBytes > attachment.byteSize || nextReceivedBytes > maximumBytes) {
+                        await reader.cancel().catch(() => undefined)
+                        throw new Error('RINGO_ATTACHMENT_RESPONSE_INVALID')
+                    }
+                    bytes.set(value, receivedBytes)
+                    receivedBytes = nextReceivedBytes
+                }
+            } finally {
+                reader.releaseLock()
+            }
+
+            if (receivedBytes !== attachment.byteSize) throw new Error('RINGO_ATTACHMENT_RESPONSE_INVALID')
+            return bytes
         },
         listParticipants({ conversationId, cursor, signal }) {
             const id = uuidV7Schema.parse(conversationId)

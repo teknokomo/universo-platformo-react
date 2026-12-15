@@ -309,6 +309,27 @@ describe('RingoApplicationRuntime', () => {
         expect(screen.queryByText(CONVERSATION_ID)).not.toBeInTheDocument()
     })
 
+    it('shows system event conversations as read-only and hides message controls', async () => {
+        ringoMocks.client.listConversations.mockResolvedValue({
+            items: [{ ...conversation, isSystemEventStream: true }],
+            nextCursor: null
+        })
+        ringoMocks.client.listMessages.mockResolvedValue({
+            items: [{ ...firstMessage, messageType: 'system', sender: 'system', content: 'Mission completed' }],
+            nextCursor: null
+        })
+        const user = userEvent.setup()
+        await renderRuntime()
+
+        await user.click(await screen.findByRole('button', { name: /Application support/u }))
+
+        expect(await screen.findByText('Mission completed')).toBeInTheDocument()
+        expect(screen.getByRole('status')).toHaveTextContent('System events are read-only.')
+        expect(screen.queryByRole('textbox', { name: 'Message' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Attach file' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
+    })
+
     it('reuses a UUIDv7 idempotency key when retrying the same failed message', async () => {
         ringoMocks.client.sendMessage.mockRejectedValueOnce(new Error('response interrupted')).mockResolvedValueOnce({
             id: '019a8a78-7b8f-7c1d-a111-222233334451',
@@ -341,6 +362,80 @@ describe('RingoApplicationRuntime', () => {
         expect(ringoMocks.client.sendMessage).toHaveBeenNthCalledWith(2, {
             conversationId: CONVERSATION_ID,
             content: 'A question',
+            idempotencyKey: OPERATION_ID
+        })
+    })
+
+    it('keeps failed-message retry keys isolated by conversation and message', async () => {
+        ringoMocks.client.listConversations.mockResolvedValue({ items: [conversation, secondConversation], nextCursor: null })
+        ringoMocks.client.createOperationId.mockReturnValueOnce(OPERATION_ID).mockReturnValueOnce(SECOND_OPERATION_ID)
+        ringoMocks.client.sendMessage
+            .mockRejectedValueOnce(new Error('response interrupted'))
+            .mockResolvedValueOnce({
+                id: '019a8a78-7b8f-7c1d-a111-222233334460',
+                conversationId: SECOND_CONVERSATION_ID,
+                sequence: '2',
+                messageType: 'user',
+                sender: 'self',
+                content: 'A billing question',
+                createdAt: CREATED_AT,
+                systemEvent: null,
+                attachments: []
+            })
+            .mockResolvedValueOnce({
+                id: '019a8a78-7b8f-7c1d-a111-222233334461',
+                conversationId: CONVERSATION_ID,
+                sequence: '2',
+                messageType: 'user',
+                sender: 'self',
+                content: 'A support question',
+                createdAt: CREATED_AT,
+                systemEvent: null,
+                attachments: []
+            })
+        const user = userEvent.setup()
+        await renderRuntime()
+        expect(await screen.findByText('How can we help?')).toBeInTheDocument()
+
+        const messageInput = await screen.findByRole('textbox', { name: 'Message' })
+        await user.type(messageInput, 'A support question')
+        expect(messageInput).toHaveValue('A support question')
+        const firstSendButton = screen.getByRole('button', { name: 'Send' })
+        await waitFor(() => expect(firstSendButton).toBeEnabled())
+        await user.click(firstSendButton)
+        expect(await screen.findByText(/retrying the same message is safe/u)).toBeInTheDocument()
+        await waitFor(() => expect(firstSendButton).toBeEnabled())
+
+        await user.click(screen.getByRole('button', { name: /Billing support/u }))
+        expect(await screen.findByRole('heading', { name: 'Billing support' })).toBeInTheDocument()
+        await user.type(await screen.findByRole('textbox', { name: 'Message' }), 'A billing question')
+        const billingSendButton = screen.getByRole('button', { name: 'Send' })
+        await waitFor(() => expect(billingSendButton).toBeEnabled())
+        await user.click(billingSendButton)
+        expect(await screen.findByText('A billing question')).toBeInTheDocument()
+
+        await user.click(screen.getByRole('button', { name: /Application support/u }))
+        expect(await screen.findByRole('heading', { name: 'Application support' })).toBeInTheDocument()
+        await user.type(await screen.findByRole('textbox', { name: 'Message' }), 'A support question')
+        const supportRetryButton = screen.getByRole('button', { name: 'Send' })
+        await waitFor(() => expect(supportRetryButton).toBeEnabled())
+        await user.click(supportRetryButton)
+        expect(await screen.findByText('A support question')).toBeInTheDocument()
+
+        expect(ringoMocks.client.createOperationId).toHaveBeenCalledTimes(2)
+        expect(ringoMocks.client.sendMessage).toHaveBeenNthCalledWith(1, {
+            conversationId: CONVERSATION_ID,
+            content: 'A support question',
+            idempotencyKey: OPERATION_ID
+        })
+        expect(ringoMocks.client.sendMessage).toHaveBeenNthCalledWith(2, {
+            conversationId: SECOND_CONVERSATION_ID,
+            content: 'A billing question',
+            idempotencyKey: SECOND_OPERATION_ID
+        })
+        expect(ringoMocks.client.sendMessage).toHaveBeenNthCalledWith(3, {
+            conversationId: CONVERSATION_ID,
+            content: 'A support question',
             idempotencyKey: OPERATION_ID
         })
     })
@@ -385,16 +480,21 @@ describe('RingoApplicationRuntime', () => {
         await user.type(messageInput, 'A question')
         await user.upload(attachmentInput, firstFile)
         expect(await screen.findByText('diagram-a.png')).toBeInTheDocument()
-        await user.click(screen.getByRole('button', { name: 'Send' }))
+        const firstSendButton = screen.getByRole('button', { name: 'Send' })
+        await waitFor(() => expect(firstSendButton).toBeEnabled())
+        await user.click(firstSendButton)
         expect(await screen.findByText(/retrying the same message is safe/u)).toBeInTheDocument()
 
-        await user.click(screen.getByRole('button', { name: 'Send' }))
+        await waitFor(() => expect(firstSendButton).toBeEnabled())
+        await user.click(firstSendButton)
         await waitFor(() => expect(ringoMocks.client.sendMessage).toHaveBeenCalledTimes(2))
+        await waitFor(() => expect(firstSendButton).toBeEnabled())
         expect(ringoMocks.client.createOperationId).toHaveBeenCalledTimes(1)
 
         await user.upload(attachmentInput, secondFile)
         expect(await screen.findByText('diagram-b.png')).toBeInTheDocument()
-        await user.click(screen.getByRole('button', { name: 'Send' }))
+        await waitFor(() => expect(firstSendButton).toBeEnabled())
+        await user.click(firstSendButton)
         await waitFor(() => expect(ringoMocks.client.sendMessage).toHaveBeenCalledTimes(3))
 
         expect(ringoMocks.client.createOperationId).toHaveBeenCalledTimes(2)
