@@ -1,5 +1,10 @@
 import { vi } from 'vitest'
 
+const { listConnectorsApi, publicationSourceOrderApi } = vi.hoisted(() => ({
+    listConnectorsApi: vi.fn(),
+    publicationSourceOrderApi: vi.fn()
+}))
+
 // Mock rehype/remark libraries to prevent jsdom 20.0.3 from loading
 // rehype-mathjax 4.0.3 has jsdom 20.0.3 as a direct dependency
 vi.mock('rehype-mathjax', () => ({ default: () => () => {} }))
@@ -12,6 +17,20 @@ let mockUsePaginatedResult: any = null
 const createConnectorMutate = vi.fn()
 const updateConnectorMutateAsync = vi.fn(async () => ({}))
 const deleteConnectorMutate = vi.fn()
+const deleteConnectorMutateAsync = vi.fn(async () => undefined)
+
+vi.mock('../../api/connectors', async (importOriginal) => {
+    const actual = await importOriginal<any>()
+    return {
+        ...actual,
+        listConnectors: listConnectorsApi,
+        getNextPublicationSourceOrder: publicationSourceOrderApi
+    }
+})
+
+vi.mock('../../hooks/useConnectorPublications', () => ({
+    useAvailablePublications: () => ({ data: [], isLoading: false, isError: false })
+}))
 
 vi.mock('react-i18next', async (importOriginal) => {
     const actual = await importOriginal<any>()
@@ -20,7 +39,14 @@ vi.mock('react-i18next', async (importOriginal) => {
         useTranslation: () => ({
             t: (key: string, arg2?: unknown) => {
                 if (typeof arg2 === 'string') return arg2
-                if (arg2 && typeof arg2 === 'object' && typeof (arg2 as any).defaultValue === 'string') return (arg2 as any).defaultValue
+                if (arg2 && typeof arg2 === 'object') {
+                    const options = arg2 as Record<string, unknown>
+                    const message = typeof options.defaultValue === 'string' ? options.defaultValue : key
+                    return Object.entries(options).reduce(
+                        (text, [name, value]) => (name === 'defaultValue' ? text : text.split(`{{${name}}}`).join(String(value))),
+                        message
+                    )
+                }
                 return key
             },
             i18n: { language: 'en' }
@@ -112,7 +138,7 @@ vi.mock('@universo-react/template-mui', async () => {
         ),
         ToolbarControls: ({ primaryAction, onViewModeChange }: any) => (
             <div>
-                <button type='button' onClick={() => primaryAction?.onClick?.()}>
+                <button type='button' disabled={primaryAction?.disabled} onClick={() => primaryAction?.onClick?.()}>
                     {primaryAction?.label ?? 'add'}
                 </button>
                 <button type='button' onClick={() => onViewModeChange?.('table')}>
@@ -201,7 +227,7 @@ vi.mock('@universo-react/template-mui', async () => {
                     >
                         edit
                     </button>
-                    <button type='button' onClick={async () => del?.onSelect?.(ctx)}>
+                    <button type='button' onClick={async () => del?.enabled?.(ctx) !== false && del?.onSelect?.(ctx)}>
                         delete
                     </button>
                 </div>
@@ -270,7 +296,7 @@ vi.mock('@universo-react/template-mui/components/dialogs', async (importOriginal
 vi.mock('../../hooks/mutations', () => ({
     useCreateConnector: () => ({ mutate: createConnectorMutate, mutateAsync: vi.fn(), isPending: false }),
     useUpdateConnector: () => ({ mutateAsync: updateConnectorMutateAsync, isPending: false }),
-    useDeleteConnector: () => ({ mutate: deleteConnectorMutate, mutateAsync: vi.fn(), isPending: false })
+    useDeleteConnector: () => ({ mutate: deleteConnectorMutate, mutateAsync: deleteConnectorMutateAsync, isPending: false })
 }))
 
 import { describe, it, expect, beforeEach } from 'vitest'
@@ -322,6 +348,25 @@ beforeEach(() => {
     updateConnectorMutateAsync.mockReset()
     updateConnectorMutateAsync.mockResolvedValue({})
     deleteConnectorMutate.mockReset()
+    deleteConnectorMutateAsync.mockReset()
+    deleteConnectorMutateAsync.mockResolvedValue(undefined)
+    listConnectorsApi.mockReset()
+    listConnectorsApi.mockResolvedValue({
+        items: [
+            {
+                id: 'conn-order-1',
+                applicationId: 'app-1',
+                codename: 'source-one',
+                name: { en: 'Source One' },
+                sortOrder: 4,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString()
+            }
+        ],
+        pagination: { total: 1, limit: 1000, offset: 0, count: 1, hasMore: false }
+    })
+    publicationSourceOrderApi.mockReset()
+    publicationSourceOrderApi.mockResolvedValue({ nextSortOrder: 5 })
     mockUsePaginatedResult = {
         data: [
             {
@@ -355,6 +400,10 @@ describe('ConnectorList page', () => {
 
         await user.click(await screen.findByRole('button', { name: 'create' }))
         expect(await screen.findByTestId('entity-form-dialog')).toBeInTheDocument()
+        expect(
+            await screen.findByText('Each named connector is one publication source. Add another connector for each source.')
+        ).toBeInTheDocument()
+        expect(publicationSourceOrderApi).toHaveBeenCalledWith('app-1')
 
         await user.click(screen.getByRole('button', { name: 'Create' }))
 
@@ -366,8 +415,32 @@ describe('ConnectorList page', () => {
                     description: { en: 'Test Description' },
                     namePrimaryLocale: 'en',
                     descriptionPrimaryLocale: 'en',
-                    publicationId: 'publication-1'
+                    publicationId: 'publication-1',
+                    sortOrder: 5
                 }
+            })
+        })
+    })
+
+    it('does not treat the number of connectors as the number of linked publication sources', async () => {
+        const user = userEvent.setup()
+        mockUsePaginatedResult = {
+            ...mockUsePaginatedResult,
+            pagination: { ...mockUsePaginatedResult.pagination, total: 1000 }
+        }
+        renderWithProviders('/a/app-1/admin/connectors')
+
+        await user.click(await screen.findByRole('button', { name: 'create' }))
+        expect(await screen.findByTestId('entity-form-dialog')).toBeInTheDocument()
+        await user.click(screen.getByRole('button', { name: 'Create' }))
+
+        await waitFor(() => {
+            expect(createConnectorMutate).toHaveBeenCalledWith({
+                applicationId: 'app-1',
+                data: expect.objectContaining({
+                    publicationId: 'publication-1',
+                    sortOrder: 5
+                })
             })
         })
     })
@@ -377,6 +450,7 @@ describe('ConnectorList page', () => {
         renderWithProviders('/a/app-1/admin/connectors')
 
         expect(await screen.findByTestId('view-header-title')).toHaveTextContent('connectors.title')
+        expect(screen.getByRole('button', { name: 'create' })).toBeEnabled()
 
         // Card view renders ItemCard
         expect(screen.getByTestId('item-conn-1')).toBeInTheDocument()
@@ -385,6 +459,9 @@ describe('ConnectorList page', () => {
         await user.click(screen.getByRole('button', { name: 'create' }))
         expect(await screen.findByTestId('entity-form-dialog')).toBeInTheDocument()
         expect(screen.getByTestId('entity-form-title')).toHaveTextContent('Create Connector')
+        expect(
+            await screen.findByText('Each named connector is one publication source. Add another connector for each source.')
+        ).toBeInTheDocument()
 
         // Execute create flow (covers ConnectorList.handleCreateConnector)
         await user.click(screen.getByRole('button', { name: 'Create' }))
@@ -408,14 +485,37 @@ describe('ConnectorList page', () => {
 
         // Delete dialog should render once openDeleteDialog is called
         await waitFor(() => {
-            expect(screen.getByText('connectors.deleteDialog.title')).toBeInTheDocument()
+            expect(screen.getByText('Remove publication source?')).toBeInTheDocument()
         })
+        expect(
+            screen.getByText(
+                'Remove “Connector One” from this application? The linked publication and its source metahub will remain unchanged.'
+            )
+        ).toBeInTheDocument()
 
         // Confirm delete (covers ConnectorDeleteDialog.handleConfirm + onConfirm)
-        await user.click(screen.getByRole('button', { name: 'connectors.deleteDialog.confirm' }))
+        await user.click(screen.getByRole('button', { name: 'Remove source' }))
         await waitFor(() => {
-            expect(deleteConnectorMutate).toHaveBeenCalledWith({ applicationId: 'app-1', connectorId: 'conn-1' })
+            expect(deleteConnectorMutateAsync).toHaveBeenCalledWith({ applicationId: 'app-1', connectorId: 'conn-1' })
         })
+    })
+
+    it('keeps the source confirmation open and shows a localized error when removal fails', async () => {
+        const user = userEvent.setup()
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        deleteConnectorMutateAsync.mockRejectedValueOnce(new Error('delete failed'))
+        try {
+            renderWithProviders('/a/app-1/admin/connectors')
+
+            await user.click(screen.getByRole('button', { name: 'table' }))
+            await user.click(await screen.findByRole('button', { name: 'delete' }))
+            await user.click(await screen.findByRole('button', { name: 'Remove source' }))
+
+            expect(await screen.findByText('Could not remove this source. Try again.')).toBeInTheDocument()
+            expect(screen.getByText('Remove publication source?')).toBeInTheDocument()
+        } finally {
+            consoleError.mockRestore()
+        }
     })
 
     it('submits localized connector update payload from the page action menu', async () => {
@@ -433,6 +533,7 @@ describe('ConnectorList page', () => {
                     description: { en: 'Edited Description' },
                     namePrimaryLocale: 'en',
                     descriptionPrimaryLocale: 'en',
+                    sortOrder: 1,
                     expectedVersion: undefined
                 }
             })

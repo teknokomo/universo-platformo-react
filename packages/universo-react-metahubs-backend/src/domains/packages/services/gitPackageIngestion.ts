@@ -15,7 +15,7 @@ export interface GitPackageIngestionInput {
     protocolVersion: number
     schemaFingerprint: string
     runtimeTargets: Array<'server' | 'client'>
-    userId: string
+    userId?: string | null
 }
 
 export const validateGitPackageRepositoryUrl = (value: string): void => {

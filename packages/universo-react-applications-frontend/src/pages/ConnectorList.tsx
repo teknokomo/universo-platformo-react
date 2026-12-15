@@ -2,11 +2,10 @@ import { useState, useMemo, useCallback, type MouseEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { Alert, Box, ButtonBase, Chip, Skeleton, Stack, Typography } from '@mui/material'
 import AddRoundedIcon from '@mui/icons-material/AddRounded'
-import InfoIcon from '@mui/icons-material/Info'
 import { useTranslation } from 'react-i18next'
 import { useCommonTranslations } from '@universo-react/i18n'
 import { useSnackbar } from 'notistack'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 
 // project imports
 import {
@@ -128,6 +127,11 @@ const ConnectorList = () => {
     const queryClient = useQueryClient()
     const [isDialogOpen, setDialogOpen] = useState(false)
     const [view, setView] = useViewPreference(STORAGE_KEYS.CONNECTOR_DISPLAY_STYLE)
+    const sourceOrderQuery = useQuery({
+        queryKey: applicationsQueryKeys.connectorSourceOrder(applicationId ?? ''),
+        queryFn: () => connectorsApi.getNextPublicationSourceOrder(applicationId!),
+        enabled: Boolean(applicationId && isDialogOpen)
+    })
 
     const [dialogError, setDialogError] = useState<string | null>(null)
     const pendingInteractionMessage = tc('pendingCreateBlocked', 'This item is still being created. Please wait a moment and try again.')
@@ -158,6 +162,7 @@ const ConnectorList = () => {
         open: boolean
         connector: Connector | null
     }>({ open: false, connector: null })
+    const [deleteDialogError, setDeleteDialogError] = useState<string | null>(null)
 
     const [conflictState, setConflictState] = useState<{
         open: boolean
@@ -221,16 +226,30 @@ const ConnectorList = () => {
             if (!publicationIds || publicationIds.length === 0) {
                 errors.publicationIds = t('connectors.validation.publicationRequired', 'Please select a Publication')
             }
+            if (sourceOrderQuery.isFetching) {
+                errors.sourceOrder = t('connectors.create.orderLoading', 'Loading the current source order…')
+            } else if (sourceOrderQuery.isError || !sourceOrderQuery.data) {
+                errors.sourceOrder = t('connectors.create.orderUnavailable', 'Could not determine the next source order. Try again.')
+            }
             return Object.keys(errors).length > 0 ? errors : null
         },
-        [t, tc]
+        [sourceOrderQuery.data, sourceOrderQuery.isError, sourceOrderQuery.isFetching, t, tc]
     )
 
-    const canSaveConnectorForm = useCallback((values: Record<string, unknown>) => {
-        const nameVlc = values.nameVlc as VersionedLocalizedContent<string> | null | undefined
-        const publicationIds = values.publicationIds as string[] | undefined
-        return hasPrimaryContent(nameVlc) && publicationIds && publicationIds.length > 0
-    }, [])
+    const canSaveConnectorForm = useCallback(
+        (values: Record<string, unknown>) => {
+            const nameVlc = values.nameVlc as VersionedLocalizedContent<string> | null | undefined
+            const publicationIds = values.publicationIds as string[] | undefined
+            return (
+                hasPrimaryContent(nameVlc) &&
+                Boolean(publicationIds?.length) &&
+                !sourceOrderQuery.isFetching &&
+                !sourceOrderQuery.isError &&
+                Boolean(sourceOrderQuery.data)
+            )
+        },
+        [sourceOrderQuery.data, sourceOrderQuery.isError, sourceOrderQuery.isFetching]
+    )
 
     // Build tabs for create dialog
     const buildCreateTabs = useCallback(
@@ -240,15 +259,32 @@ const ConnectorList = () => {
                     id: 'general',
                     label: t('connectors.tabs.general', 'General'),
                     content: (
-                        <ConnectorFormFields
-                            values={values}
-                            setValue={setValue}
-                            isLoading={isFormLoading}
-                            errors={errors}
-                            uiLocale={i18n.language}
-                            nameLabel={tc('fields.name', 'Name')}
-                            descriptionLabel={tc('fields.description', 'Description')}
-                        />
+                        <Stack spacing={2}>
+                            <Alert severity={sourceOrderQuery.isError ? 'error' : 'info'}>
+                                {sourceOrderQuery.isFetching
+                                    ? t('connectors.create.orderLoading', 'Loading the current source order…')
+                                    : sourceOrderQuery.isError || !sourceOrderQuery.data
+                                    ? t('connectors.create.orderUnavailable', 'Could not determine the next source order. Try again.')
+                                    : t(
+                                          'connectors.create.multipleSourcesHint',
+                                          'Each named connector is one publication source. Add another connector for each source.'
+                                      )}
+                            </Alert>
+                            <Typography variant='body2' sx={{ color: 'text.secondary' }}>
+                                {t('connectors.create.nextSourceOrder', 'The next source will be added at position {{order}}.', {
+                                    order: sourceOrderQuery.data ? sourceOrderQuery.data.nextSortOrder + 1 : '—'
+                                })}
+                            </Typography>
+                            <ConnectorFormFields
+                                values={values}
+                                setValue={setValue}
+                                isLoading={isFormLoading}
+                                errors={errors}
+                                uiLocale={i18n.language}
+                                nameLabel={tc('fields.name', 'Name')}
+                                descriptionLabel={tc('fields.description', 'Description')}
+                            />
+                        </Stack>
                     )
                 },
                 {
@@ -271,7 +307,7 @@ const ConnectorList = () => {
                 }
             ]
         },
-        [availablePublications, i18n.language, t, tc]
+        [availablePublications, i18n.language, sourceOrderQuery.data, sourceOrderQuery.isError, sourceOrderQuery.isFetching, t, tc]
     )
 
     const connectorColumns = useMemo(
@@ -279,7 +315,7 @@ const ConnectorList = () => {
             {
                 id: 'name',
                 label: tc('table.name', 'Name'),
-                width: '30%',
+                width: '25%',
                 align: 'left' as const,
                 sortable: true,
                 sortAccessor: (row: ConnectorDisplay) => row.name?.toLowerCase() ?? '',
@@ -341,7 +377,7 @@ const ConnectorList = () => {
             {
                 id: 'description',
                 label: tc('table.description', 'Description'),
-                width: '45%',
+                width: '35%',
                 align: 'left' as const,
                 sortable: true,
                 sortAccessor: (row: ConnectorDisplay) => row.description?.toLowerCase() ?? '',
@@ -357,9 +393,25 @@ const ConnectorList = () => {
                 )
             },
             {
+                id: 'sourceOrder',
+                label: t('connectors.sourceOrder.label', 'Source order'),
+                width: '20%',
+                align: 'center' as const,
+                sortable: true,
+                sortAccessor: (row: ConnectorDisplay) => row.sortOrder,
+                render: (row: ConnectorDisplay) => (
+                    <Chip
+                        label={t('connectors.sourceOrder.position', 'Source {{order}}', { order: row.sortOrder + 1 })}
+                        color='default'
+                        size='small'
+                        variant='outlined'
+                    />
+                )
+            },
+            {
                 id: 'relation',
                 label: t('connectors.table.relation', 'Relation'),
-                width: '25%',
+                width: '20%',
                 align: 'center' as const,
                 render: () => <Chip label={t('connectors.relation.metahub', 'Metahub')} color='primary' size='small' variant='outlined' />
             }
@@ -430,8 +482,9 @@ const ConnectorList = () => {
                 },
                 openDeleteDialog: (connectorOrDisplay: Connector | ConnectorDisplay) => {
                     // Handle both Connector and ConnectorDisplay (from BaseEntityMenu context)
-                    const connector = 'applicationId' in connectorOrDisplay ? connectorOrDisplay : connectorMap.get(connectorOrDisplay.id)
+                    const connector = connectorMap.get(connectorOrDisplay.id)
                     if (connector) {
+                        setDeleteDialogError(null)
                         setDeleteDialogState({ open: true, connector })
                     }
                 }
@@ -484,13 +537,22 @@ const ConnectorList = () => {
         }
         const { input: descriptionInput, primaryLocale: descriptionPrimaryLocale } = extractLocalizedInput(descriptionVlc)
 
-        // Get publicationIds from form data (single selection for now)
+        // Each named source connector links to exactly one selected publication.
         const publicationIds = data.publicationIds as string[] | undefined
         if (!publicationIds || publicationIds.length === 0) {
             setDialogError(t('connectors.validation.publicationRequired', 'Please select a Publication'))
             return
         }
-        const publicationId = publicationIds[0] // Use first selected publication
+        if (sourceOrderQuery.isFetching || sourceOrderQuery.isError || !sourceOrderQuery.data) {
+            setDialogError(
+                sourceOrderQuery.isError
+                    ? t('connectors.create.orderUnavailable', 'Could not determine the next source order. Try again.')
+                    : t('connectors.create.orderLoading', 'Loading the current source order…')
+            )
+            return
+        }
+        const publicationId = publicationIds[0]
+        const sortOrder = sourceOrderQuery.data.nextSortOrder
 
         createConnectorMutation.mutate({
             applicationId,
@@ -499,7 +561,8 @@ const ConnectorList = () => {
                 description: descriptionInput,
                 namePrimaryLocale,
                 descriptionPrimaryLocale,
-                publicationId // Pass publicationId to create the link
+                publicationId,
+                sortOrder
             }
         })
 
@@ -556,26 +619,10 @@ const ConnectorList = () => {
                             primaryAction={{
                                 label: tc('create'),
                                 onClick: handleAddNew,
-                                startIcon: <AddRoundedIcon />,
-                                disabled: connectors.length > 0
+                                startIcon: <AddRoundedIcon />
                             }}
                         />
                     </ViewHeader>
-
-                    {/* Info banner: temporary single-connector limit - shown below header, above content */}
-                    {connectors.length > 0 && (
-                        <Alert
-                            severity='info'
-                            icon={<InfoIcon />}
-                            sx={{
-                                mx: { xs: -1.5, md: -2 },
-                                mt: 0,
-                                mb: 2
-                            }}
-                        >
-                            {t('connectors.singleConnectorLimit', 'Currently, only one Connector per Application is supported.')}
-                        </Alert>
-                    )}
 
                     {isLoading && connectors.length === 0 ? (
                         view === 'card' ? (
@@ -624,12 +671,21 @@ const ConnectorList = () => {
                                                 pendingAction={getPendingAction(connector)}
                                                 onPendingInteractionAttempt={() => handlePendingConnectorInteraction(connector.id)}
                                                 footerEndContent={
-                                                    <Chip
-                                                        label={t('connectors.relation.metahub', 'Metahub')}
-                                                        color='primary'
-                                                        size='small'
-                                                        variant='outlined'
-                                                    />
+                                                    <Stack direction='row' spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                                                        <Chip
+                                                            label={t('connectors.sourceOrder.position', 'Source {{order}}', {
+                                                                order: connector.sortOrder + 1
+                                                            })}
+                                                            size='small'
+                                                            variant='outlined'
+                                                        />
+                                                        <Chip
+                                                            label={t('connectors.relation.metahub', 'Metahub')}
+                                                            color='primary'
+                                                            size='small'
+                                                            variant='outlined'
+                                                        />
+                                                    </Stack>
                                                 }
                                                 headerAction={
                                                     descriptors.length > 0 ? (
@@ -726,15 +782,22 @@ const ConnectorList = () => {
                 open={deleteDialogState.open}
                 connector={deleteDialogState.connector}
                 applicationId={applicationId}
-                onClose={() => setDeleteDialogState({ open: false, connector: null })}
-                onConfirm={async (connector) => {
-                    deleteConnectorMutation.mutate({
-                        applicationId,
-                        connectorId: connector.id
-                    })
+                onClose={() => {
+                    setDeleteDialogError(null)
                     setDeleteDialogState({ open: false, connector: null })
                 }}
+                onConfirm={async (connector) => {
+                    try {
+                        await deleteConnectorMutation.mutateAsync({ applicationId, connectorId: connector.id })
+                        setDeleteDialogError(null)
+                        setDeleteDialogState({ open: false, connector: null })
+                    } catch {
+                        setDeleteDialogError(t('connectors.deleteDialog.error', 'Could not remove this source. Try again.'))
+                        throw new Error(t('connectors.deleteDialog.error', 'Could not remove this source. Try again.'))
+                    }
+                }}
                 isDeleting={deleteConnectorMutation.isPending}
+                error={deleteDialogError ?? undefined}
                 uiLocale={i18n.language}
             />
 

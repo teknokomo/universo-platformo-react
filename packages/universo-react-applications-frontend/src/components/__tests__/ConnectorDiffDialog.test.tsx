@@ -16,16 +16,27 @@ vi.mock('react-i18next', async () => {
         import('../../i18n/locales/ru/applications.json')
     ])
     const copyConflictKey = 'connectors.diffDialog.layoutResolution.copyAsApplicationUnavailable'
+    const sourceCompositionInvalidKey = 'connectors.diffDialog.sourceCompositionInvalid'
     const copyConflictMessages = {
         en: enModule.default.connectors.diffDialog.layoutResolution.copyAsApplicationUnavailable,
         ru: ruModule.default.connectors.diffDialog.layoutResolution.copyAsApplicationUnavailable
+    }
+    const sourceCompositionInvalidMessages = {
+        en: enModule.default.connectors.diffDialog.sourceCompositionInvalid,
+        ru: ruModule.default.connectors.diffDialog.sourceCompositionInvalid
     }
 
     return {
         initReactI18next: { type: '3rdParty', init: vi.fn() },
         useTranslation: () => ({
             t: (key: string, fallback?: string, params?: Record<string, unknown>) => {
-                const localized = key === copyConflictKey ? copyConflictMessages[activeApplicationLocale.value as 'en' | 'ru'] : undefined
+                const locale = activeApplicationLocale.value as 'en' | 'ru'
+                const localized =
+                    key === copyConflictKey
+                        ? copyConflictMessages[locale]
+                        : key === sourceCompositionInvalidKey
+                        ? sourceCompositionInvalidMessages[locale]
+                        : undefined
                 const message = localized ?? fallback ?? key
                 if (!params) return message
                 return Object.entries(params).reduce(
@@ -59,26 +70,195 @@ const vlc = (en: string, ru: string) => ({
     }
 })
 
-const createDiffQuery = (overrides?: Record<string, unknown>) =>
-    ({
+const testSourceCompositionLock = {
+    schemaVersion: 1,
+    orderPolicy: 'connector-publication-sort-order-v1',
+    sources: [
+        {
+            connectorId: 'connector-1',
+            linkId: 'private-link-id',
+            publicationId: 'private-publication-id',
+            publicationVersionId: 'private-version-id',
+            snapshotHash: 'a'.repeat(64),
+            linkVersion: 1,
+            connectorSortOrder: 0,
+            publicationSortOrder: 0
+        }
+    ],
+    defaultLayoutSourceLinkId: null
+} as const
+
+const testSourcePreview = [
+    {
+        order: 1,
+        connectorName: vlc('Primary connector', 'Основной коннектор'),
+        metahubName: vlc('Source Metahub', 'Метахаб-источник'),
+        metahubCodename: 'source-metahub',
+        publicationName: vlc('Public release', 'Публичная публикация'),
+        publicationVersionNumber: 7
+    }
+]
+
+const createDiffQuery = (overrides?: Record<string, unknown>) => {
+    const dataOverrides = (overrides?.data as Record<string, unknown> | undefined) ?? {}
+    return {
+        isLoading: false,
+        isFetching: false,
+        error: null,
+        refetch: vi.fn(),
+        ...overrides,
         data: {
+            sourceCompositionLock: testSourceCompositionLock,
+            applicationVersion: 1,
+            sourcePreview: testSourcePreview,
             schemaExists: true,
             diff: {
                 hasChanges: true,
                 additive: [],
                 destructive: [],
-                ...((overrides?.data as Record<string, unknown> | undefined)?.diff ?? {})
+                ...((dataOverrides.diff as Record<string, unknown> | undefined) ?? {})
             },
-            ...((overrides?.data as Record<string, unknown> | undefined) ?? {})
-        },
-        isLoading: false,
-        isFetching: false,
-        error: null,
-        refetch: vi.fn(),
-        ...overrides
-    } as unknown as ReturnType<typeof useApplicationDiff>)
+            ...dataOverrides
+        }
+    } as unknown as ReturnType<typeof useApplicationDiff>
+}
 
 describe('ConnectorDiffDialog', () => {
+    it.each([
+        [
+            'APPLICATION_PUBLICATION_SOURCE_GRAPH_INVALID',
+            'en',
+            'The linked publications cannot be combined safely. Resolve the source conflicts and refresh the preview.'
+        ],
+        [
+            'APPLICATION_PUBLICATION_SOURCE_GRAPH_STALE',
+            'ru',
+            'Связанные публикации нельзя безопасно объединить. Разрешите конфликты источников и обновите предварительный просмотр.'
+        ]
+    ])('shows localized source conflict guidance for %s in %s', (code, locale, message) => {
+        activeApplicationLocale.value = locale
+        vi.mocked(useApplicationDiff).mockReturnValue(
+            createDiffQuery({
+                error: { response: { data: { code } } }
+            })
+        )
+
+        render(
+            <ConnectorDiffDialog
+                open
+                connector={baseConnector}
+                applicationId='app-1'
+                onClose={vi.fn()}
+                onSync={vi.fn()}
+                isSyncing={false}
+                uiLocale={locale}
+            />
+        )
+
+        expect(screen.getByRole('alert')).toHaveTextContent(message)
+        expect(screen.queryByText('Failed to load schema changes')).not.toBeInTheDocument()
+    })
+
+    it('previews exact publication source labels and explains that links are read-only', () => {
+        vi.mocked(useApplicationDiff).mockReturnValue(createDiffQuery())
+
+        render(
+            <ConnectorDiffDialog
+                open
+                connector={baseConnector}
+                applicationId='app-1'
+                onClose={vi.fn()}
+                onSync={vi.fn()}
+                isSyncing={false}
+                uiLocale='en'
+            />
+        )
+
+        expect(screen.getByText('Linked publication sources')).toBeInTheDocument()
+        expect(
+            screen.getByText(
+                'These are read-only links. Applying sync materializes the published revisions in this application and does not change the source metahubs.'
+            )
+        ).toBeInTheDocument()
+        expect(screen.getByText('Source Metahub')).toBeInTheDocument()
+        expect(screen.getByText('Public release · Version 7 · Primary connector')).toBeInTheDocument()
+        expect(screen.queryByText('source-metahub')).not.toBeInTheDocument()
+        expect(screen.queryByText('private-link-id')).not.toBeInTheDocument()
+        expect(screen.queryByText('private-publication-id')).not.toBeInTheDocument()
+        expect(screen.queryByText('private-version-id')).not.toBeInTheDocument()
+    })
+
+    it('shows active-revision tracking and readable pinned dependency relationships', () => {
+        const dependency = {
+            sourceId: 'dependency-source-id',
+            namespace: 'shared-core',
+            sourceMetahubId: 'dependency-metahub-id',
+            publicationId: 'dependency-publication-id',
+            publicationVersionId: 'dependency-version-id',
+            snapshotHash: 'b'.repeat(64),
+            required: true
+        }
+        const sourceGraphLock = {
+            schemaVersion: 1,
+            orderPolicy: 'connector-publication-topological-order-v1',
+            defaultLayoutSourceLinkId: null,
+            sources: [
+                {
+                    ...dependency,
+                    owner: { kind: 'platform', id: 'dependency-owner-id' },
+                    dependencies: [],
+                    origin: { kind: 'dependency' },
+                    accessState: 'available',
+                    updatePolicy: 'pinned'
+                },
+                {
+                    sourceId: 'root-source-id',
+                    namespace: 'root-content',
+                    owner: { kind: 'user', id: 'root-owner-id' },
+                    sourceMetahubId: 'root-metahub-id',
+                    publicationId: 'private-publication-id',
+                    publicationVersionId: 'private-version-id',
+                    snapshotHash: 'a'.repeat(64),
+                    dependencies: [dependency],
+                    origin: {
+                        kind: 'connector',
+                        connectorId: 'connector-1',
+                        linkId: 'private-link-id',
+                        connectorSortOrder: 0,
+                        publicationSortOrder: 0
+                    },
+                    accessState: 'available',
+                    updatePolicy: 'pinned'
+                }
+            ]
+        }
+        vi.mocked(useApplicationDiff).mockReturnValue(
+            createDiffQuery({
+                data: {
+                    sourceCompositionLock: { ...testSourceCompositionLock, sourceGraphLock }
+                }
+            })
+        )
+
+        render(
+            <ConnectorDiffDialog
+                open
+                connector={baseConnector}
+                applicationId='app-1'
+                onClose={vi.fn()}
+                onSync={vi.fn()}
+                isSyncing={false}
+                uiLocale='en'
+            />
+        )
+
+        expect(screen.getByText('Available')).toBeInTheDocument()
+        expect(screen.getByText('Tracks the active publication between previews; sync pins the version shown above.')).toBeInTheDocument()
+        expect(screen.getByText('Depends on pinned sources: shared-core')).toBeInTheDocument()
+        expect(screen.queryByText('dependency-source-id')).not.toBeInTheDocument()
+        expect(screen.queryByText('dependency-publication-id')).not.toBeInTheDocument()
+    })
+
     it('applies safe changes with confirmDestructive=false', async () => {
         const onSync = vi.fn().mockResolvedValue(undefined)
         vi.mocked(useApplicationDiff).mockReturnValue(
@@ -108,7 +288,7 @@ describe('ConnectorDiffDialog', () => {
 
         await userEvent.click(screen.getByRole('button', { name: 'Apply Changes' }))
 
-        expect(onSync).toHaveBeenCalledWith(false, undefined)
+        expect(onSync).toHaveBeenCalledWith(false, undefined, undefined, testSourceCompositionLock, 1)
     })
 
     it('offers safe-only and destructive apply actions when destructive changes exist', async () => {
@@ -154,7 +334,7 @@ describe('ConnectorDiffDialog', () => {
         )
 
         await userEvent.click(screen.getByRole('button', { name: 'Apply Safe Changes Only' }))
-        expect(safeSync).toHaveBeenCalledWith(false, undefined)
+        expect(safeSync).toHaveBeenCalledWith(false, undefined, undefined, testSourceCompositionLock, 1)
 
         vi.mocked(useApplicationDiff).mockReturnValue(
             createDiffQuery({
@@ -182,7 +362,7 @@ describe('ConnectorDiffDialog', () => {
         )
 
         await userEvent.click(screen.getByRole('button', { name: 'Apply Including Destructive' }))
-        expect(destructiveSync).toHaveBeenCalledWith(true, undefined)
+        expect(destructiveSync).toHaveBeenCalledWith(true, undefined, undefined, testSourceCompositionLock, 1)
     })
 
     it('requires an explicit layout conflict policy before enabling sync for structured layout conflicts', async () => {
@@ -234,9 +414,15 @@ describe('ConnectorDiffDialog', () => {
 
         await userEvent.click(applyButton)
 
-        expect(onSync).toHaveBeenCalledWith(false, {
-            default: 'keep_local'
-        })
+        expect(onSync).toHaveBeenCalledWith(
+            false,
+            {
+                default: 'keep_local'
+            },
+            undefined,
+            testSourceCompositionLock,
+            1
+        )
     })
 
     it('explains when a required Entity binding cannot become application-owned and only offers safe resolutions', async () => {
@@ -293,7 +479,7 @@ describe('ConnectorDiffDialog', () => {
         const applyButton = screen.getByRole('button', { name: 'Apply Changes' })
         expect(applyButton).toBeEnabled()
         await userEvent.click(applyButton)
-        expect(onSync).toHaveBeenCalledWith(false, { default: 'keep_local' })
+        expect(onSync).toHaveBeenCalledWith(false, { default: 'keep_local' }, undefined, testSourceCompositionLock, 1)
     })
 
     it.each(['en', 'ru'] as const)('shows the localized copy conflict and refreshes the diff after a %s sync rejection', async (locale) => {
@@ -352,7 +538,7 @@ describe('ConnectorDiffDialog', () => {
         await userEvent.click(screen.getByRole('option', { name: 'Keep the application layout' }))
         await userEvent.click(screen.getByRole('button', { name: 'Apply Changes' }))
 
-        expect(onSync).toHaveBeenCalledWith(false, { default: 'keep_local' })
+        expect(onSync).toHaveBeenCalledWith(false, { default: 'keep_local' }, undefined, testSourceCompositionLock, 1)
         const expectedMessage =
             locale === 'ru'
                 ? 'В этом макете есть виджет с содержимым из Сущности, которое нельзя передать в собственность приложения. Сохраните макет приложения или пропустите это обновление источника.'
@@ -899,10 +1085,16 @@ describe('ConnectorDiffDialog', () => {
 
         await userEvent.click(applyButton)
 
-        expect(onSync).toHaveBeenCalledWith(false, undefined, {
-            workspaceModeRequested: 'enabled',
-            acknowledgeIrreversibleWorkspaceEnablement: true
-        })
+        expect(onSync).toHaveBeenCalledWith(
+            false,
+            undefined,
+            {
+                workspaceModeRequested: 'enabled',
+                acknowledgeIrreversibleWorkspaceEnablement: true
+            },
+            testSourceCompositionLock,
+            1
+        )
     })
 
     it('locks workspace mode on without acknowledgement when required publication policy enables workspaces', async () => {
@@ -954,8 +1146,14 @@ describe('ConnectorDiffDialog', () => {
 
         await userEvent.click(applyButton)
 
-        expect(onSync).toHaveBeenCalledWith(false, undefined, {
-            workspaceModeRequested: 'enabled'
-        })
+        expect(onSync).toHaveBeenCalledWith(
+            false,
+            undefined,
+            {
+                workspaceModeRequested: 'enabled'
+            },
+            testSourceCompositionLock,
+            1
+        )
     })
 })

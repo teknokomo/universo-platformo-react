@@ -5,11 +5,21 @@ import type { DbExecutor } from '@universo-react/utils'
 import { OptimisticLockError } from '@universo-react/utils'
 import { sanitizeLocalizedInput, buildLocalizedContent } from '@universo-react/utils/vlc'
 import { validateListQuery } from '../schemas/queryParams'
+import { connectorSchemaOptionsSchema } from '../schemas/connectorSchemaOptions'
 import { escapeLikeWildcards, getRequestDbExecutor, getRequestDbSession } from '../utils'
 import { ensureApplicationAccess, type ApplicationRole } from '../routes/guards'
 import { mergeApplicationGuestRuntimeConfig } from '../persistence/applicationsStore'
-import { acquireApplicationCopyMutationLock, withApplicationCopyMutationLock } from '../persistence/applicationCopyLocking'
 import {
+    acquireApplicationCopyLock,
+    acquireApplicationCopyMutationLock,
+    withApplicationCopyMutationLock
+} from '../persistence/applicationCopyLocking'
+import {
+    APPLICATION_PUBLICATION_SOURCE_LIMIT_EXCEEDED,
+    MAX_APPLICATION_PUBLICATION_SOURCES
+} from '../services/applicationPublicationSourceLimits'
+import {
+    countApplicationConnectorPublicationLinks,
     countConnectorPublicationLinks,
     deleteConnector,
     deleteConnectorPublicationLink,
@@ -18,6 +28,7 @@ import {
     findConnectorPublicationLink,
     findConnectorPublicationLinkById,
     findPublicationGuestRuntimeConfig,
+    getApplicationConnectorPublicationSourceOrder,
     insertConnector,
     insertConnectorPublicationLink,
     listConnectorPublicationLinks,
@@ -54,7 +65,8 @@ const createConnectorSchema = z.object({
     namePrimaryLocale: z.string().optional(),
     descriptionPrimaryLocale: z.string().optional(),
     sortOrder: z.number().int().optional(),
-    publicationId: z.string().uuid().optional()
+    publicationId: z.string().uuid().optional(),
+    schemaOptions: connectorSchemaOptionsSchema.optional()
 })
 
 class GuestRuntimeConfigurationConflictError extends Error {
@@ -144,6 +156,21 @@ export function createConnectorsController(getDbExecutor: () => DbExecutor) {
     }
 
     return {
+        async getPublicationSourceOrder(req: Request, res: Response) {
+            const { applicationId } = req.params
+            const userId = await ensureAccess(req, res, applicationId, APPLICATION_ADMIN_ROLES)
+            if (!userId) return
+
+            const nextSortOrder = await getApplicationConnectorPublicationSourceOrder(
+                {
+                    query: <TRow = unknown>(sql: string, parameters?: unknown[]) => query<TRow>(req, sql, parameters ?? [])
+                },
+                applicationId
+            )
+
+            res.json({ nextSortOrder })
+        },
+
         async listConnectors(req: Request, res: Response) {
             const { applicationId } = req.params
             const userId = await ensureAccess(req, res, applicationId, APPLICATION_ADMIN_ROLES)
@@ -225,7 +252,7 @@ export function createConnectorsController(getDbExecutor: () => DbExecutor) {
                 return res.status(400).json({ error: 'Validation failed', details: parsed.error.issues })
             }
 
-            const { name, description, sortOrder, namePrimaryLocale, descriptionPrimaryLocale, publicationId } = parsed.data
+            const { name, description, sortOrder, namePrimaryLocale, descriptionPrimaryLocale, publicationId, schemaOptions } = parsed.data
 
             const sanitizedName = sanitizeLocalizedInput(name ?? {})
             if (Object.keys(sanitizedName).length === 0) {
@@ -246,13 +273,24 @@ export function createConnectorsController(getDbExecutor: () => DbExecutor) {
                 }
             }
 
-            const saved = await getRequestDbExecutor(req, getDbExecutor()).transaction(async (trx) => {
-                await acquireApplicationCopyMutationLock(trx, applicationId)
+            const result = await getRequestDbExecutor(req, getDbExecutor()).transaction(async (trx) => {
+                let effectiveSortOrder = sortOrder ?? 0
+                if (publicationId) {
+                    await acquireApplicationCopyLock(trx, applicationId)
+                    const sourceCount = await countApplicationConnectorPublicationLinks(trx, applicationId)
+                    if (sourceCount >= MAX_APPLICATION_PUBLICATION_SOURCES) {
+                        return { kind: 'source-limit' as const }
+                    }
+                    effectiveSortOrder = await getApplicationConnectorPublicationSourceOrder(trx, applicationId)
+                } else {
+                    await acquireApplicationCopyMutationLock(trx, applicationId)
+                }
+
                 const savedConnector = await insertConnector(trx, {
                     applicationId,
                     name: nameVlc,
                     description: descriptionVlc,
-                    sortOrder: sortOrder ?? 0,
+                    sortOrder: effectiveSortOrder,
                     userId
                 })
 
@@ -261,13 +299,24 @@ export function createConnectorsController(getDbExecutor: () => DbExecutor) {
                         connectorId: savedConnector.id,
                         publicationId,
                         sortOrder: 0,
+                        schemaOptions,
                         userId
                     })
                     await syncPublicationGuestRuntimeConfig(trx, { applicationId, publicationId, userId })
                 }
 
-                return savedConnector
+                return { kind: 'created' as const, connector: savedConnector }
             })
+
+            if (result.kind === 'source-limit') {
+                return res.status(413).json({
+                    error: APPLICATION_PUBLICATION_SOURCE_LIMIT_EXCEEDED,
+                    code: APPLICATION_PUBLICATION_SOURCE_LIMIT_EXCEEDED,
+                    limit: MAX_APPLICATION_PUBLICATION_SOURCES
+                })
+            }
+
+            const saved = result.connector
 
             res.status(201).json({
                 id: saved.id,
@@ -435,7 +484,8 @@ export function createConnectorsController(getDbExecutor: () => DbExecutor) {
             if (!userId) return
             const bodySchema = z.object({
                 publicationId: z.string().uuid(),
-                sortOrder: z.number().int().optional().default(0)
+                sortOrder: z.number().int().optional().default(0),
+                schemaOptions: connectorSchemaOptionsSchema.optional()
             })
 
             const parsed = bodySchema.safeParse(req.body)
@@ -446,7 +496,7 @@ export function createConnectorsController(getDbExecutor: () => DbExecutor) {
                 })
             }
 
-            const { publicationId, sortOrder } = parsed.data
+            const { publicationId, sortOrder, schemaOptions } = parsed.data
 
             const connector = await findConnector(
                 {
@@ -459,48 +509,54 @@ export function createConnectorsController(getDbExecutor: () => DbExecutor) {
                 return res.status(404).json({ error: 'Connector not found' })
             }
 
-            if (connector.isSingleMetahub) {
-                const existingLinks = await countConnectorPublicationLinks(
-                    {
-                        query: <TRow = unknown>(sql: string, parameters?: unknown[]) => query<TRow>(req, sql, parameters ?? [])
-                    },
-                    connectorId
-                )
-                if (existingLinks > 0) {
-                    return res.status(400).json({
-                        error: 'Single publication constraint',
-                        message: 'This connector can only have one publication. Remove existing link first.'
-                    })
-                }
-            }
+            const result = await getRequestDbExecutor(req, getDbExecutor()).transaction(async (trx) => {
+                await acquireApplicationCopyLock(trx, applicationId)
 
-            const existingLink = await findConnectorPublicationLink(
-                {
-                    query: <TRow = unknown>(sql: string, parameters?: unknown[]) => query<TRow>(req, sql, parameters ?? [])
-                },
-                connectorId,
-                publicationId
-            )
-            if (existingLink) {
+                const sourceCount = await countApplicationConnectorPublicationLinks(trx, applicationId)
+                if (sourceCount >= MAX_APPLICATION_PUBLICATION_SOURCES) {
+                    return { kind: 'source-limit' as const }
+                }
+
+                if (connector.isSingleMetahub) {
+                    const existingLinks = await countConnectorPublicationLinks(trx, connectorId)
+                    if (existingLinks > 0) return { kind: 'single-publication' as const }
+                }
+
+                const existingLink = await findConnectorPublicationLink(trx, connectorId, publicationId)
+                if (existingLink) return { kind: 'duplicate' as const }
+
+                const createdLink = await insertConnectorPublicationLink(trx, {
+                    connectorId,
+                    publicationId,
+                    sortOrder,
+                    schemaOptions,
+                    userId
+                })
+                await syncPublicationGuestRuntimeConfig(trx, { applicationId, publicationId, userId })
+                return { kind: 'created' as const, link: createdLink }
+            })
+
+            if (result.kind === 'source-limit') {
+                return res.status(413).json({
+                    error: APPLICATION_PUBLICATION_SOURCE_LIMIT_EXCEEDED,
+                    code: APPLICATION_PUBLICATION_SOURCE_LIMIT_EXCEEDED,
+                    limit: MAX_APPLICATION_PUBLICATION_SOURCES
+                })
+            }
+            if (result.kind === 'single-publication') {
+                return res.status(400).json({
+                    error: 'Single publication constraint',
+                    message: 'This connector can only have one publication. Remove existing link first.'
+                })
+            }
+            if (result.kind === 'duplicate') {
                 return res.status(400).json({
                     error: 'Duplicate link',
                     message: 'This publication is already linked to this connector.'
                 })
             }
 
-            const link = await getRequestDbExecutor(req, getDbExecutor()).transaction(async (trx) => {
-                await acquireApplicationCopyMutationLock(trx, applicationId)
-                const createdLink = await insertConnectorPublicationLink(trx, {
-                    connectorId,
-                    publicationId,
-                    sortOrder,
-                    userId
-                })
-                await syncPublicationGuestRuntimeConfig(trx, { applicationId, publicationId, userId })
-                return createdLink
-            })
-
-            return res.status(201).json(link)
+            return res.status(201).json(result.link)
         },
 
         async deletePublicationLink(req: Request, res: Response) {

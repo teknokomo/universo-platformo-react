@@ -18,6 +18,8 @@ interface ApplicationsBundle {
     migrationGuard?: Record<string, unknown>
     underDevelopment?: Record<string, unknown>
     maintenance?: Record<string, unknown>
+    suiteArchiveImport?: Record<string, unknown>
+    playcanvasApplication?: Record<string, unknown>
 }
 
 const consolidateApplicationsNamespace = (bundle: ApplicationsBundle) => {
@@ -51,7 +53,9 @@ const consolidateApplicationsNamespace = (bundle: ApplicationsBundle) => {
         errors: bundle?.errors ?? {},
         migrationGuard: bundle?.migrationGuard ?? {},
         underDevelopment: bundle?.underDevelopment ?? {},
-        maintenance: bundle?.maintenance ?? {}
+        maintenance: bundle?.maintenance ?? {},
+        suiteArchiveImport: bundle?.suiteArchiveImport ?? {},
+        playcanvasApplication: bundle?.playcanvasApplication ?? {}
     }
 }
 

@@ -13,9 +13,11 @@ import type {
     PublishedApplicationSyncContext
 } from '../../services/applicationSyncContracts'
 import { resolveApplicationReleaseSnapshotHash } from '../../services/applicationReleaseBundle'
+import { MAX_APPLICATION_PUBLICATION_SOURCES } from '../../services/applicationPublicationSourceLimits'
 import { composePublishedApplicationPublications, type PublishedApplicationCompositionLockV1 } from './syncPublicationComposition'
 
-export const MAX_APPLICATION_PUBLICATION_SOURCES = 1_000
+export { MAX_APPLICATION_PUBLICATION_SOURCES }
+
 const PUBLICATION_CONTEXT_LOAD_CONCURRENCY = 4
 
 export class PublicationCompositionLoadError extends Error {

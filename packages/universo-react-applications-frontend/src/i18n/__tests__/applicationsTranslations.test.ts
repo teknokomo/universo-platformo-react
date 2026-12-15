@@ -55,4 +55,16 @@ describe('applications translations', () => {
         expect(getPath(ru, 'layouts.sideMenu.modes.compact')).toBe('Компактное с иконками')
         expect(getPath(ru, 'layouts.sideMenu.modes.overlay')).toBe('Шторка поверх контента')
     })
+
+    it('registers localized suite import and full-window PlayCanvas runtime labels', () => {
+        const en = applicationsTranslations.en.applications
+        const ru = applicationsTranslations.ru.applications
+
+        expect(getPath(en, 'suiteArchiveImport.action')).toBe('Import suite archive')
+        expect(getPath(ru, 'suiteArchiveImport.action')).toBe('Импортировать архив комплекса')
+        expect(getPath(en, 'playcanvasApplication.loading')).toBe('Loading the 3D application…')
+        expect(getPath(ru, 'playcanvasApplication.loading')).toBe('Загрузка 3D-приложения…')
+        expect(getPath(en, 'playcanvasApplication.returnToPlatform')).toBe('Return to Platformo')
+        expect(getPath(ru, 'playcanvasApplication.returnToPlatform')).toBe('Вернуться на платформу')
+    })
 })

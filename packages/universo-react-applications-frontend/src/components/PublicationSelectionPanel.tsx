@@ -8,7 +8,7 @@ export interface PublicationSelectionPanelProps {
     /**
      * List of all available publications (with metahub info).
      * Each publication represents a metahub that can be connected.
-     * UI shows metahub names, but internally we track publication IDs.
+     * UI shows localized metahub and publication names, while the link uses the publication ID.
      */
     availablePublications: PublicationSummary[]
     /** Currently selected publication IDs (internal, represents the metahub link) */
@@ -36,8 +36,7 @@ export interface PublicationSelectionPanelProps {
 /**
  * Panel for managing connector metahub associations.
  * Displays available metahubs (that have publications) for selection.
- * UI shows metahub names to users, but internally tracks publication IDs
- * since the actual database link is Connector -> Publication.
+ * UI shows localized metahub and publication names, while the stored link is Connector -> Publication.
  *
  * This is a thin wrapper around EntitySelectionPanel with Metahub-specific configuration.
  */
@@ -69,7 +68,7 @@ export const PublicationSelectionPanel = ({
             confirmButton: t('connectors.metahubs.add', 'Add Metahub'),
             removeTitle: t('connectors.metahubs.remove', 'Remove link'),
             nameHeader: t('table.name', 'Name'),
-            codenameHeader: t('table.codename', 'Codename'),
+            codenameHeader: t('connectors.metahubs.publicationLabel', 'Publication'),
             requiredLabel: t('connectors.metahubs.required', 'Required'),
             requiredEnabledHelp: t('connectors.metahubInfo.isRequiredHelp', 'Connector must have at least one Metahub linked'),
             requiredDisabledHelp: t('connectors.metahubs.isRequiredDisabled', 'Connector can exist without metahubs'),
@@ -95,9 +94,9 @@ export const PublicationSelectionPanel = ({
         return getVLCString(publication.name, uiLocale) || getVLCString(publication.name, 'en') || publication.codename
     }
 
-    // Display the metahub codename
+    // The second selector column is the publication's localized name, not its internal codename.
     const getCodename = (publication: PublicationSummary): string => {
-        return publication.metahub?.codename || publication.codename
+        return getVLCString(publication.name, uiLocale) || getVLCString(publication.name, 'en') || publication.codename
     }
 
     return (

@@ -94,6 +94,38 @@ describe('Connectors Routes', () => {
         jest.clearAllMocks()
     })
 
+    describe('GET /applications/:applicationId/connectors/source-order', () => {
+        it('returns the next order based on active publication sources', async () => {
+            const dataSource = buildDataSource((sql, params, scope) => {
+                if (scope === 'root' && sql.includes('MAX(c.sort_order)')) {
+                    expect(params).toEqual(['application-1'])
+                    expect(sql).toContain('applications.rel_connector_publications cp')
+                    return [{ lastSortOrder: '15' }]
+                }
+
+                return undefined
+            })
+
+            const response = await request(buildApp(dataSource)).get('/applications/application-1/connectors/source-order').expect(200)
+
+            expect(response.body).toEqual({ nextSortOrder: 16 })
+        })
+
+        it('returns the first order when the application has no active publication sources', async () => {
+            const dataSource = buildDataSource((sql, _params, scope) => {
+                if (scope === 'root' && sql.includes('MAX(c.sort_order)')) {
+                    return [{ lastSortOrder: null }]
+                }
+
+                return undefined
+            })
+
+            const response = await request(buildApp(dataSource)).get('/applications/application-1/connectors/source-order').expect(200)
+
+            expect(response.body).toEqual({ nextSortOrder: 0 })
+        })
+    })
+
     describe('GET /applications/:applicationId/connectors', () => {
         it('should reject ordinary members from reading connector metadata', async () => {
             const dataSource = buildDataSource((sql, _params, _scope) => {
@@ -240,14 +272,20 @@ describe('Connectors Routes', () => {
         })
 
         it('copies guest runtime settings when a publication is attached during connector creation', async () => {
+            const schemaOptions = { workspaceModeRequested: 'not_requested' }
             const dataSource = buildDataSource((sql, params, scope) => {
                 if (scope === 'root' && sql.includes('FROM applications.obj_applications') && sql.includes('schema_status')) {
                     return [{ id: 'application-1', schemaStatus: null }]
                 }
+                if (scope === 'tx' && sql.includes('MAX(c.sort_order)')) {
+                    return [{ lastSortOrder: '17' }]
+                }
                 if (scope === 'tx' && sql.includes('INSERT INTO applications.obj_connectors')) {
-                    return [{ id: 'connector-1', applicationId: 'application-1', name: { en: 'LMS' }, description: null, sortOrder: 0 }]
+                    expect(params[3]).toBe(18)
+                    return [{ id: 'connector-1', applicationId: 'application-1', name: { en: 'LMS' }, description: null, sortOrder: 18 }]
                 }
                 if (scope === 'tx' && sql.includes('INSERT INTO applications.rel_connector_publications')) {
+                    expect(params[2]).toBe(JSON.stringify(schemaOptions))
                     return [
                         { id: 'connector-publication-1', connectorId: 'connector-1', publicationId: '019ccefc-2f7b-7b36-82f4-85cdb1312274' }
                     ]
@@ -264,15 +302,41 @@ describe('Connectors Routes', () => {
 
             const response = await request(buildApp(dataSource))
                 .post('/applications/application-1/connectors')
-                .send({ name: 'LMS', publicationId: '019ccefc-2f7b-7b36-82f4-85cdb1312274' })
+                .send({ name: 'LMS', publicationId: '019ccefc-2f7b-7b36-82f4-85cdb1312274', schemaOptions, sortOrder: 999 })
                 .expect(201)
 
             expect(response.body.id).toBe('connector-1')
+            expect(response.body.sortOrder).toBe(18)
             expect(
                 dataSource.manager.query.mock.calls.some(([sql]) =>
                     String(sql).includes('UPDATE applications.obj_applications AS application')
                 )
             ).toBe(true)
+        })
+
+        it('rejects connector creation when the application already has the maximum number of publication sources', async () => {
+            const dataSource = buildDataSource((sql, _params, scope) => {
+                if (scope === 'root' && sql.includes('FROM applications.obj_applications') && sql.includes('schema_status')) {
+                    return [{ id: 'application-1', schemaStatus: null }]
+                }
+                if (scope === 'tx' && sql.includes('COUNT(*)::text AS count') && sql.includes('JOIN applications.obj_connectors c')) {
+                    return [{ count: '1000' }]
+                }
+                return undefined
+            })
+
+            const response = await request(buildApp(dataSource))
+                .post('/applications/application-1/connectors')
+                .send({ name: 'Over limit', publicationId: '019ccefc-2f7b-7b36-82f4-85cdb1312275' })
+                .expect(413)
+
+            expect(response.body).toMatchObject({
+                code: 'APPLICATION_PUBLICATION_SOURCE_LIMIT_EXCEEDED',
+                limit: 1000
+            })
+            const statements = dataSource.manager.query.mock.calls.map(([sql]) => String(sql))
+            expect(statements[0]).toContain('pg_advisory_xact_lock(hashtextextended($1::text, 0))')
+            expect(statements.some((sql) => sql.includes('INSERT INTO applications.obj_connectors'))).toBe(false)
         })
 
         it('should return 404 when application does not exist', async () => {
@@ -338,8 +402,41 @@ describe('Connectors Routes', () => {
     })
 
     describe('POST /applications/:applicationId/connectors/:connectorId/publications', () => {
+        it('rejects a publication link when the application already has the maximum number of sources', async () => {
+            const dataSource = buildDataSource((sql, _params, scope) => {
+                if (scope === 'root' && sql.includes('FROM applications.obj_connectors')) {
+                    return [
+                        {
+                            id: 'connector-1',
+                            applicationId: 'application-1',
+                            isSingleMetahub: false,
+                            isRequiredMetahub: false
+                        }
+                    ]
+                }
+                if (scope === 'tx' && sql.includes('COUNT(*)::text AS count') && sql.includes('JOIN applications.obj_connectors c')) {
+                    return [{ count: '1000' }]
+                }
+                return undefined
+            })
+
+            const response = await request(buildApp(dataSource))
+                .post('/applications/application-1/connectors/connector-1/publications')
+                .send({ publicationId: '019ccefc-2f7b-7b36-82f4-85cdb1312275' })
+                .expect(413)
+
+            expect(response.body).toMatchObject({
+                code: 'APPLICATION_PUBLICATION_SOURCE_LIMIT_EXCEEDED',
+                limit: 1000
+            })
+            const statements = dataSource.manager.query.mock.calls.map(([sql]) => String(sql))
+            expect(statements[0]).toContain('pg_advisory_xact_lock(hashtextextended($1::text, 0))')
+            expect(statements.some((sql) => sql.includes('INSERT INTO applications.rel_connector_publications'))).toBe(false)
+        })
+
         it('copies guest runtime settings when linking a publication to an existing connector', async () => {
             const publicationId = '019ccefc-2f7b-7b36-82f4-85cdb1312275'
+            const schemaOptions = { workspaceModeRequested: 'not_requested' }
             const dataSource = buildDataSource((sql, params, scope) => {
                 if (scope === 'root' && sql.includes('FROM applications.obj_connectors')) {
                     return [
@@ -353,6 +450,7 @@ describe('Connectors Routes', () => {
                 }
                 if (scope === 'root' && sql.includes('FROM applications.rel_connector_publications')) return []
                 if (scope === 'tx' && sql.includes('INSERT INTO applications.rel_connector_publications')) {
+                    expect(params[2]).toBe(JSON.stringify(schemaOptions))
                     return [{ id: 'connector-publication-1', connectorId: 'connector-1', publicationId }]
                 }
                 if (scope === 'tx' && sql.includes('metahubs.doc_publications')) {
@@ -367,7 +465,7 @@ describe('Connectors Routes', () => {
 
             const response = await request(buildApp(dataSource))
                 .post('/applications/application-1/connectors/connector-1/publications')
-                .send({ publicationId })
+                .send({ publicationId, schemaOptions })
                 .expect(201)
 
             expect(response.body.publicationId).toBe(publicationId)

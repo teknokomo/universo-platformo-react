@@ -383,6 +383,50 @@ export async function countConnectorPublicationLinks(executor: SqlQueryable, con
     return rows[0] ? parseInt(rows[0].count, 10) : 0
 }
 
+export async function countApplicationConnectorPublicationLinks(executor: SqlQueryable, applicationId: string): Promise<number> {
+    const rows = await executor.query<Array<{ count: string }>[number]>(
+        `
+        SELECT COUNT(*)::text AS count
+        FROM applications.rel_connector_publications cp
+        JOIN applications.obj_connectors c
+          ON c.id = cp.connector_id
+         AND ${activeRowPredicate('c')}
+        WHERE c.application_id = $1
+          AND ${activeRowPredicate('cp')}
+        `,
+        [applicationId]
+    )
+
+    return rows[0] ? parseInt(rows[0].count, 10) : 0
+}
+
+export async function getApplicationConnectorPublicationSourceOrder(executor: SqlQueryable, applicationId: string): Promise<number> {
+    const rows = await executor.query<{ lastSortOrder: string | null }>(
+        `
+        SELECT MAX(c.sort_order)::text AS "lastSortOrder"
+        FROM applications.obj_connectors c
+        JOIN applications.rel_connector_publications cp
+          ON cp.connector_id = c.id
+         AND ${activeRowPredicate('cp')}
+        WHERE c.application_id = $1
+          AND ${activeRowPredicate('c')}
+        `,
+        [applicationId]
+    )
+
+    const lastSortOrder = rows[0]?.lastSortOrder
+    if (lastSortOrder === null || lastSortOrder === undefined) {
+        return 0
+    }
+
+    const parsedSortOrder = Number(lastSortOrder)
+    if (!Number.isSafeInteger(parsedSortOrder)) {
+        throw new Error('Invalid application connector publication source order')
+    }
+
+    return Math.max(0, parsedSortOrder + 1)
+}
+
 export async function findConnectorPublicationLink(
     executor: SqlQueryable,
     connectorId: string,

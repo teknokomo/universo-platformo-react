@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import type { Locator, Page, Response } from '@playwright/test'
 import { createLocalizedContent } from '@universo-react/utils'
 import { expect, test } from '../../fixtures/test'
+import { expectNoPageHorizontalOverflow } from '../../support/browser/runtimeUx'
 import { waitForSettledMutationResponse } from '../../support/browser/network'
 import {
     createApplication,
@@ -147,10 +148,10 @@ async function ensureConnectorRowVisible(page: Page, connectorId: string, expect
     await expect(page.getByText(expectedName)).toBeVisible()
 }
 
-test('@flow @combined application connector can be created through the browser and edited without losing its publication link', async ({
+test('@flow @combined an application can link multiple publication sources and preserve them when a connector is edited', async ({
     page,
     runManifest
-}) => {
+}, testInfo) => {
     const api = await createLoggedInApiContext({
         email: runManifest.testUser.email,
         password: runManifest.testUser.password
@@ -267,8 +268,101 @@ test('@flow @combined application connector can be created through the browser a
         const publicationLink = await waitForConnectorPublicationLink(api, application.id, createdConnector.id, publication.id)
         expect(publicationLink.publicationId).toBe(publication.id)
 
-        await expect(createButton).toBeDisabled()
-        await expect(page.getByText('Currently, only one Connector per Application is supported.')).toBeVisible()
+        const secondMetahubName = `E2E ${runManifest.runId} second connector metahub`
+        const secondMetahubCodename = `${runManifest.runId}-second-connector-metahub`
+        const secondPublicationName = `E2E ${runManifest.runId} second connector publication`
+        const secondConnectorName = `E2E ${runManifest.runId} second connector`
+        const secondConnectorDescription = `Second browser source ${runManifest.runId}`
+
+        const secondMetahub = await createMetahub(api, {
+            name: { en: secondMetahubName },
+            namePrimaryLocale: 'en',
+            codename: createLocalizedContent('en', secondMetahubCodename)
+        })
+
+        if (!secondMetahub?.id) {
+            throw new Error('Second metahub creation did not return an id for multiple connector coverage')
+        }
+
+        await recordCreatedMetahub({
+            id: secondMetahub.id,
+            name: secondMetahubName,
+            codename: secondMetahubCodename
+        })
+
+        const secondPublication = await createPublication(api, secondMetahub.id, {
+            name: { en: secondPublicationName },
+            namePrimaryLocale: 'en',
+            autoCreateApplication: false
+        })
+
+        if (!secondPublication?.id) {
+            throw new Error('Second publication creation did not return an id for multiple connector coverage')
+        }
+
+        await recordCreatedPublication({
+            id: secondPublication.id,
+            metahubId: secondMetahub.id,
+            schemaName: secondPublication.schemaName
+        })
+
+        await page.reload()
+        await expect(page.getByRole('heading', { name: 'Connectors' })).toBeVisible()
+        await expect(createButton).toBeEnabled()
+        await createButton.click()
+
+        const secondCreateDialog = page.getByRole('dialog', { name: 'Create Connector' })
+        await expect(secondCreateDialog).toBeVisible()
+        await fillConnectorGeneralFields(secondCreateDialog, {
+            name: secondConnectorName,
+            description: secondConnectorDescription
+        })
+
+        await secondCreateDialog.getByRole('tab', { name: 'Metahubs' }).click()
+        await secondCreateDialog.getByTestId(entitySelectionSelectors.addButton).click()
+
+        const secondPickerDialog = page.getByRole('dialog', { name: 'Select Metahub' })
+        await expect(secondPickerDialog).toBeVisible()
+        await secondPickerDialog.getByTestId(buildEntitySelectionOptionSelector(secondPublication.id)).click()
+        await secondPickerDialog.getByTestId(entitySelectionSelectors.confirmButton).click()
+        await expect(secondCreateDialog.getByText(secondMetahubName)).toBeVisible()
+
+        const secondCreateRequest = waitForSettledMutationResponse(
+            page,
+            (response) =>
+                response.request().method() === 'POST' && response.url().endsWith(`/api/v1/applications/${application.id}/connectors`),
+            { label: 'Creating a second application source' }
+        )
+        await secondCreateDialog.getByTestId(entityDialogSelectors.submitButton).click()
+
+        const secondCreateResponse = await secondCreateRequest
+        const secondCreatedConnector = await parseJsonResponse<{ id?: string }>(secondCreateResponse, 'Creating second connector')
+        if (!secondCreatedConnector.id) {
+            throw new Error('Second connector response did not contain an id')
+        }
+
+        await ensureConnectorRowVisible(page, secondCreatedConnector.id, secondConnectorName)
+        const secondPublicationLink = await waitForConnectorPublicationLink(
+            api,
+            application.id,
+            secondCreatedConnector.id,
+            secondPublication.id
+        )
+        expect(secondPublicationLink.publicationId).toBe(secondPublication.id)
+
+        await page.screenshot({ path: testInfo.outputPath('connector-multiple-publication-sources.png'), fullPage: true })
+        const initialViewport = page.viewportSize()
+        for (const viewport of [
+            { width: 1920, height: 1080 },
+            { width: 768, height: 1024 },
+            { width: 390, height: 844 }
+        ]) {
+            await page.setViewportSize(viewport)
+            await expectNoPageHorizontalOverflow(page, `Application connector list at ${viewport.width}px`)
+        }
+        if (initialViewport) {
+            await page.setViewportSize(initialViewport)
+        }
 
         await page.getByTestId(buildEntityMenuTriggerSelector('connector', createdConnector.id)).click()
         await page.getByTestId(buildEntityMenuItemSelector('connector', 'edit', createdConnector.id)).click()

@@ -4,6 +4,7 @@ import type {
     ApplicationLayoutChange,
     ApplicationLayoutSyncPolicy,
     ApplicationMigrationStatusResponse,
+    ApplicationPublicationCompositionLock,
     WorkspaceModePolicy
 } from '@universo-react/types'
 
@@ -35,6 +36,11 @@ export const listConnectors = async (applicationId: string, params?: PaginationP
             hasMore: (backendPagination?.offset ?? 0) + (response.data.items?.length ?? 0) < (backendPagination?.total ?? 0)
         }
     }
+}
+
+export const getNextPublicationSourceOrder = async (applicationId: string): Promise<{ nextSortOrder: number }> => {
+    const response = await apiClient.get<{ nextSortOrder: number }>(`/applications/${applicationId}/connectors/source-order`)
+    return response.data
 }
 
 /**
@@ -73,6 +79,15 @@ export const deleteConnector = (applicationId: string, connectorId: string) =>
  * Schema diff response
  */
 export interface SchemaDiffResponse {
+    sourceCompositionLock?: ApplicationPublicationCompositionLock
+    applicationVersion?: number
+    sourcePreview?: Array<{
+        order: number
+        connectorName: unknown
+        metahubName: unknown
+        publicationName: unknown
+        publicationVersionNumber: number | null
+    }>
     runtimePolicy?: {
         workspaceMode?: WorkspaceModePolicy
     }
@@ -226,19 +241,24 @@ export const getApplicationDiff = async (applicationId: string): Promise<SchemaD
 /**
  * Sync application schema with linked Metahub configuration
  */
-export const syncApplication = async (
-    applicationId: string,
-    confirmDestructive = false,
-    layoutResolutionPolicy?: ApplicationLayoutSyncPolicy,
+export interface SyncApplicationOptions {
+    confirmDestructive?: boolean
+    applicationVersion: number
+    layoutResolutionPolicy?: ApplicationLayoutSyncPolicy
     schemaOptions?: {
         workspaceModeRequested?: 'enabled' | 'not_requested' | null
         acknowledgeIrreversibleWorkspaceEnablement?: boolean
     }
-): Promise<SchemaSyncResponse> => {
+    sourceCompositionLock: ApplicationPublicationCompositionLock
+}
+
+export const syncApplication = async (applicationId: string, options: SyncApplicationOptions): Promise<SchemaSyncResponse> => {
     const response = await apiClient.post<SchemaSyncResponse>(`/application/${applicationId}/sync`, {
-        confirmDestructive,
-        ...(layoutResolutionPolicy ? { layoutResolutionPolicy } : {}),
-        ...(schemaOptions ? { schemaOptions } : {})
+        confirmDestructive: options.confirmDestructive ?? false,
+        expectedSourceCompositionLock: options.sourceCompositionLock,
+        expectedApplicationVersion: options.applicationVersion,
+        ...(options.layoutResolutionPolicy ? { layoutResolutionPolicy: options.layoutResolutionPolicy } : {}),
+        ...(options.schemaOptions ? { schemaOptions: options.schemaOptions } : {})
     })
     return response.data
 }
@@ -263,5 +283,14 @@ export const syncConnector = (
     applicationId: string
 ): Promise<SchemaSyncResponse> => {
     console.warn('syncConnector is deprecated. Use syncApplication instead.')
-    return syncApplication(applicationId, confirmDestructive)
+    return getApplicationDiff(applicationId).then((diff) => {
+        if (!diff.sourceCompositionLock || !Number.isSafeInteger(diff.applicationVersion)) {
+            throw new Error('Refresh the application publication preview before synchronizing.')
+        }
+        return syncApplication(applicationId, {
+            confirmDestructive,
+            applicationVersion: diff.applicationVersion!,
+            sourceCompositionLock: diff.sourceCompositionLock
+        })
+    })
 }

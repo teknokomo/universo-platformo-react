@@ -16,6 +16,7 @@ export function createConnectorsRoutes(
 
     // Connector CRUD
     router.get('/applications/:applicationId/connectors', readLimiter, asyncHandler(ctrl.listConnectors))
+    router.get('/applications/:applicationId/connectors/source-order', readLimiter, asyncHandler(ctrl.getPublicationSourceOrder))
     router.get('/applications/:applicationId/connectors/:connectorId', readLimiter, asyncHandler(ctrl.getConnector))
     router.post('/applications/:applicationId/connectors', writeLimiter, asyncHandler(ctrl.createConnector))
     router.patch('/applications/:applicationId/connectors/:connectorId', writeLimiter, asyncHandler(ctrl.updateConnector))
