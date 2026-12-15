@@ -85,7 +85,7 @@ describe('applicationReleaseBundle', () => {
 
         expect(bundle).toEqual({
             kind: 'application_release_bundle',
-            bundleVersion: 1,
+            bundleVersion: 2,
             applicationKey: 'products-app',
             releaseVersion: 'publication-version-1',
             manifest: expect.objectContaining({
@@ -345,7 +345,7 @@ describe('applicationReleaseBundle', () => {
 
         expect(metadata).toEqual({
             kind: 'application_release_installation',
-            bundleVersion: 1,
+            bundleVersion: 2,
             sourceKind: 'release_bundle',
             applicationKey: 'products-app',
             releaseVersion: 'publication-version-1',
@@ -357,7 +357,8 @@ describe('applicationReleaseBundle', () => {
             baseSchemaSnapshot: null,
             releaseSchemaSnapshot: bundle.incrementalMigration.payload.schemaSnapshot,
             publicationId: null,
-            publicationVersionId: null
+            publicationVersionId: null,
+            sourceCompositionLock: null
         })
         expect(extractInstalledReleaseVersion(metadata as unknown as Record<string, unknown>)).toBe('publication-version-1')
     })
