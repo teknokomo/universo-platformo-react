@@ -6,6 +6,7 @@ import { loadTsconfigAliases } from '../../tools/testing/frontend/loadTsconfigAl
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const srcDir = path.resolve(__dirname, 'src')
+const colyseusServerMovementSource = path.resolve(__dirname, '../universo-react-colyseus-server/src/movement.ts')
 const tsconfigAliases = loadTsconfigAliases(path.resolve(__dirname, 'tsconfig.json'), __dirname)
 const coverageEnabled = process.env.VITEST_COVERAGE !== 'false'
 const enforceCoverageThresholds = process.env.VITEST_ENFORCE_COVERAGE === 'true'
@@ -15,6 +16,7 @@ export default defineConfig({
     resolve: {
         alias: {
             ...tsconfigAliases,
+            '@universo-react/colyseus-server/movement': colyseusServerMovementSource,
             '@': srcDir
         }
     },

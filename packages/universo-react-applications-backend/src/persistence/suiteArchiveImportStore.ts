@@ -16,6 +16,14 @@ export interface SuiteArchiveImportTargetRequest {
     readonly applicationKey: string
 }
 
+export const applicationRuntimeSchemaExists = async (executor: DbExecutor, schemaName: string): Promise<boolean> => {
+    const rows = await executor.query<{ schemaExists: boolean }>(
+        'SELECT EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = $1) AS "schemaExists"',
+        [schemaName]
+    )
+    return rows[0]?.schemaExists === true
+}
+
 export interface SuiteArchiveImportTarget {
     readonly sourceApplicationId: string
     readonly application: ApplicationCopySourceRecord

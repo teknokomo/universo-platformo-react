@@ -4,8 +4,10 @@ import {
     activateRingoProviderLink,
     addAuthorizedRingoParticipant,
     createRingoConversation,
+    findActiveRingoWorkspaceName,
     hasActiveRingoApplicationMembership,
     isRevokedRingoParticipantSelfReplay,
+    listActiveRingoWorkspaceNames,
     listRingoProviderCandidateApplications,
     listActiveRingoConsumerWorkspaceScopesForParticipant,
     listAuthorizedRingoConversations,
@@ -76,6 +78,26 @@ describe('Ringo provider-owned history persistence', () => {
         expect(sql).toContain('strpos(lower(')
         expect(sql).toContain('LIMIT $9')
         expect(parameters).toEqual([consumerApplicationId, actorId, false, workspaceId, 'messaging.conversations', '2', 'ru', 'Орбита', 50])
+    })
+
+    it('loads active workspace display metadata through the persistence boundary', async () => {
+        const schemaName = 'app_019b0000000070008000000000000105'
+        const workspace = { id: providerWorkspaceId, name: 'Workspace North' }
+        query.mockResolvedValueOnce([workspace]).mockResolvedValueOnce([workspace])
+
+        await expect(findActiveRingoWorkspaceName(executor, schemaName, providerWorkspaceId)).resolves.toEqual(workspace)
+        await expect(listActiveRingoWorkspaceNames(executor, schemaName, [providerWorkspaceId], 500)).resolves.toEqual([workspace])
+
+        const [findSql, findParameters] = query.mock.calls[0] as [string, unknown[]]
+        expect(findSql).toContain('_app_workspaces')
+        expect(findSql).toContain('WHERE id = $1')
+        expect(findSql).toContain("COALESCE(status, 'active') = 'active'")
+        expect(findParameters).toEqual([providerWorkspaceId])
+
+        const [listSql, listParameters] = query.mock.calls[1] as [string, unknown[]]
+        expect(listSql).toContain('id = ANY($1::uuid[])')
+        expect(listSql).toContain('LIMIT $2')
+        expect(listParameters).toEqual([[providerWorkspaceId], 50])
     })
 
     it('resolves invitee scopes in other active consumer applications mapped to the same provider workspace', async () => {

@@ -190,6 +190,52 @@ describe('runtime command receipt store', () => {
         expect(executor.transaction).not.toHaveBeenCalled()
     })
 
+    it('accepts the bounded maximum-shape snapshot used by the structure-placement contract', async () => {
+        const input = buildInput({ commandName: 'mmoomm.structure-placement.snapshot' })
+        const localizedText = { en: 'E'.repeat(120), ru: 'Р'.repeat(120) }
+        const blueprints = Array.from({ length: 64 }, (_, blueprintIndex) => ({
+            blueprintCode: `blueprint-${blueprintIndex}`,
+            name: localizedText,
+            description: localizedText,
+            availableAtCurrentPosition: true,
+            costs: Array.from({ length: 32 }, (_, costIndex) => ({
+                itemName: localizedText,
+                requiredQuantity: costIndex + 1,
+                availableQuantity: costIndex
+            }))
+        }))
+        const placements = Array.from({ length: 500 }, (_, index) => ({
+            placementId: generateUuidV7(),
+            blueprintCode: 'habitat',
+            zoneCode: 'frontier',
+            position: { x: index, y: 0, z: 0 },
+            collisionRadiusMm: 1000,
+            name: localizedText,
+            placedAtMs: index
+        }))
+        const completion: CompleteRuntimeCommandReceiptInput = {
+            ...input,
+            result: { revision: 1, serverNowMs: 1, worldName: localizedText, blueprints, placements }
+        }
+        const { executor, query } = createExecutor(async (sql) => {
+            if (sql.includes('SELECT operation_id::text'))
+                return [buildRow(input, { status: 'processing', result: null, resultIsSqlNull: true })]
+            if (sql.includes('UPDATE applications.obj_runtime_command_receipts')) return [{ operationId: input.operationId }]
+            return []
+        })
+
+        await expect(createRuntimeCommandReceiptStore(executor).complete(completion)).resolves.toBeUndefined()
+
+        expect(query).toHaveBeenCalledTimes(2)
+        const parameters = query.mock.calls[1]?.[1] as unknown[]
+        expect(JSON.parse(parameters[6] as string)).toMatchObject({
+            placements: expect.arrayContaining([expect.objectContaining({ blueprintCode: 'habitat' })])
+        })
+        expect(Buffer.byteLength(parameters[6] as string, 'utf8')).toBeGreaterThan(512 * 1024)
+        expect(JSON.parse(parameters[6] as string).blueprints).toHaveLength(64)
+        expect(JSON.parse(parameters[6] as string).placements).toHaveLength(500)
+    })
+
     it('refuses completion when the stored scope differs and does not issue an update', async () => {
         const input = buildInput()
         const completion: CompleteRuntimeCommandReceiptInput = { ...input, result: { ok: true } }

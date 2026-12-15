@@ -352,7 +352,7 @@ describe('RingoService', () => {
                     messageId: '019b0000-0000-7000-8000-000000000006',
                     fileName: attachment.fileName,
                     mediaType: attachment.mediaType,
-                    byteSize: attachment.byteSize,
+                    byteSize: attachment.content.byteLength,
                     sha256: attachment.sha256
                 }
             ])
@@ -375,7 +375,7 @@ describe('RingoService', () => {
                     id: '019b0000-0000-7000-8000-000000000306',
                     fileName: attachment.fileName,
                     mediaType: attachment.mediaType,
-                    byteSize: attachment.byteSize,
+                    byteSize: attachment.content.byteLength,
                     sha256: attachment.sha256
                 }
             ]

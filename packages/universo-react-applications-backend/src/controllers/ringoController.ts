@@ -1,11 +1,12 @@
 import { z } from 'zod'
 import type { Request, Response } from 'express'
-import { qSchemaTable } from '@universo-react/database'
 import { uuidV7Schema, type DbExecutor } from '@universo-react/utils'
 import { RINGO_PROVIDER_POLICY_BOUNDS } from '../persistence/ringoPolicyStore'
 import { findApplicationSchemaInfo, listApplicationMembers } from '../persistence/applicationsStore'
 import {
     hasActiveRingoApplicationMembership,
+    findActiveRingoWorkspaceName,
+    listActiveRingoWorkspaceNames,
     listRingoProviderCandidateApplications,
     listActiveRingoConsumerWorkspaceScopesForParticipant,
     RINGO_CONVERSATION_CAPABILITY,
@@ -292,23 +293,12 @@ const resolveProviderWorkspaceName = async (
     locale: RingoLocale
 ): Promise<string | null> => {
     if (!providerWorkspaceId) return null
-    const provider = await findApplicationSchemaInfo(executor, providerApplicationId)
-    if (!provider?.schemaName || !provider.workspacesEnabled) throw new RingoNotFoundError()
-    const rows = await executor.query<{ name: unknown }>(
-        `
-        SELECT name
-        FROM ${qSchemaTable(provider.schemaName, '_app_workspaces')}
-        WHERE id = $1
-          AND COALESCE(status, 'active') = 'active'
-          AND _upl_deleted = false
-          AND _app_deleted = false
-        LIMIT 1
-        `,
-        [providerWorkspaceId]
-    )
-    if (!rows[0]) throw new RingoNotFoundError()
     const fallback = locale === 'ru' ? 'Рабочая область' : 'Workspace'
-    const localizedName = resolveLocalizedContent(rows[0].name, locale, fallback).trim()
+    const provider = await findApplicationSchemaInfo(executor, providerApplicationId)
+    if (!provider?.schemaName || !provider.workspacesEnabled) return fallback
+    const workspace = await findActiveRingoWorkspaceName(executor, provider.schemaName, providerWorkspaceId)
+    if (!workspace) return fallback
+    const localizedName = resolveLocalizedContent(workspace.name, locale, fallback).trim()
     return safeDisplayLabel(localizedName, fallback, providerWorkspaceId)
 }
 
@@ -328,19 +318,7 @@ const listAccessibleProviderWorkspaces = async (
     const allowedWorkspaceIds = access.allowedWorkspaceIds.slice(0, MAX_RINGO_PROVIDER_WORKSPACES)
     if (allowedWorkspaceIds.length === 0) return []
 
-    const rows = await executor.query<{ id: string; name: unknown }>(
-        `
-        SELECT id, name
-        FROM ${qSchemaTable(schemaName, '_app_workspaces')}
-        WHERE id = ANY($1::uuid[])
-          AND COALESCE(status, 'active') = 'active'
-          AND _upl_deleted = false
-          AND _app_deleted = false
-        ORDER BY _upl_created_at ASC, id ASC
-        LIMIT $2
-        `,
-        [allowedWorkspaceIds, MAX_RINGO_PROVIDER_WORKSPACES]
-    )
+    const rows = await listActiveRingoWorkspaceNames(executor, schemaName, allowedWorkspaceIds, MAX_RINGO_PROVIDER_WORKSPACES)
     const fallback = locale === 'ru' ? 'Рабочая область' : 'Workspace'
     return rows.map(({ id, name }) => ({
         workspaceId: id,

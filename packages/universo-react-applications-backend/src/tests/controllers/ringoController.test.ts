@@ -377,6 +377,61 @@ describe('Ringo conversation display names', () => {
         })
         expect(JSON.stringify(responsePayload)).not.toContain(staleProviderName)
     })
+
+    it('keeps conversation listing usable when a provider workspace is no longer active', async () => {
+        const applicationId = '019b0000-0000-7000-8000-000000000212'
+        const actorId = '019b0000-0000-7000-8000-000000000211'
+        const conversationId = '019b0000-0000-7000-8000-000000000213'
+        const providerApplicationId = '019b0000-0000-7000-8000-000000000214'
+        const providerWorkspaceId = '019b0000-0000-7000-8000-000000000215'
+        const executor = { query: jest.fn() } as unknown as DbExecutor
+        jest.spyOn(runtimeHelpers, 'resolveRuntimeSchema').mockResolvedValue({
+            manager: executor,
+            userId: actorId,
+            schemaName: 'app_019b0000000070008000000000000212',
+            currentWorkspaceId: null,
+            workspacesEnabled: false
+        } as never)
+        jest.spyOn(ringoService.RingoService.prototype, 'listConversations').mockResolvedValue({
+            items: [
+                {
+                    id: conversationId,
+                    providerApplicationId,
+                    providerName: 'Provider',
+                    workspaceId: providerWorkspaceId,
+                    workspaceName: null,
+                    lastSequence: '0',
+                    unreadCount: 0,
+                    isSystemEventStream: false,
+                    createdAt: '2026-12-15T00:00:00.000Z'
+                }
+            ],
+            nextCursor: null
+        } as never)
+        jest.spyOn(applicationsStore, 'findApplicationSchemaInfo').mockResolvedValue({
+            schemaName: 'app_019b0000000070008000000000000214',
+            workspacesEnabled: true
+        } as never)
+        jest.spyOn(ringoStore, 'findActiveRingoWorkspaceName').mockResolvedValue(null)
+        const controller = createRingoController(() => executor)
+        const req = {
+            params: { applicationId },
+            query: { locale: 'en', limit: '20' },
+            get: jest.fn(() => undefined)
+        } as unknown as Request
+        const res = {
+            status: jest.fn().mockReturnThis(),
+            json: jest.fn().mockReturnThis()
+        } as unknown as Response
+
+        await controller.listConversations(req, res)
+
+        expect(res.status).not.toHaveBeenCalledWith(404)
+        expect(res.json).toHaveBeenCalledWith({
+            items: [expect.objectContaining({ id: conversationId, workspaceName: 'Workspace' })],
+            nextCursor: null
+        })
+    })
 })
 
 describe('Ringo eligible participant authorization pagination', () => {

@@ -58,7 +58,7 @@ The generic PlayCanvas widget in `apps-template-mui` remains a bounded MUI dashb
 | Platformo host contract | `3`           | Change only for an incompatible host-facing contract change.                                 |
 | Browser adapter ABI     | `3`           | Separate from the host contract version.                                                     |
 | MMOOMM package manifest | `0.1.0`       | Package manifest version; distinct from release labels and metahub schema/template versions. |
-| MMOOMM network protocol | `1`           | Change only for incompatible room messages or Schema changes.                                |
+| MMOOMM network protocol | `2`           | Change only for incompatible room messages or Schema changes.                                |
 | MMOOMM policy version   | `1`           | Product behavior contract.                                                                   |
 | PCUI                    | `6.1.4`       | Product UI uses the DOM component API and does not bundle another React runtime.             |
 | Suite archive boundary  | Separate      | Archive format and integrity manifest are independent from metahub schema/template versions. |

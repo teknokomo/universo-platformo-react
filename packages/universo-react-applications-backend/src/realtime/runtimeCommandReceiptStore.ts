@@ -6,11 +6,11 @@ const RECEIPT_TABLE = 'applications.obj_runtime_command_receipts'
 const UUID_PATTERN = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$(?![\s\S])/iu
 const COMMAND_NAME_PATTERN = /^(?:[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*)$(?![\s\S])/u
 const REQUEST_FINGERPRINT_PATTERN = /^(?:[0-9a-f]{64})$(?![\s\S])/u
-const MAX_RESULT_BYTES = 16 * 1024
+const MAX_RESULT_BYTES = 2 * 1024 * 1024
 const MAX_RESULT_DEPTH = 8
-const MAX_RESULT_NODES = 512
+const MAX_RESULT_NODES = 32_768
 const MAX_RESULT_STRING_LENGTH = 4096
-const MAX_RESULT_ARRAY_LENGTH = 128
+const MAX_RESULT_ARRAY_LENGTH = 512
 const MAX_RESULT_OBJECT_PROPERTIES = 64
 const MAX_RESULT_KEY_LENGTH = 128
 

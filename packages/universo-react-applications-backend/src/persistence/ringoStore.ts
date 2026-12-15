@@ -1,3 +1,4 @@
+import { qSchemaTable } from '@universo-react/database'
 import { generateUuidV7, type DbExecutor } from '@universo-react/utils'
 import { DEFAULT_RINGO_PROVIDER_POLICY } from './ringoPolicyStore'
 
@@ -29,6 +30,54 @@ export interface RingoProviderCandidateApplicationRecord {
     providerNameContent: unknown
     schemaName: string | null
     workspacesEnabled: boolean
+}
+
+export interface RingoWorkspaceNameRecord {
+    id: string
+    name: unknown
+}
+
+export async function findActiveRingoWorkspaceName(
+    executor: DbExecutor,
+    schemaName: string,
+    workspaceId: string
+): Promise<RingoWorkspaceNameRecord | null> {
+    const rows = await executor.query<RingoWorkspaceNameRecord>(
+        `
+        SELECT id, name
+        FROM ${qSchemaTable(schemaName, '_app_workspaces')}
+        WHERE id = $1
+          AND COALESCE(status, 'active') = 'active'
+          AND _upl_deleted = false
+          AND _app_deleted = false
+        LIMIT 1
+        `,
+        [workspaceId]
+    )
+    return rows[0] ?? null
+}
+
+export async function listActiveRingoWorkspaceNames(
+    executor: DbExecutor,
+    schemaName: string,
+    workspaceIds: readonly string[],
+    limit: number
+): Promise<RingoWorkspaceNameRecord[]> {
+    if (workspaceIds.length === 0) return []
+    const boundedLimit = Math.max(1, Math.min(50, Math.trunc(limit)))
+    return executor.query<RingoWorkspaceNameRecord>(
+        `
+        SELECT id, name
+        FROM ${qSchemaTable(schemaName, '_app_workspaces')}
+        WHERE id = ANY($1::uuid[])
+          AND COALESCE(status, 'active') = 'active'
+          AND _upl_deleted = false
+          AND _app_deleted = false
+        ORDER BY _upl_created_at ASC, id ASC
+        LIMIT $2
+        `,
+        [workspaceIds, boundedLimit]
+    )
 }
 
 export interface RingoConversationRecord {

@@ -10,6 +10,7 @@ import { findApplicationCopySource, updateApplicationSyncFields } from '../persi
 import { RINGO_CONTRACT_VERSION } from '../persistence/ringoStore'
 import {
     activateSuiteArchiveImportTargets,
+    applicationRuntimeSchemaExists,
     checkpointSuiteArchiveMetahubRestore,
     completeSuiteArchiveMetahubRestore,
     prepareSuiteArchiveMetahubRestore,
@@ -132,11 +133,7 @@ const isCleanApplicationShell = async (application: ApplicationCopySourceRecord,
         return false
     }
     if (!application.schemaName) return true
-    const rows = await executor.query<{ schemaExists: boolean }>(
-        'SELECT EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = $1) AS "schemaExists"',
-        [application.schemaName]
-    )
-    return rows[0]?.schemaExists === false
+    return !(await applicationRuntimeSchemaExists(executor, application.schemaName))
 }
 
 const isExactInstalledRelease = (

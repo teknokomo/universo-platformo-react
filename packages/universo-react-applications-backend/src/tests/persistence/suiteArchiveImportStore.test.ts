@@ -1,6 +1,7 @@
 import type { DbExecutor } from '@universo-react/utils'
 import {
     activateSuiteArchiveImportTargets,
+    applicationRuntimeSchemaExists,
     checkpointSuiteArchiveMetahubRestore,
     completeSuiteArchiveMetahubRestore,
     prepareSuiteArchiveMetahubRestore,
@@ -142,6 +143,18 @@ const createExecutor = (query: jest.Mock) => {
 }
 
 describe('suite archive import persistence', () => {
+    it('checks runtime schema existence through the persistence boundary', async () => {
+        const query = jest.fn().mockResolvedValueOnce([{ schemaExists: true }])
+        const executor = { query } as unknown as DbExecutor
+
+        await expect(applicationRuntimeSchemaExists(executor, 'app_019ccefc2f7b7b3682f485cdb1312292')).resolves.toBe(true)
+
+        expect(query).toHaveBeenCalledWith(
+            'SELECT EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = $1) AS "schemaExists"',
+            ['app_019ccefc2f7b7b3682f485cdb1312292']
+        )
+    })
+
     it('preserves an unmatched staging marker instead of replacing an interrupted import journal', async () => {
         const query = jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([])
         const { executor } = createExecutor(query)
