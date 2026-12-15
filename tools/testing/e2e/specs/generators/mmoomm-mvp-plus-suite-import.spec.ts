@@ -268,15 +268,15 @@ const verifyMappedApplicationLayouts = async (
         if (!isRecord(detail) || !isRecord(detail.item)) throw new Error(`Restored PlayCanvas layout ${layoutId} detail is invalid`)
         const item = detail.item
         const scopeEntityId = requireNullableString(item.scopeEntityId, `Restored PlayCanvas layout ${layoutId} scopeEntityId`)
+        let sourceScopeEntityId: string | null = null
         if (scopeEntityId) {
             scopedLayouts += 1
-            mappedScopedSourceIds.push(
-                requireUniqueSourceForTarget(
-                    restoreMappings.entityIds,
-                    scopeEntityId,
-                    `Restored PlayCanvas layout ${layoutId} scopeEntityId`
-                )
+            sourceScopeEntityId = requireUniqueSourceForTarget(
+                restoreMappings.entityIds,
+                scopeEntityId,
+                `Restored PlayCanvas layout ${layoutId} scopeEntityId`
             )
+            mappedScopedSourceIds.push(sourceScopeEntityId)
         } else {
             globalLayouts += 1
         }
@@ -306,7 +306,9 @@ const verifyMappedApplicationLayouts = async (
             (manifest) => manifest.projectId === projectId && manifest.sceneId === sceneId && manifest.checksum === checksum
         )
         if (!matchingManifest) throw new Error(`Restored PlayCanvas layout ${layoutId} points outside the target runtime manifests`)
-        const matchingSourceWidget = matchingManifest.sourceWidgets.find((sourceWidget) => sourceWidget.widgetId === widgetId)
+        const matchingSourceWidget = matchingManifest.sourceWidgets.find(
+            (sourceWidget) => sourceWidget.widgetId === widgetId && sourceWidget.scopeEntityId === sourceScopeEntityId
+        )
         if (!matchingSourceWidget) {
             throw new Error(`Restored PlayCanvas layout ${layoutId} does not use a resolved target source widget`)
         }

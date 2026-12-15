@@ -36,6 +36,59 @@ export const completeMmoommFirstFlight = async (page: Page, label: string): Prom
         restoreOverviewWindow = true
     }
 
+    if (!(await fields[0].isVisible())) {
+        const refreshLabel = locale === 'ru' ? 'Обновить' : 'Refresh'
+        const refreshButton = onboarding.getByRole('button', { name: refreshLabel, exact: true })
+        await expect(refreshButton, `${label}: profile recovery action`).toBeEnabled({ timeout: 30_000 })
+        const responsePromise = page.waitForResponse(
+            (response) => {
+                const request = response.request()
+                return (
+                    request.method() === 'POST' &&
+                    new URL(response.url()).pathname.endsWith('/runtime/mmoomm/commands') &&
+                    request.postData()?.includes('"commandName":"mmoomm.onboarding.snapshot"') === true
+                )
+            },
+            { timeout: 30_000 }
+        )
+        let snapshotResponse: Awaited<typeof responsePromise> | null = null
+        try {
+            await refreshButton.click()
+            snapshotResponse = await responsePromise
+        } catch {
+            snapshotResponse = null
+        }
+
+        let responseSummary = 'no onboarding snapshot response within 30 seconds'
+        if (snapshotResponse) {
+            const payload: unknown = await snapshotResponse.json().catch(() => null)
+            const record =
+                typeof payload === 'object' && payload !== null && !Array.isArray(payload) ? (payload as Record<string, unknown>) : null
+            const errorRecord =
+                record?.error && typeof record.error === 'object' && !Array.isArray(record.error)
+                    ? (record.error as Record<string, unknown>)
+                    : null
+            const resultRecord =
+                record?.result && typeof record.result === 'object' && !Array.isArray(record.result)
+                    ? (record.result as Record<string, unknown>)
+                    : null
+            const code = typeof record?.code === 'string' ? record.code : typeof errorRecord?.code === 'string' ? errorRecord.code : null
+            const status = typeof record?.status === 'string' ? record.status : null
+            const resultKeys = resultRecord ? Object.keys(resultRecord).sort().join(',') : null
+            responseSummary = [
+                `HTTP ${snapshotResponse.status()}`,
+                status ? `status ${status}` : null,
+                code ? `code ${code}` : null,
+                resultKeys ? `result keys ${resultKeys}` : null
+            ]
+                .filter((part): part is string => part !== null)
+                .join('; ')
+        }
+        await expect(fields[0], `${label}: first-flight choices are visible after profile refresh (${responseSummary})`).toBeVisible({
+            timeout: 30_000
+        })
+    }
+
     await expect(fields[0], `${label}: first-flight choices are visible`).toBeVisible()
 
     const selectedValues: string[] = []
