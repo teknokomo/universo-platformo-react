@@ -12,7 +12,13 @@ import { createPublicApplicationsRoutes } from './publicApplicationsRoutes'
 import { createPublicApplicationRuntimeRoutes } from './publicApplicationRuntimeRoutes'
 import { createRuntimeGuestController } from '../controllers/runtimeGuestController'
 import { createGlobalShortLinksRoutes } from './globalShortLinksRoutes'
-import { createLoadPublishedApplicationSyncContext, type LoadPublishedPublicationRuntimeSource } from '../services'
+import { createRingoRoutes } from './ringoRoutes'
+import {
+    createLoadPublishedApplicationSyncContext,
+    type LoadPublishedPublicationRuntimeSource,
+    type LoadSuiteArchiveMetahubAuthoringSnapshot
+} from '../services'
+import type { SuiteArchiveMetahubRestoreHost } from '../services/suiteArchiveImportService'
 
 let rateLimiters: Awaited<ReturnType<typeof createRateLimiters>> | null = null
 let publicRuntimeLimiter: RateLimitRequestHandler | null = null
@@ -72,6 +78,10 @@ export function createApplicationsServiceRoutes(
          * deliberately no pool fallback: missing RLS context must fail closed.
          */
         getRequestDbExecutor?: (req: Request) => DbExecutor
+        /** Restores exact suite metahub snapshots before application schema sync. */
+        suiteArchiveMetahubRestoreHost?: SuiteArchiveMetahubRestoreHost
+        /** Loads portable PlayCanvas authoring from the authorized metahub source. */
+        loadSuiteArchiveMetahubAuthoringSnapshot?: LoadSuiteArchiveMetahubAuthoringSnapshot
     } = {}
 ): Router {
     const router = Router()
@@ -86,7 +96,19 @@ export function createApplicationsServiceRoutes(
         })
 
     // Core applications CRUD
-    router.use('/applications', createApplicationsRoutes(ensureAuth, getDbExecutor, read, write, getRequestScopedDbExecutor))
+    router.use(
+        '/applications',
+        createApplicationsRoutes(
+            ensureAuth,
+            getDbExecutor,
+            read,
+            write,
+            getRequestScopedDbExecutor,
+            loadPublishedApplicationSyncContext,
+            options.suiteArchiveMetahubRestoreHost,
+            options.loadSuiteArchiveMetahubAuthoringSnapshot
+        )
+    )
 
     // Public runtime access for guest/anonymous flows
     router.use('/', createPublicApplicationRuntimeRoutes(getDbExecutor, publicRuntime))
@@ -108,11 +130,15 @@ export function createApplicationsServiceRoutes(
         router.use('/', createThemePresetsRoutes(ensureAuth, getDbExecutor, read, write, getRequestScopedDbExecutor))
     }
 
-    // Application runtime schema sync and diff
+    // Application runtime schema sync and diff keep using the trusted pool executor
+    // because their DDL and final metadata writes outlive the request-scoped RLS transaction.
     router.use('/', createApplicationSyncRoutes(syncEnsureAuth, getDbExecutor, loadPublishedApplicationSyncContext, read, write))
 
     // Connectors routes
     router.use('/', createConnectorsRoutes(ensureAuth, getDbExecutor, read, write))
+
+    // Ringo handlers use the request-scoped executor for RLS-aware access.
+    router.use('/', createRingoRoutes(ensureAuth, read, write, getRequestScopedDbExecutor))
 
     return router
 }

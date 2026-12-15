@@ -38,8 +38,12 @@ import {
     initializeRateLimiters as initializeApplicationsRateLimiters,
     startEconomyIdempotencyCleanup,
     startGuestSessionIdempotencyCleanup,
+    startRingoMessageRetentionCleanup,
+    startRuntimeCommandOutboxMaintenance,
     type EconomyIdempotencyCleanupHandle,
-    type GuestSessionIdempotencyCleanupHandle
+    type GuestSessionIdempotencyCleanupHandle,
+    type RingoMessageRetentionCleanupHandle,
+    type RuntimeCommandOutboxMaintenanceHandle
 } from '@universo-react/applications-backend'
 import { assertIsolatedVmRuntimeAvailable } from '@universo-react/modules-engine'
 import {
@@ -63,6 +67,7 @@ import { createSupabaseJwtMiddleware } from './middlewares/supabaseJwt'
 import { bootstrapStartupSuperuser } from './bootstrap/bootstrapSuperuser'
 import { executeStartupFullReset } from './bootstrap/startupReset'
 import { createSupabaseAdminClient } from './utils/supabaseAdmin'
+import { syncProductRuntimePackageTrust } from './bootstrap/syncProductRuntimePackageTrust'
 
 globalAgent.bootstrap()
 
@@ -246,6 +251,8 @@ export class App {
     realtimeMatchmakeOriginMiddleware?: RequestHandler
     private guestSessionIdempotencyCleanup?: GuestSessionIdempotencyCleanupHandle
     private economyIdempotencyCleanup?: EconomyIdempotencyCleanupHandle
+    private ringoMessageRetentionCleanup?: RingoMessageRetentionCleanupHandle
+    private runtimeCommandOutboxMaintenance?: RuntimeCommandOutboxMaintenanceHandle
 
     constructor() {
         this.app = express()
@@ -382,6 +389,38 @@ export class App {
             },
             onError: (error) => {
                 logger.warn('[server]: Failed to clean expired economy replay records', {
+                    errorName: error instanceof Error ? error.name : 'UnknownError'
+                })
+            }
+        })
+        this.ringoMessageRetentionCleanup = startRingoMessageRetentionCleanup(getPoolExecutor, {
+            onCleanup: (redactedCount) => {
+                if (redactedCount > 0) logger.info('[server]: Expired Ringo message content redacted', { redactedCount })
+            },
+            onError: (error) => {
+                logger.warn('[server]: Failed to redact expired Ringo message content', {
+                    errorName: error instanceof Error ? error.name : 'UnknownError'
+                })
+            }
+        })
+    }
+
+    startRuntimeCommandOutboxMaintenance(): void {
+        if (this.runtimeCommandOutboxMaintenance) return
+        this.runtimeCommandOutboxMaintenance = startRuntimeCommandOutboxMaintenance(getPoolExecutor, {
+            onBatch: (result) => {
+                if (result.claimed > 0) {
+                    logger.info('[server]: Runtime command outbox batch processed', {
+                        claimed: result.claimed,
+                        acknowledged: result.acknowledged,
+                        retryScheduled: result.retryScheduled,
+                        dead: result.dead,
+                        stale: result.stale
+                    })
+                }
+            },
+            onError: (error) => {
+                logger.warn('[server]: Runtime command outbox recovery failed', {
                     errorName: error instanceof Error ? error.name : 'UnknownError'
                 })
             }
@@ -575,10 +614,14 @@ export class App {
     }
 
     async stopApp() {
+        await this.runtimeCommandOutboxMaintenance?.stop()
+        this.runtimeCommandOutboxMaintenance = undefined
         await this.guestSessionIdempotencyCleanup?.stop()
         this.guestSessionIdempotencyCleanup = undefined
         await this.economyIdempotencyCleanup?.stop()
         this.economyIdempotencyCleanup = undefined
+        await this.ringoMessageRetentionCleanup?.stop()
+        this.ringoMessageRetentionCleanup = undefined
     }
 }
 
@@ -600,6 +643,12 @@ export async function start(): Promise<void> {
     let loadedProductRuntimeAdapter: Awaited<ReturnType<typeof loadProductRuntimeAdapter>> | undefined
     if (productAdapterEnvironment) {
         loadedProductRuntimeAdapter = await loadProductRuntimeAdapter(productAdapterRegistry, productAdapterEnvironment)
+        await syncProductRuntimePackageTrust(
+            getPoolExecutor(),
+            productAdapterRegistry,
+            loadedProductRuntimeAdapter,
+            productAdapterEnvironment
+        )
     }
     serverApp.app.locals.productRuntimeAdapterRegistry = productAdapterRegistry
     configureApiRouteRuntimeManifestMetadataNormalizer(
@@ -611,6 +660,7 @@ export async function start(): Promise<void> {
         isOriginAllowed: isApplicationRealtimeUpgradeOriginAllowed,
         productAdapterRegistry
     })
+    serverApp.startRuntimeCommandOutboxMaintenance()
     attachMetahubPlayCanvasEditorFullBootRuntime({
         server,
         getTrustedDbExecutor: getPoolExecutor,

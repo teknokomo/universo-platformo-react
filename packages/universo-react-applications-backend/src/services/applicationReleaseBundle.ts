@@ -8,7 +8,11 @@ import {
     type SchemaSnapshot
 } from '@universo-react/schema-ddl'
 import { serialization } from '@universo-react/utils'
-import type { ApplicationPublicationCompositionLock } from '@universo-react/types'
+import {
+    applicationLayoutSnapshotSchema,
+    type ApplicationLayoutSnapshot,
+    type ApplicationPublicationCompositionLock
+} from '@universo-react/types'
 import type { PublishedApplicationSnapshot } from './applicationSyncContracts'
 import { resolveExecutablePayloadEntities } from './publishedApplicationSnapshotEntities'
 
@@ -55,6 +59,7 @@ export interface ApplicationReleaseBundle {
     releaseVersion: string
     manifest: ApplicationReleaseBundleManifest
     snapshot: PublishedApplicationSnapshot
+    applicationLayoutState?: ApplicationLayoutSnapshot
     bootstrap: ApplicationReleaseBundleBootstrapArtifact
     incrementalMigration: ApplicationReleaseBundleIncrementalArtifact
 }
@@ -83,6 +88,7 @@ export interface CreateApplicationReleaseBundleInput {
     releaseVersion: string
     sourceKind: ApplicationReleaseBundleSourceKind
     snapshot: PublishedApplicationSnapshot
+    applicationLayoutState?: ApplicationLayoutSnapshot
     snapshotHash?: string | null
     publicationId?: string | null
     publicationVersionId?: string | null
@@ -247,6 +253,9 @@ export const createApplicationReleaseBundle = (input: CreateApplicationReleaseBu
             sourceCompositionLock: input.sourceCompositionLock ?? null
         },
         snapshot: input.snapshot,
+        ...(input.applicationLayoutState
+            ? { applicationLayoutState: applicationLayoutSnapshotSchema.parse(input.applicationLayoutState) }
+            : {}),
         bootstrap: {
             kind: 'baseline_sql',
             checksum: calculateApplicationReleaseChecksum(

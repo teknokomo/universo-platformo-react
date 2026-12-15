@@ -30,6 +30,8 @@ import type { RuntimeLedgerService } from './runtimeLedgersService'
 import { describeFlightContext } from './runtimeFlightRoomBridge'
 import type { RuntimeResolvedObjectCollection } from '../controllers/runtimeRowCommandHandlers/types'
 import type { ProductRuntimeEconomyPolicy } from '../realtime/productRuntimeAdapterTypes'
+import { createMmoommDomainStore } from '../persistence/runtimeMmoommDomainStore'
+import { hasNearbyMmoommOperationsStationInWorld } from './runtimeEconomyMmoommStationScope'
 
 /**
  * Pure resolution/reading helpers for the runtime economy service
@@ -469,11 +471,13 @@ export const loadFirstStationRow = async (
             undefined,
             ctx.currentWorkspaceId
         )}
-        LIMIT 1
+        ORDER BY id ASC
+        LIMIT 2
         `,
         []
     )) as Array<{ id: string; name_value: unknown; market_enabled: unknown }>
-    const row = rows[0]
+    if (rows.length !== 1) return null
+    const [row] = rows
     if (!row?.id) return null
     return {
         id: String(row.id),
@@ -603,9 +607,26 @@ export const resolveStationProximity = async (
 
     let stationRow = await loadStationRowByIds(executor, ctx, economy, withinRadius)
     if (!stationRow) {
-        // The room bridge reports scene-object ids (widget scene config), which do
-        // not map to FlightStation rows. The MVP has exactly one station row —
-        // resolve it by collection so the Station REF targets a real row.
+        const mmoommStore = createMmoommDomainStore({
+            executor,
+            schemaName: ctx.schemaName,
+            workspaceId: ctx.currentWorkspaceId,
+            workspacesEnabled: ctx.workspacesEnabled,
+            actorId: ctx.userId
+        })
+        const hasWorldStation = await hasNearbyMmoommOperationsStationInWorld({
+            store: mmoommStore,
+            actorId: ctx.userId,
+            flight,
+            marketRadiusMeters: economy.marketRadiusMeters,
+            isWithinMarketRadius: policy.isWithinMarketRadius
+        })
+        if (!hasWorldStation) return { atStation: false, stationName: null, stationId: null, marketEnabled: null }
+
+        // The room bridge reports scene-object ids that do not map to
+        // FlightStation rows. Bind the one MVP market row only after verifying
+        // a public operations station in the actor's saved world matches the
+        // authoritative scene position.
         stationRow = await loadFirstStationRow(executor, ctx, economy)
     }
     if (!stationRow) {

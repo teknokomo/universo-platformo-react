@@ -14,7 +14,7 @@ export type MockSyncKnex = {
     raw: jest.Mock
 }
 
-export const mockEnsureSystemTables: jest.Mock = jest.fn(async (schemaName?: string, trx?: unknown) => undefined)
+export const mockEnsureSystemTables: jest.Mock = jest.fn(async (_schemaName?: string, _trx?: unknown) => undefined)
 export const mockSyncExecutor: DbExecutor = {
     query: jest.fn(),
     transaction: jest.fn(),

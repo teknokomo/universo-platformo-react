@@ -1,6 +1,12 @@
 import type { Knex } from 'knex'
 import { getKnex } from '@universo-react/database'
-import { acquireAdvisoryLock, createDDLServices, releaseAdvisoryLock } from '@universo-react/schema-ddl'
+import {
+    acquireAdvisoryLock,
+    acquireAdvisoryLocks,
+    createDDLServices,
+    releaseAdvisoryLock,
+    releaseAdvisoryLocks
+} from '@universo-react/schema-ddl'
 
 export type ApplicationSyncTransaction = Knex.Transaction
 export type ApplicationSyncQueryBuilder = Knex.QueryBuilder
@@ -19,6 +25,14 @@ export async function acquireApplicationSyncAdvisoryLock(lockKey: ApplicationSyn
     return acquireAdvisoryLock(getKnex(), lockKey)
 }
 
+export async function acquireApplicationSyncAdvisoryLocks(lockKeys: readonly ApplicationSyncLockKey[]): Promise<boolean> {
+    return acquireAdvisoryLocks(getKnex(), lockKeys)
+}
+
 export async function releaseApplicationSyncAdvisoryLock(lockKey: ApplicationSyncLockKey): Promise<void> {
     await releaseAdvisoryLock(getKnex(), lockKey)
+}
+
+export async function releaseApplicationSyncAdvisoryLocks(lockKeys: readonly ApplicationSyncLockKey[]): Promise<void> {
+    await releaseAdvisoryLocks(getKnex(), lockKeys)
 }

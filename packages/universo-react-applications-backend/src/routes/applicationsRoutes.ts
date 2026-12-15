@@ -1,4 +1,4 @@
-import { Router, type Request, type RequestHandler } from 'express'
+import { Router, raw as expressRaw, type Request, type RequestHandler } from 'express'
 import type { RateLimitRequestHandler } from 'express-rate-limit'
 import type { DbExecutor } from '@universo-react/utils'
 import { asyncHandler } from '../shared/asyncHandler'
@@ -17,18 +17,28 @@ import { createRuntimeInterpretationNetworkTemplateApplyController } from '../co
 import { createRuntimeInterpretationNetworkMatrixController } from '../controllers/runtimeInterpretationNetworkMatrixController'
 import { createApplicationLayoutsController } from '../controllers/applicationLayoutsController'
 import { createRuntimePlayCanvasController } from '../controllers/runtimePlayCanvasController'
+import { createRuntimeMmoommCommandController } from '../controllers/runtimeMmoommCommandController'
+import { createRuntimeMmoommActivityController } from '../controllers/runtimeMmoommActivityController'
 import { createRuntimeMarketingPageController } from '../controllers/runtimeMarketingPageController'
 import { createEffectiveLayoutController } from '../controllers/effectiveLayoutController'
 import { createApplicationPublicEntryWorkspaceController } from '../controllers/applicationPublicEntryWorkspaceController'
 import { createApplicationRuntimeReferenceController } from '../controllers/applicationRuntimeReferenceController'
+import { createSuiteArchiveController } from '../controllers/suiteArchiveController'
+import { createSuiteArchiveImportController } from '../controllers/suiteArchiveImportController'
+import { SUITE_ARCHIVE_ZIP_LIMITS } from '../services/suiteArchiveZip'
 import { createRuntimeInterpretationNetworkFavoritesRoutes } from './runtimeInterpretationNetworkFavoritesRoutes'
+import type { LoadPublishedApplicationSyncContext, LoadSuiteArchiveMetahubAuthoringSnapshot } from '../services/applicationSyncContracts'
+import type { SuiteArchiveMetahubRestoreHost } from '../services/suiteArchiveImportService'
 
 export function createApplicationsRoutes(
     ensureAuth: RequestHandler,
     getDbExecutor: () => DbExecutor,
     readLimiter: RateLimitRequestHandler,
     writeLimiter: RateLimitRequestHandler,
-    getRequestDbExecutor?: (req: Request) => DbExecutor
+    getRequestDbExecutor?: (req: Request) => DbExecutor,
+    loadPublishedApplicationSyncContext?: LoadPublishedApplicationSyncContext,
+    suiteArchiveMetahubRestoreHost?: SuiteArchiveMetahubRestoreHost,
+    loadSuiteArchiveMetahubAuthoringSnapshot?: LoadSuiteArchiveMetahubAuthoringSnapshot
 ): Router {
     const router = Router({ mergeParams: true })
     router.use(ensureAuth)
@@ -48,10 +58,41 @@ export function createApplicationsRoutes(
     const interpretationNetworkMatrix = createRuntimeInterpretationNetworkMatrixController(getDbExecutor)
     const layouts = createApplicationLayoutsController(getDbExecutor, getRequestDbExecutor)
     const playCanvasRuntime = createRuntimePlayCanvasController(getDbExecutor)
+    const mmoommCommands = createRuntimeMmoommCommandController(getDbExecutor)
+    const mmoommActivity = createRuntimeMmoommActivityController(getDbExecutor, getRequestDbExecutor)
     const marketingPageRuntime = createRuntimeMarketingPageController(getDbExecutor)
     const effectiveLayoutRuntime = createEffectiveLayoutController()
     const publicEntryWorkspace = createApplicationPublicEntryWorkspaceController(getDbExecutor)
     const runtimeReference = createApplicationRuntimeReferenceController(getDbExecutor, getRequestDbExecutor)
+
+    if (getRequestDbExecutor) {
+        const suiteArchiveImport = createSuiteArchiveImportController(
+            getRequestDbExecutor,
+            getDbExecutor,
+            suiteArchiveMetahubRestoreHost,
+            loadPublishedApplicationSyncContext
+        )
+        router.post(
+            '/suite-archive/import/:targetApplicationId',
+            writeLimiter,
+            suiteArchiveImport.authorize,
+            expressRaw({
+                type: ['application/zip', 'application/x-zip-compressed'],
+                limit: SUITE_ARCHIVE_ZIP_LIMITS.compressedArchiveBytes,
+                inflate: false
+            }),
+            asyncHandler(suiteArchiveImport.importArchive)
+        )
+    }
+
+    if (getRequestDbExecutor && loadPublishedApplicationSyncContext) {
+        const suiteArchive = createSuiteArchiveController(
+            getRequestDbExecutor,
+            loadPublishedApplicationSyncContext,
+            loadSuiteArchiveMetahubAuthoringSnapshot
+        )
+        router.post('/suite-archive/export', readLimiter, asyncHandler(suiteArchive.export))
+    }
 
     // ── Application CRUD ──
     // Resolve UUIDs and aliases before the dynamic UUID-based Application routes.
@@ -118,6 +159,9 @@ export function createApplicationsRoutes(
     router.get('/:applicationId/runtime', readLimiter, asyncHandler(runtime.getRuntime))
     router.get('/:applicationId/runtime/playcanvas-manifests', readLimiter, asyncHandler(playCanvasRuntime.listManifests))
     router.get('/:applicationId/runtime/playcanvas-browser-adapter', readLimiter, asyncHandler(playCanvasRuntime.getBrowserAdapter))
+    router.post('/:applicationId/runtime/mmoomm/commands', writeLimiter, asyncHandler(mmoommCommands.execute))
+    router.get('/:applicationId/runtime/mmoomm/activity', readLimiter, asyncHandler(mmoommActivity.list))
+    router.get('/:applicationId/runtime/playcanvas-browser-ui', readLimiter, asyncHandler(playCanvasRuntime.getBrowserUi))
     router.get('/:applicationId/runtime/interpretation-network', readLimiter, asyncHandler(interpretationNetwork.getRuntime))
     router.get(
         '/:applicationId/runtime/interpretation-network/material-associations',

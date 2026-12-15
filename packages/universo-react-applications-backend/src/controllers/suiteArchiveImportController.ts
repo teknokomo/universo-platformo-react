@@ -1,0 +1,1095 @@
+import type { NextFunction, Request, RequestHandler, Response } from 'express'
+import { createHash } from 'node:crypto'
+import stableStringify from 'json-stable-stringify'
+import { isValidSchemaName, uuidToLockKey } from '@universo-react/schema-ddl'
+import type { DbExecutor } from '@universo-react/utils'
+import { applyRlsContext } from '@universo-react/auth-backend'
+import type { ProductRuntimeAdapterRegistry } from '../realtime/productRuntimeAdapterRegistry'
+import type { ApplicationCopySourceRecord } from '../persistence/applicationsStore'
+import { findApplicationCopySource, updateApplicationSyncFields } from '../persistence/applicationsStore'
+import { RINGO_CONTRACT_VERSION } from '../persistence/ringoStore'
+import {
+    activateSuiteArchiveImportTargets,
+    checkpointSuiteArchiveMetahubRestore,
+    completeSuiteArchiveMetahubRestore,
+    prepareSuiteArchiveMetahubRestore,
+    stageSuiteArchiveImportTargets,
+    verifySuiteArchiveImportActivation,
+    type SuiteArchiveImportApplicationLink
+} from '../persistence/suiteArchiveImportStore'
+import { ensureApplicationAccess, type ApplicationRole } from '../routes/guards'
+import { syncApplicationSchemaFromSource } from '../routes/sync/syncEngine'
+import { TARGET_APP_STRUCTURE_VERSION } from '../constants'
+import {
+    acquireApplicationSyncAdvisoryLock,
+    acquireApplicationSyncAdvisoryLocks,
+    releaseApplicationSyncAdvisoryLock,
+    releaseApplicationSyncAdvisoryLocks
+} from '../ddl'
+import { extractInstalledReleaseVersion, resolveApplicationReleaseSnapshotHash } from '../services/applicationReleaseBundle'
+import {
+    calculateSuiteArchiveImportPreviewFingerprint,
+    createSuiteArchiveImportOperationId,
+    analyzeSuiteArchiveForImport,
+    SuiteArchiveImportValidationError,
+    type SuiteArchiveMetahubRestoreIdMap,
+    type SuiteArchiveMetahubRestoreJournalEntry,
+    type SuiteArchiveMetahubRestoreHost,
+    type SuiteArchiveMetahubRestoreResult,
+    type SuiteArchiveImportAnalysis
+} from '../services/suiteArchiveImportService'
+import {
+    suiteArchiveImportQuerySchema,
+    suiteArchiveImportTargetIdSchema,
+    type SuiteArchiveImportBlocker,
+    type SuiteArchiveImportQuery
+} from '../services/suiteArchiveImportSchema'
+import { resolveUserId } from '../shared/runtimeHelpers'
+import { remapSuiteArchiveApplication, type SuiteArchiveApplicationCompositionIdMap } from '../services/suiteArchiveImportRemap'
+import type { LoadPublishedApplicationSyncContext } from '../services/applicationSyncContracts'
+import { restoreApplicationLayoutArchiveState } from '../persistence/applicationLayoutArchiveStateStore'
+
+const ADMIN_ROLES: ApplicationRole[] = ['owner', 'admin']
+const IMPORT_RECEIPT_KEY = 'suiteArchiveImport'
+const NEW_SUITE_TARGET_ID = '00000000-0000-7000-8000-000000000000'
+
+interface ParsedImportRequest {
+    readonly targetApplicationId: string
+    readonly query: SuiteArchiveImportQuery
+}
+
+interface ImportPlan {
+    readonly analysis: SuiteArchiveImportAnalysis
+    readonly application: ApplicationCopySourceRecord | null
+    readonly blockers: readonly SuiteArchiveImportBlocker[]
+    readonly operationId: string
+    readonly previewFingerprint: string
+    readonly alreadyInstalled: boolean
+    readonly requiresDestructiveConfirmation: boolean
+    readonly createsSuite: boolean
+}
+
+interface SuiteArchiveImportController {
+    readonly authorize: RequestHandler
+    readonly importArchive: (req: Request, res: Response) => Promise<Response | void>
+}
+
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+    value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
+
+const stableJson = (value: unknown): string => stableStringify(value) ?? ''
+
+const statusOf = (error: unknown): number | undefined => {
+    if (!error || typeof error !== 'object') return undefined
+    const candidate = error as { status?: unknown; statusCode?: unknown }
+    if (typeof candidate.statusCode === 'number') return candidate.statusCode
+    return typeof candidate.status === 'number' ? candidate.status : undefined
+}
+
+const resolveBearerAccessToken = (req: Request): string | null => {
+    const headerValue = req.headers.authorization ?? req.headers.Authorization
+    if (typeof headerValue !== 'string') return null
+    return headerValue.startsWith('Bearer ') ? headerValue.slice(7) : null
+}
+
+const applyRlsContextToExecutor = async (executor: Pick<DbExecutor, 'query' | 'isReleased'>, accessToken: string): Promise<void> => {
+    await applyRlsContext(
+        {
+            query: executor.query,
+            isReleased: executor.isReleased
+        },
+        accessToken
+    )
+}
+
+const runCommittedRlsTransaction = async <T>(executor: DbExecutor, accessToken: string, work: (tx: DbExecutor) => Promise<T>): Promise<T> =>
+    executor.transaction(async (tx) => {
+        await applyRlsContextToExecutor(tx, accessToken)
+        return work(tx)
+    })
+
+const parseImportRequest = (req: Request): ParsedImportRequest | null => {
+    const rawTargetId = req.params.targetApplicationId
+    const target =
+        rawTargetId === NEW_SUITE_TARGET_ID
+            ? { success: true as const, data: NEW_SUITE_TARGET_ID }
+            : suiteArchiveImportTargetIdSchema.safeParse(rawTargetId)
+    const query = suiteArchiveImportQuerySchema.safeParse(req.query)
+    if (!target.success || !query.success) return null
+    return { targetApplicationId: target.data, query: query.data }
+}
+
+const isCleanApplicationShell = async (application: ApplicationCopySourceRecord, executor: DbExecutor): Promise<boolean> => {
+    if (
+        (application.schemaName !== null && (!application.schemaName.startsWith('app_') || !isValidSchemaName(application.schemaName))) ||
+        application.schemaSnapshot !== null ||
+        application.lastSyncedPublicationVersionId !== null ||
+        (application.installedReleaseMetadata !== null && application.installedReleaseMetadata !== undefined) ||
+        application.schemaError !== null ||
+        (application.schemaStatus !== null && application.schemaStatus !== 'draft') ||
+        (application.appStructureVersion !== null && application.appStructureVersion !== TARGET_APP_STRUCTURE_VERSION)
+    ) {
+        return false
+    }
+    if (!application.schemaName) return true
+    const rows = await executor.query<{ schemaExists: boolean }>(
+        'SELECT EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = $1) AS "schemaExists"',
+        [application.schemaName]
+    )
+    return rows[0]?.schemaExists === false
+}
+
+const isExactInstalledRelease = (
+    application: ApplicationCopySourceRecord,
+    sourceApplication: SuiteArchiveImportAnalysis['selectedApplication']
+): boolean => {
+    const installed = asRecord(application.installedReleaseMetadata)
+    if (!installed || application.schemaStatus !== 'synced') return false
+
+    let expectedSnapshotHash: string
+    try {
+        expectedSnapshotHash = resolveApplicationReleaseSnapshotHash(
+            sourceApplication.bundle.snapshot,
+            sourceApplication.bundle.manifest.snapshotHash,
+            sourceApplication.bundle.manifest.sourceKind
+        )
+    } catch {
+        return false
+    }
+
+    return (
+        extractInstalledReleaseVersion(installed) === sourceApplication.bundle.releaseVersion &&
+        installed.snapshotHash === expectedSnapshotHash &&
+        stableJson(installed.releaseSchemaSnapshot) === stableJson(sourceApplication.syncSource.incrementalPayload.schemaSnapshot)
+    )
+}
+
+const getImportReceipt = (application: ApplicationCopySourceRecord): Record<string, unknown> | null =>
+    asRecord(asRecord(application.installedReleaseMetadata)?.[IMPORT_RECEIPT_KEY])
+
+const lockSummaryStatus = (count: number, blockers: readonly SuiteArchiveImportBlocker[], prefix: string): string => {
+    if (count === 0) return 'empty-unverified'
+    return blockers.some(({ code }) => code.startsWith(prefix)) ? 'declared-blocked' : 'declared-verified'
+}
+
+const buildPlan = async (
+    targetApplicationId: string,
+    application: ApplicationCopySourceRecord | null,
+    analysis: SuiteArchiveImportAnalysis,
+    userId: string,
+    executor: DbExecutor
+): Promise<ImportPlan> => {
+    const blockers = [...analysis.blockers]
+    const createsSuite = targetApplicationId === NEW_SUITE_TARGET_ID
+    const operationId = createSuiteArchiveImportOperationId({
+        targetApplicationId,
+        sourceApplicationId: analysis.selectedApplication.sourceApplicationId,
+        archiveSha256: analysis.archiveSha256
+    })
+    const alreadyInstalled = Boolean(application && isExactInstalledRelease(application, analysis.selectedApplication))
+    const stagingMarker = asRecord(application?.settings?.suiteArchiveImportStaging)
+    const isCurrentStagedTarget =
+        stagingMarker?.operationId === operationId &&
+        stagingMarker.archiveSha256 === analysis.archiveSha256 &&
+        stagingMarker.sourceApplicationId === analysis.selectedApplication.sourceApplicationId
+    const hasUnmatchedStagingMarker =
+        application?.settings !== null &&
+        application?.settings !== undefined &&
+        Object.prototype.hasOwnProperty.call(application.settings, 'suiteArchiveImportStaging') &&
+        !isCurrentStagedTarget
+
+    if (application && application.appStructureVersion !== null && application.appStructureVersion !== TARGET_APP_STRUCTURE_VERSION) {
+        blockers.push({
+            code: 'TARGET_APPLICATION_STRUCTURE_UNSUPPORTED',
+            message: 'The target application structure version is not supported by this importer.'
+        })
+    }
+
+    if (application && analysis.applicationCount > 1) {
+        blockers.push({
+            code: 'MULTI_APPLICATION_IMPORT_REQUIRES_NEW_SUITE_MODE',
+            message: 'A multi-application archive must use clean suite creation so every application remains hidden until group activation.'
+        })
+    }
+
+    if (application && hasUnmatchedStagingMarker) {
+        blockers.push({
+            code: 'TARGET_APPLICATION_RECOVERY_REQUIRED',
+            message: 'The target application has an unfinished suite import and must be recovered before another import can start.'
+        })
+    }
+
+    const cleanShell = application ? await isCleanApplicationShell(application, executor) : false
+    if (application && !cleanShell && !alreadyInstalled && !isCurrentStagedTarget && !hasUnmatchedStagingMarker) {
+        blockers.push({
+            code:
+                application.schemaStatus === 'maintenance' || application.schemaStatus === 'error'
+                    ? 'TARGET_APPLICATION_RECOVERY_REQUIRED'
+                    : 'TARGET_APPLICATION_NOT_EMPTY',
+            message:
+                application.schemaStatus === 'maintenance' || application.schemaStatus === 'error'
+                    ? 'The target application is in a maintenance or error state and requires its existing sync recovery flow.'
+                    : 'This import path only applies a baseline to an empty application shell; existing target data is preserved.'
+        })
+    }
+
+    const requiresDestructiveConfirmation = analysis.applications.some(
+        ({ bundle }) =>
+            Array.isArray(bundle.incrementalMigration.diff.destructive) && bundle.incrementalMigration.diff.destructive.length > 0
+    )
+    const previewFingerprint = application
+        ? calculateSuiteArchiveImportPreviewFingerprint({
+              archiveSha256: analysis.archiveSha256,
+              sourceApplicationId: analysis.selectedApplication.sourceApplicationId,
+              targetApplication: application
+          })
+        : createHash('sha256')
+              .update(
+                  stableJson({
+                      archiveSha256: analysis.archiveSha256,
+                      selectedSourceApplicationId: analysis.selectedApplication.sourceApplicationId,
+                      targetMode: 'new-suite',
+                      userId,
+                      applications: analysis.applications.map((source) => ({
+                          sourceApplicationId: source.sourceApplicationId,
+                          applicationKey: source.applicationKey,
+                          releaseVersion: source.bundle.releaseVersion,
+                          snapshotHash: source.syncSource.snapshotHash
+                      }))
+                  })
+              )
+              .digest('hex')
+
+    return {
+        analysis,
+        application,
+        blockers,
+        operationId,
+        previewFingerprint,
+        alreadyInstalled,
+        requiresDestructiveConfirmation,
+        createsSuite
+    }
+}
+
+const writeImportReceipt = async (
+    executor: DbExecutor,
+    application: ApplicationCopySourceRecord,
+    userId: string,
+    plan: ImportPlan,
+    sourceApplication: SuiteArchiveImportAnalysis['applications'][number],
+    compositionIdMap: SuiteArchiveApplicationCompositionIdMap,
+    metahubSourceMappings: SuiteArchiveMetahubRestoreIdMap | null
+): Promise<boolean> => {
+    const installedMetadata = asRecord(application.installedReleaseMetadata)
+    if (!installedMetadata) return false
+    const stagingMarker = asRecord(application.settings?.suiteArchiveImportStaging)
+    const existingReceipt = asRecord(installedMetadata[IMPORT_RECEIPT_KEY])
+    const nextMetadata = {
+        ...installedMetadata,
+        [IMPORT_RECEIPT_KEY]: {
+            operationId: plan.operationId,
+            archiveSha256: plan.analysis.archiveSha256,
+            sourceApplicationId: sourceApplication.sourceApplicationId,
+            createdTarget:
+                stagingMarker?.operationId === plan.operationId
+                    ? stagingMarker.createdTarget === true
+                    : existingReceipt?.createdTarget === true,
+            compositionIdMap,
+            ...(metahubSourceMappings
+                ? { metahubSourceMappings }
+                : existingReceipt?.metahubSourceMappings
+                ? { metahubSourceMappings: existingReceipt.metahubSourceMappings }
+                : {}),
+            completedAt: new Date().toISOString()
+        }
+    }
+    const updated = await updateApplicationSyncFields(executor, {
+        applicationId: application.id,
+        installedReleaseMetadata: nextMetadata,
+        userId
+    })
+    return updated !== null
+}
+
+const previewBody = (targetApplicationId: string, plan: ImportPlan, mode: 'preview' | 'dry-run' = 'preview') => ({
+    status:
+        plan.blockers.length > 0
+            ? 'blocked'
+            : plan.alreadyInstalled && plan.analysis.applicationCount === 1
+            ? 'already-installed'
+            : 'ready',
+    mode,
+    operationId: plan.operationId,
+    archiveSha256: plan.analysis.archiveSha256,
+    previewFingerprint: plan.previewFingerprint,
+    targetApplicationId: plan.createsSuite ? null : targetApplicationId,
+    sourceApplicationId: plan.analysis.selectedApplication.sourceApplicationId,
+    target: {
+        accessRequirement: plan.createsSuite ? 'authenticated-user-owns-created-applications' : 'owner-or-admin-verified',
+        schemaStatus: plan.application?.schemaStatus ?? 'not-created',
+        applyScope: ['all-archived-application-schema-baselines', 'archived-in-suite-application-links'],
+        identityMapping: 'source-application-to-target-application-uuid-v7',
+        conflictPolicy: plan.createsSuite ? 'hidden-staging-until-all-applications-are-verified' : 'selected-target-must-be-empty'
+    },
+    archiveManifest: plan.analysis.manifest,
+    summary: {
+        applications: plan.analysis.applicationCount,
+        selectedApplication: plan.analysis.selectedApplication.applicationKey,
+        metahubs: plan.analysis.metahubCount,
+        files: plan.analysis.fileCount,
+        selectedFiles: plan.analysis.selectedFileCount,
+        targetApplications: plan.analysis.applicationCount,
+        ringoProviderLinks: plan.analysis.manifest.applicationLinks?.length ?? 0,
+        includedClasses: plan.analysis.includedClasses,
+        excludedCategories: plan.analysis.excludedCategories,
+        releaseVersion: plan.analysis.selectedApplication.bundle.releaseVersion,
+        snapshotHash: plan.analysis.selectedApplication.bundle.manifest.snapshotHash,
+        destructiveChanges: plan.analysis.applications.reduce(
+            (total, { bundle }) => total + bundle.incrementalMigration.diff.destructive.length,
+            0
+        ),
+        requiresDestructiveConfirmation: plan.requiresDestructiveConfirmation,
+        productLocks: lockSummaryStatus(plan.analysis.manifest.productArtifacts.length, plan.blockers, 'PRODUCT_'),
+        packageLocks: lockSummaryStatus(plan.analysis.manifest.packages.length, plan.blockers, 'PACKAGE_')
+    },
+    blockers: plan.blockers
+})
+
+const authorizeTarget = async (req: Request, res: Response, getRequestDbExecutor: (req: Request) => DbExecutor): Promise<boolean> => {
+    const parsed = parseImportRequest(req)
+    if (!parsed) {
+        res.status(400).json({ error: 'INVALID_SUITE_ARCHIVE_IMPORT_REQUEST' })
+        return false
+    }
+    const userId = resolveUserId(req)
+    if (!userId) {
+        res.status(401).json({ error: 'Unauthorized' })
+        return false
+    }
+    if (parsed.targetApplicationId === NEW_SUITE_TARGET_ID) return true
+    try {
+        await ensureApplicationAccess(getRequestDbExecutor(req), userId, parsed.targetApplicationId, ADMIN_ROLES)
+        return true
+    } catch (error) {
+        const status = statusOf(error)
+        if (status === 403) {
+            res.status(403).json({ error: 'Access denied' })
+            return false
+        }
+        if (status === 404) {
+            res.status(404).json({ error: 'Application not found' })
+            return false
+        }
+        throw error
+    }
+}
+
+const inspectBody = (analysis: SuiteArchiveImportAnalysis) => ({
+    status: analysis.blockers.length > 0 ? 'blocked' : 'inspectable',
+    mode: 'inspect',
+    archiveSha256: analysis.archiveSha256,
+    archiveVersion: analysis.manifest.archiveVersion,
+    platformContractAbiVersion: analysis.manifest.platformContractAbiVersion,
+    inventory: {
+        applications: analysis.manifest.applications.map((application) => ({
+            sourceApplicationId: application.sourceApplicationId,
+            applicationKey: application.applicationKey,
+            sourceKind: application.sourceKind
+        })),
+        metahubs: analysis.metahubCount,
+        files: analysis.manifest.files.map((file) => ({
+            path: file.path,
+            kind: file.kind,
+            mediaType: file.mediaType,
+            size: file.size,
+            sha256: file.sha256
+        })),
+        dataCategories: analysis.manifest.dataCategories,
+        packageLocks: analysis.manifest.packages.length,
+        productLocks: analysis.manifest.productArtifacts.length
+    },
+    blockers: analysis.blockers
+})
+
+export const createSuiteArchiveImportController = (
+    getRequestDbExecutor: (req: Request) => DbExecutor,
+    getDbExecutor: () => DbExecutor,
+    restoreMetahubs?: SuiteArchiveMetahubRestoreHost,
+    loadPublishedApplicationSyncContext?: LoadPublishedApplicationSyncContext
+): SuiteArchiveImportController => {
+    const authorize: RequestHandler = (req, res, next: NextFunction) => {
+        void authorizeTarget(req, res, getRequestDbExecutor)
+            .then((authorized) => {
+                if (authorized) next()
+            })
+            .catch(next)
+    }
+
+    return {
+        authorize,
+
+        async importArchive(req: Request, res: Response): Promise<Response | void> {
+            const parsedRequest = parseImportRequest(req)
+            if (!parsedRequest) return res.status(400).json({ error: 'INVALID_SUITE_ARCHIVE_IMPORT_REQUEST' })
+
+            const contentType = (req.header('content-type') ?? '').split(';', 1)[0]?.trim().toLowerCase()
+            if (contentType !== 'application/zip' && contentType !== 'application/x-zip-compressed') {
+                return res.status(415).json({ error: 'APPLICATION_ZIP_REQUIRED' })
+            }
+            if (!(req.body instanceof Uint8Array) || req.body.byteLength === 0) {
+                return res.status(400).json({ error: 'ARCHIVE_BODY_REQUIRED' })
+            }
+
+            const userId = resolveUserId(req)
+            if (!userId) return res.status(401).json({ error: 'Unauthorized' })
+            const executor = getRequestDbExecutor(req)
+            const createsSuite = parsedRequest.targetApplicationId === NEW_SUITE_TARGET_ID
+            if (!createsSuite) {
+                try {
+                    await ensureApplicationAccess(executor, userId, parsedRequest.targetApplicationId, ADMIN_ROLES)
+                } catch (error) {
+                    const status = statusOf(error)
+                    if (status === 403) return res.status(403).json({ error: 'Access denied' })
+                    if (status === 404) return res.status(404).json({ error: 'Application not found' })
+                    throw error
+                }
+            }
+
+            let analysis: SuiteArchiveImportAnalysis
+            try {
+                analysis = await analyzeSuiteArchiveForImport(req.body, parsedRequest.query.sourceApplicationId, {
+                    executor,
+                    productRuntimeAdapterRegistry: req.app?.locals?.productRuntimeAdapterRegistry as
+                        | ProductRuntimeAdapterRegistry
+                        | undefined,
+                    metahubRestoreHostAvailable: Boolean(restoreMetahubs)
+                })
+            } catch (error) {
+                if (error instanceof SuiteArchiveImportValidationError) {
+                    return res.status(error.statusCode).json({ error: error.code })
+                }
+                throw error
+            }
+
+            if (parsedRequest.query.mode === 'inspect') return res.status(200).json(inspectBody(analysis))
+
+            const application = createsSuite ? null : await findApplicationCopySource(executor, parsedRequest.targetApplicationId)
+            if (!createsSuite && !application) return res.status(404).json({ error: 'Application not found' })
+            const plan = await buildPlan(parsedRequest.targetApplicationId, application, analysis, userId, executor)
+
+            if (parsedRequest.query.mode === 'preview' || parsedRequest.query.mode === 'dry-run') {
+                return res.status(200).json(previewBody(parsedRequest.targetApplicationId, plan, parsedRequest.query.mode))
+            }
+            if (plan.blockers.length > 0) {
+                return res.status(409).json({
+                    error: 'SUITE_ARCHIVE_IMPORT_BLOCKED',
+                    ...previewBody(parsedRequest.targetApplicationId, plan)
+                })
+            }
+            if (plan.requiresDestructiveConfirmation && parsedRequest.query.confirmDestructive !== 'true') {
+                return res.status(409).json({
+                    error: 'DESTRUCTIVE_IMPORT_CONFIRMATION_REQUIRED',
+                    ...previewBody(parsedRequest.targetApplicationId, plan)
+                })
+            }
+
+            const operationLockKey = uuidToLockKey(`suite-archive-import:${plan.operationId}`)
+            if (!(await acquireApplicationSyncAdvisoryLock(operationLockKey))) {
+                return res.status(409).json({ error: 'SUITE_ARCHIVE_IMPORT_ALREADY_IN_PROGRESS' })
+            }
+
+            const heldSyncLocks = new Map<string, string>()
+            let heldSyncLockBatch: string[] = []
+            let stagingStarted = false
+            let restoredMetahubs: SuiteArchiveMetahubRestoreResult | null = null
+            let metahubRestoreMappingDurable = false
+            let metahubRestoreStarted = false
+            let metahubRestoreReturned = false
+            let metahubSourceMappings: SuiteArchiveMetahubRestoreIdMap | null = null
+            const rollbackMetahubs = async (): Promise<void> => {
+                if (metahubRestoreMappingDurable || metahubRestoreReturned) return
+                const restored = restoredMetahubs
+                if (!restored) return
+                restoredMetahubs = null
+                await restored.rollback()
+            }
+            const rollbackMetahubsBeforeFailure = async (): Promise<boolean> => {
+                try {
+                    await rollbackMetahubs()
+                    return true
+                } catch {
+                    return false
+                }
+            }
+            try {
+                const currentApplication = createsSuite
+                    ? null
+                    : await findApplicationCopySource(executor, parsedRequest.targetApplicationId)
+                if (!createsSuite && !currentApplication) return res.status(404).json({ error: 'Application not found' })
+                const currentPlan = await buildPlan(parsedRequest.targetApplicationId, currentApplication, analysis, userId, executor)
+                if (currentPlan.blockers.length > 0) {
+                    return res.status(409).json({
+                        error: 'SUITE_ARCHIVE_IMPORT_BLOCKED',
+                        ...previewBody(parsedRequest.targetApplicationId, currentPlan)
+                    })
+                }
+                if (parsedRequest.query.previewFingerprint !== currentPlan.previewFingerprint) {
+                    return res.status(409).json({
+                        error: 'SUITE_ARCHIVE_PREVIEW_STALE',
+                        ...previewBody(parsedRequest.targetApplicationId, currentPlan)
+                    })
+                }
+
+                const acquireSyncLock = async (applicationId: string): Promise<boolean> => {
+                    const key = uuidToLockKey(`app-sync:${applicationId}`)
+                    if (heldSyncLocks.has(key)) return true
+                    if (!(await acquireApplicationSyncAdvisoryLock(key))) return false
+                    heldSyncLocks.set(key, applicationId)
+                    return true
+                }
+
+                if (currentApplication && !(await acquireSyncLock(currentApplication.id))) {
+                    return res.status(409).json({ error: 'APPLICATION_SYNC_ALREADY_IN_PROGRESS' })
+                }
+
+                const accessToken = resolveBearerAccessToken(req)
+                if (!accessToken) return res.status(401).json({ error: 'Unauthorized' })
+                const runCommittedImportMutation = <T>(work: (tx: DbExecutor) => Promise<T>): Promise<T> =>
+                    runCommittedRlsTransaction(getDbExecutor(), accessToken, work)
+                const staged = await runCommittedImportMutation((tx) =>
+                    stageSuiteArchiveImportTargets(tx, {
+                        userId,
+                        operationId: currentPlan.operationId,
+                        archiveSha256: analysis.archiveSha256,
+                        applications: analysis.applications.map(({ sourceApplicationId, applicationKey }) => ({
+                            sourceApplicationId,
+                            applicationKey
+                        })),
+                        ...(currentApplication
+                            ? {
+                                  existingTargetApplication: {
+                                      sourceApplicationId: analysis.selectedApplication.sourceApplicationId,
+                                      application: currentApplication
+                                  }
+                              }
+                            : {})
+                    })
+                )
+                stagingStarted = true
+
+                const targetsBySourceId = new Map(staged.targets.map((target) => [target.sourceApplicationId, target]))
+                const targetApplicationIdByKey = new Map<string, string>()
+                for (const sourceApplication of analysis.manifest.applications) {
+                    const target = targetsBySourceId.get(sourceApplication.sourceApplicationId)
+                    if (!target) throw new Error('Suite source application has no staged target mapping')
+                    targetApplicationIdByKey.set(sourceApplication.applicationKey, target.application.id)
+                }
+                const applicationLinks: SuiteArchiveImportApplicationLink[] = (analysis.manifest.applicationLinks ?? []).map((link) => {
+                    const consumerApplicationId = targetApplicationIdByKey.get(link.consumerApplicationKey)
+                    const providerApplicationId = targetApplicationIdByKey.get(link.providerApplicationKey)
+                    if (!consumerApplicationId || !providerApplicationId) {
+                        throw new Error('Suite archive application link has no in-suite target mapping')
+                    }
+                    return {
+                        consumerApplicationId,
+                        providerApplicationId,
+                        capability: link.capability,
+                        contractVersion: RINGO_CONTRACT_VERSION
+                    }
+                })
+                const syncLockBatch = [...new Set(staged.targets.map(({ application }) => uuidToLockKey(`app-sync:${application.id}`)))]
+                    .filter((lockKey) => !heldSyncLocks.has(lockKey))
+                    .sort()
+                if (!(await acquireApplicationSyncAdvisoryLocks(syncLockBatch))) {
+                    return res.status(409).json({
+                        error: 'APPLICATION_SYNC_ALREADY_IN_PROGRESS',
+                        status: 'recovery-required',
+                        operationId: currentPlan.operationId
+                    })
+                }
+                heldSyncLockBatch = syncLockBatch
+
+                if (analysis.metahubs.length > 0) {
+                    if (!restoreMetahubs) throw new Error('METAHUB_IMPORT_HOST_SERVICE_UNAVAILABLE')
+                    const anchor = targetsBySourceId.get(analysis.operationSourceApplicationId)
+                    if (!anchor) throw new Error('SUITE_ARCHIVE_METAHUB_ANCHOR_MAPPING_MISSING')
+                    const checkpoint = await runCommittedImportMutation((tx) =>
+                        prepareSuiteArchiveMetahubRestore(tx, {
+                            userId,
+                            operationId: currentPlan.operationId,
+                            archiveSha256: analysis.archiveSha256,
+                            sourceApplicationId: analysis.operationSourceApplicationId,
+                            targetApplicationId: anchor.application.id,
+                            sources: analysis.metahubs.map(({ sourceLock }) => ({
+                                sourceId: String(sourceLock.sourceId),
+                                sourcePublicationId: String(sourceLock.publicationId),
+                                sourcePublicationVersionId: String(sourceLock.publicationVersionId)
+                            }))
+                        })
+                    )
+                    if (checkpoint.state === 'reuse') {
+                        metahubRestoreMappingDurable = true
+                        try {
+                            restoredMetahubs = await restoreMetahubs({
+                                request: req,
+                                userId,
+                                nodes: analysis.metahubs,
+                                mode: 'verify',
+                                idMap: checkpoint.idMap
+                            })
+                        } catch {
+                            const recoveryError = new Error('SUITE_ARCHIVE_IMPORT_RECOVERY_REQUIRED') as Error & {
+                                code?: string
+                                statusCode?: number
+                                recoveryState?: string
+                            }
+                            recoveryError.code = 'SUITE_ARCHIVE_IMPORT_RECOVERY_REQUIRED'
+                            recoveryError.statusCode = 409
+                            recoveryError.recoveryState = 'metahub-mapping-verification-failed'
+                            throw recoveryError
+                        }
+                        metahubSourceMappings = restoredMetahubs.idMap
+                    } else {
+                        metahubRestoreStarted = true
+                        const persistRestoreJournal = (journal: readonly SuiteArchiveMetahubRestoreJournalEntry[]) =>
+                            runCommittedImportMutation((tx) =>
+                                checkpointSuiteArchiveMetahubRestore(tx, {
+                                    userId,
+                                    operationId: currentPlan.operationId,
+                                    archiveSha256: analysis.archiveSha256,
+                                    sourceApplicationId: analysis.operationSourceApplicationId,
+                                    targetApplicationId: anchor.application.id,
+                                    journal
+                                })
+                            )
+                        const restored = await restoreMetahubs({
+                            request: req,
+                            userId,
+                            nodes: analysis.metahubs,
+                            mode: 'restore',
+                            journal: checkpoint.journal,
+                            onJournalChange: persistRestoreJournal
+                        })
+                        metahubRestoreReturned = true
+                        await restoreMetahubs({
+                            request: req,
+                            userId,
+                            nodes: analysis.metahubs,
+                            mode: 'verify',
+                            idMap: restored.idMap
+                        })
+                        restoredMetahubs = restored
+                        await runCommittedImportMutation((tx) =>
+                            completeSuiteArchiveMetahubRestore(tx, {
+                                userId,
+                                operationId: currentPlan.operationId,
+                                archiveSha256: analysis.archiveSha256,
+                                sourceApplicationId: analysis.operationSourceApplicationId,
+                                targetApplicationId: anchor.application.id,
+                                idMap: restored.idMap
+                            })
+                        )
+                        metahubSourceMappings = restored.idMap
+                        metahubRestoreMappingDurable = true
+                    }
+                }
+
+                const importApplications = []
+                for (const target of staged.targets) {
+                    const sourceApplication = analysis.applications.find(
+                        (candidate) => candidate.sourceApplicationId === target.sourceApplicationId
+                    )
+                    if (!sourceApplication) throw new Error('SUITE_ARCHIVE_SOURCE_APPLICATION_MAPPING_MISSING')
+                    importApplications.push(
+                        await runCommittedImportMutation((tx) =>
+                            remapSuiteArchiveApplication({
+                                executor: tx,
+                                userId,
+                                targetApplicationId: target.application.id,
+                                operationId: currentPlan.operationId,
+                                archiveSha256: analysis.archiveSha256,
+                                source: sourceApplication,
+                                idMap: metahubSourceMappings,
+                                loadPublishedApplicationSyncContext
+                            })
+                        )
+                    )
+                }
+                const importApplicationsBySourceId = new Map(
+                    importApplications.map((sourceApplication) => [sourceApplication.sourceApplicationId, sourceApplication])
+                )
+
+                const fullyActivatedReplay = staged.targets.every((target) => {
+                    if (target.stagedByThisImport) return false
+                    const importedApplication = importApplicationsBySourceId.get(target.sourceApplicationId)
+                    const receipt = getImportReceipt(target.application)
+                    if (
+                        !importedApplication ||
+                        !receipt ||
+                        receipt.operationId !== currentPlan.operationId ||
+                        receipt.archiveSha256 !== analysis.archiveSha256 ||
+                        receipt.sourceApplicationId !== target.sourceApplicationId ||
+                        !isExactInstalledRelease(target.application, importedApplication)
+                    ) {
+                        return false
+                    }
+                    if (importedApplication.bundle.manifest.sourceCompositionLock !== null) {
+                        return stableJson(receipt.compositionIdMap) === stableJson(importedApplication.compositionIdMap)
+                    }
+                    return (
+                        receipt.compositionIdMap === undefined ||
+                        stableJson(receipt.compositionIdMap) === stableJson(importedApplication.compositionIdMap)
+                    )
+                })
+                if (fullyActivatedReplay) {
+                    await verifySuiteArchiveImportActivation(executor, {
+                        userId,
+                        operationId: currentPlan.operationId,
+                        archiveSha256: analysis.archiveSha256,
+                        applicationIds: staged.targets.map(({ application }) => application.id),
+                        applicationMappings: staged.targets.map(({ sourceApplicationId, application }) => ({
+                            applicationId: application.id,
+                            sourceApplicationId
+                        })),
+                        newlyCreatedApplicationIds: staged.targets
+                            .filter(({ createdByThisImport }) => createdByThisImport)
+                            .map(({ application }) => application.id),
+                        applicationLinks
+                    })
+                    return res.status(200).json({
+                        status: 'already-imported',
+                        operationId: currentPlan.operationId,
+                        targetApplicationId: targetsBySourceId.get(analysis.selectedApplication.sourceApplicationId)?.application.id,
+                        sourceApplicationId: analysis.selectedApplication.sourceApplicationId,
+                        archiveSha256: analysis.archiveSha256,
+                        applications: staged.targets.map(({ sourceApplicationId, application }) => ({
+                            sourceApplicationId,
+                            targetApplicationId: application.id
+                        })),
+                        metahubSourceMappings,
+                        applicationLinks: analysis.manifest.applicationLinks ?? [],
+                        applicationCompositionMappings: importApplications.map(({ sourceApplicationId, compositionIdMap }) => ({
+                            sourceApplicationId,
+                            ...compositionIdMap
+                        })),
+                        publisherAuthenticity: restoredMetahubs?.publisherAuthenticity ?? null,
+                        sync: staged.targets.map(({ sourceApplicationId, application }) => ({
+                            sourceApplicationId,
+                            targetApplicationId: application.id,
+                            status: 'already-synced'
+                        }))
+                    })
+                }
+
+                const syncResults: Array<{ sourceApplicationId: string; targetApplicationId: string; status: string }> = []
+                const syncExecutor = getDbExecutor()
+                for (const archiveApplication of analysis.applications) {
+                    const sourceApplication = importApplicationsBySourceId.get(archiveApplication.sourceApplicationId)
+                    if (!sourceApplication) throw new Error('SUITE_ARCHIVE_SOURCE_APPLICATION_MAPPING_MISSING')
+                    const target = targetsBySourceId.get(sourceApplication.sourceApplicationId)
+                    if (!target) throw new Error('Suite source application has no staged target mapping')
+                    // Application schema sync intentionally runs outside the middleware-owned request RLS transaction.
+                    // The sync engine persists maintenance state before opening its DDL transaction, so keeping that
+                    // row update in the request transaction would make the DDL transaction block on the same row.
+                    // Re-authorize every staged target before using the pool-backed sync executor.
+                    await ensureApplicationAccess(syncExecutor, userId, target.application.id, ADMIN_ROLES)
+                    let installedApplication = await findApplicationCopySource(executor, target.application.id)
+                    if (!installedApplication) throw new Error('Staged suite target application disappeared')
+
+                    let syncBody: Record<string, unknown> = { status: 'already-synced' }
+                    if (!isExactInstalledRelease(installedApplication, sourceApplication)) {
+                        const syncResult = await syncApplicationSchemaFromSource({
+                            application: installedApplication,
+                            exec: syncExecutor,
+                            userId,
+                            confirmDestructive: parsedRequest.query.confirmDestructive === 'true',
+                            source: sourceApplication.syncSource
+                        })
+                        if (syncResult.statusCode < 200 || syncResult.statusCode >= 300) {
+                            if (!(await rollbackMetahubsBeforeFailure())) {
+                                return res.status(503).json({
+                                    error: 'SUITE_ARCHIVE_IMPORT_RECOVERY_REQUIRED',
+                                    status: 'recovery-required',
+                                    operationId: currentPlan.operationId
+                                })
+                            }
+                            console.error('[suiteArchiveImport] application sync failed', {
+                                sourceApplicationId: sourceApplication.sourceApplicationId,
+                                targetApplicationId: target.application.id,
+                                statusCode: syncResult.statusCode,
+                                status: syncResult.body.status ?? 'failed',
+                                message: syncResult.body.message ?? null,
+                                error: syncResult.body.error ?? null,
+                                errors: syncResult.body.errors ?? null
+                            })
+                            return res.status(syncResult.statusCode >= 500 ? 503 : syncResult.statusCode).json({
+                                error: 'SUITE_ARCHIVE_APPLICATION_SYNC_FAILED',
+                                sourceApplicationId: sourceApplication.sourceApplicationId,
+                                targetApplicationId: target.application.id,
+                                status: syncResult.body.status ?? 'failed',
+                                recoveryRequired: true,
+                                operationId: currentPlan.operationId
+                            })
+                        }
+                        syncBody = syncResult.body
+                    }
+
+                    installedApplication = await findApplicationCopySource(executor, target.application.id)
+                    if (!installedApplication || !isExactInstalledRelease(installedApplication, sourceApplication)) {
+                        if (!(await rollbackMetahubsBeforeFailure())) {
+                            return res.status(503).json({
+                                error: 'SUITE_ARCHIVE_IMPORT_RECOVERY_REQUIRED',
+                                status: 'recovery-required',
+                                operationId: currentPlan.operationId
+                            })
+                        }
+                        console.error('[suiteArchiveImport] installed release unverifiable', {
+                            sourceApplicationId: sourceApplication.sourceApplicationId,
+                            targetApplicationId: target.application.id,
+                            installed: Boolean(installedApplication)
+                        })
+                        return res.status(503).json({
+                            error: 'SUITE_ARCHIVE_IMPORT_STATE_UNVERIFIED',
+                            status: 'recovery-required',
+                            sourceApplicationId: sourceApplication.sourceApplicationId,
+                            targetApplicationId: target.application.id,
+                            operationId: currentPlan.operationId
+                        })
+                    }
+
+                    if (sourceApplication.bundle.applicationLayoutState) {
+                        if (!installedApplication.schemaName || !isValidSchemaName(installedApplication.schemaName)) {
+                            throw new Error('SUITE_ARCHIVE_APPLICATION_LAYOUT_SCHEMA_UNAVAILABLE')
+                        }
+                        await restoreApplicationLayoutArchiveState({
+                            executor: syncExecutor,
+                            schemaName: installedApplication.schemaName,
+                            applicationId: installedApplication.id,
+                            userId,
+                            snapshot: sourceApplication.bundle.applicationLayoutState
+                        })
+                    }
+
+                    const receiptSaved = await writeImportReceipt(
+                        executor,
+                        installedApplication,
+                        userId,
+                        currentPlan,
+                        sourceApplication,
+                        importApplicationsBySourceId.get(sourceApplication.sourceApplicationId)!.compositionIdMap,
+                        sourceApplication.sourceApplicationId === analysis.operationSourceApplicationId ? metahubSourceMappings : null
+                    )
+                    if (!receiptSaved) {
+                        if (!(await rollbackMetahubsBeforeFailure())) {
+                            return res.status(503).json({
+                                error: 'SUITE_ARCHIVE_IMPORT_RECOVERY_REQUIRED',
+                                status: 'recovery-required',
+                                operationId: currentPlan.operationId
+                            })
+                        }
+                        console.error('[suiteArchiveImport] receipt not persisted', {
+                            sourceApplicationId: sourceApplication.sourceApplicationId,
+                            targetApplicationId: target.application.id
+                        })
+                        return res.status(503).json({
+                            error: 'IMPORT_COMPLETION_RECEIPT_NOT_PERSISTED',
+                            status: 'recovery-required',
+                            sourceApplicationId: sourceApplication.sourceApplicationId,
+                            operationId: currentPlan.operationId
+                        })
+                    }
+                    syncResults.push({
+                        sourceApplicationId: sourceApplication.sourceApplicationId,
+                        targetApplicationId: target.application.id,
+                        status: String(syncBody.status ?? 'synced')
+                    })
+                }
+
+                for (const target of staged.targets) {
+                    const sourceApplication = importApplicationsBySourceId.get(target.sourceApplicationId)
+                    const verified = await findApplicationCopySource(executor, target.application.id)
+                    const receipt = verified ? getImportReceipt(verified) : null
+                    if (
+                        !sourceApplication ||
+                        !verified ||
+                        !isExactInstalledRelease(verified, sourceApplication) ||
+                        receipt?.operationId !== currentPlan.operationId ||
+                        receipt.archiveSha256 !== analysis.archiveSha256 ||
+                        receipt.sourceApplicationId !== target.sourceApplicationId
+                    ) {
+                        if (!(await rollbackMetahubsBeforeFailure())) {
+                            return res.status(503).json({
+                                error: 'SUITE_ARCHIVE_IMPORT_RECOVERY_REQUIRED',
+                                status: 'recovery-required',
+                                operationId: currentPlan.operationId
+                            })
+                        }
+                        console.error('[suiteArchiveImport] receipts incomplete', {
+                            sourceApplicationId: target.sourceApplicationId,
+                            targetApplicationId: target.application.id,
+                            hasSourceApplication: Boolean(sourceApplication),
+                            hasVerifiedApplication: Boolean(verified),
+                            exactInstalledRelease: Boolean(
+                                sourceApplication && verified && isExactInstalledRelease(verified, sourceApplication)
+                            ),
+                            receiptOperationMatches: receipt?.operationId === currentPlan.operationId,
+                            receiptArchiveMatches: receipt?.archiveSha256 === analysis.archiveSha256,
+                            receiptSourceMatches: receipt?.sourceApplicationId === target.sourceApplicationId
+                        })
+                        return res.status(503).json({
+                            error: 'SUITE_ARCHIVE_IMPORT_RECEIPTS_INCOMPLETE',
+                            status: 'recovery-required',
+                            sourceApplicationId: target.sourceApplicationId,
+                            operationId: currentPlan.operationId
+                        })
+                    }
+                }
+
+                await activateSuiteArchiveImportTargets(executor, {
+                    userId,
+                    operationId: currentPlan.operationId,
+                    archiveSha256: analysis.archiveSha256,
+                    applicationIds: staged.targets.map(({ application }) => application.id),
+                    applicationMappings: staged.targets.map(({ sourceApplicationId, application }) => ({
+                        applicationId: application.id,
+                        sourceApplicationId
+                    })),
+                    applicationLinks,
+                    newlyCreatedApplicationIds: staged.targets
+                        .filter(({ createdByThisImport }) => createdByThisImport)
+                        .map(({ application }) => application.id)
+                })
+
+                for (const target of staged.targets) {
+                    const sourceApplication = importApplicationsBySourceId.get(target.sourceApplicationId)
+                    const activated = await findApplicationCopySource(executor, target.application.id)
+                    if (
+                        !sourceApplication ||
+                        !activated ||
+                        !isExactInstalledRelease(activated, sourceApplication) ||
+                        activated.settings?.suiteArchiveImportStaging !== undefined ||
+                        (target.createdByThisImport && !activated.showInAppList)
+                    ) {
+                        if (!(await rollbackMetahubsBeforeFailure())) {
+                            return res.status(503).json({
+                                error: 'SUITE_ARCHIVE_IMPORT_RECOVERY_REQUIRED',
+                                status: 'recovery-required',
+                                operationId: currentPlan.operationId
+                            })
+                        }
+                        console.error('[suiteArchiveImport] activation unverifiable', {
+                            sourceApplicationId: target.sourceApplicationId,
+                            targetApplicationId: target.application.id,
+                            hasSourceApplication: Boolean(sourceApplication),
+                            hasActivatedApplication: Boolean(activated),
+                            exactInstalledRelease: Boolean(
+                                sourceApplication && activated && isExactInstalledRelease(activated, sourceApplication)
+                            ),
+                            stagingMarkerPresent: activated?.settings?.suiteArchiveImportStaging !== undefined,
+                            visibleWhenCreated: target.createdByThisImport ? activated?.showInAppList === true : true
+                        })
+                        return res.status(503).json({
+                            error: 'SUITE_ARCHIVE_IMPORT_ACTIVATION_UNVERIFIED',
+                            status: 'recovery-required',
+                            sourceApplicationId: target.sourceApplicationId,
+                            targetApplicationId: target.application.id,
+                            operationId: currentPlan.operationId
+                        })
+                    }
+                }
+
+                return res.status(200).json({
+                    status: 'imported',
+                    operationId: currentPlan.operationId,
+                    targetApplicationId: targetsBySourceId.get(analysis.selectedApplication.sourceApplicationId)?.application.id,
+                    sourceApplicationId: analysis.selectedApplication.sourceApplicationId,
+                    archiveSha256: analysis.archiveSha256,
+                    applications: staged.targets.map(({ sourceApplicationId, application }) => ({
+                        sourceApplicationId,
+                        targetApplicationId: application.id
+                    })),
+                    metahubSourceMappings: restoredMetahubs?.idMap ?? null,
+                    applicationLinks: analysis.manifest.applicationLinks ?? [],
+                    applicationCompositionMappings: importApplications.map(({ sourceApplicationId, compositionIdMap }) => ({
+                        sourceApplicationId,
+                        ...compositionIdMap
+                    })),
+                    publisherAuthenticity: restoredMetahubs?.publisherAuthenticity ?? null,
+                    sync: syncResults
+                })
+            } catch (error) {
+                console.error('[suiteArchiveImport] apply failed', {
+                    error: error instanceof Error ? error.message : typeof error,
+                    code: typeof asRecord(error)?.code === 'string' ? asRecord(error)?.code : null,
+                    recoveryState: typeof asRecord(error)?.recoveryState === 'string' ? asRecord(error)?.recoveryState : null,
+                    causeCode: typeof asRecord(error)?.causeCode === 'string' ? asRecord(error)?.causeCode : null,
+                    causeName: typeof asRecord(error)?.causeName === 'string' ? asRecord(error)?.causeName : null,
+                    causeRecoveryState:
+                        typeof asRecord(error)?.causeRecoveryState === 'string' &&
+                        /^[a-z0-9-]{1,96}$/u.test(asRecord(error)?.causeRecoveryState as string)
+                            ? asRecord(error)?.causeRecoveryState
+                            : null,
+                    rollbackErrorCode: typeof asRecord(error)?.rollbackErrorCode === 'string' ? asRecord(error)?.rollbackErrorCode : null,
+                    rollbackErrorName: typeof asRecord(error)?.rollbackErrorName === 'string' ? asRecord(error)?.rollbackErrorName : null,
+                    statusCode: statusOf(error) ?? null
+                })
+                if (stagingStarted) {
+                    const recovery = asRecord(error)
+                    const recoveryState = recovery?.recoveryState
+                    if (typeof recoveryState === 'string') {
+                        if (!metahubRestoreMappingDurable && !(await rollbackMetahubsBeforeFailure())) {
+                            return res.status(503).json({
+                                error: 'SUITE_ARCHIVE_IMPORT_RECOVERY_REQUIRED',
+                                status: 'recovery-required',
+                                recoveryState: 'metahub-rollback-unverified',
+                                operationId: plan.operationId
+                            })
+                        }
+                        return res.status(statusOf(error) ?? 409).json({
+                            error: typeof recovery?.code === 'string' ? recovery.code : 'SUITE_ARCHIVE_IMPORT_RECOVERY_REQUIRED',
+                            status: 'recovery-required',
+                            recoveryState,
+                            operationId: plan.operationId
+                        })
+                    }
+                    if (metahubRestoreStarted && !metahubRestoreMappingDurable) {
+                        if (!(await rollbackMetahubsBeforeFailure())) {
+                            return res.status(503).json({
+                                error: 'SUITE_ARCHIVE_IMPORT_RECOVERY_REQUIRED',
+                                status: 'recovery-required',
+                                recoveryState: 'metahub-rollback-unverified',
+                                operationId: plan.operationId
+                            })
+                        }
+                        return res.status(503).json({
+                            error: 'SUITE_ARCHIVE_IMPORT_RECOVERY_REQUIRED',
+                            status: 'recovery-required',
+                            recoveryState: 'metahub-restore-outcome-unknown',
+                            operationId: plan.operationId
+                        })
+                    }
+                    if (!(await rollbackMetahubsBeforeFailure())) {
+                        return res.status(503).json({
+                            error: 'SUITE_ARCHIVE_IMPORT_RECOVERY_REQUIRED',
+                            status: 'recovery-required',
+                            operationId: plan.operationId
+                        })
+                    }
+                    return res.status(503).json({
+                        error: 'SUITE_ARCHIVE_IMPORT_RECOVERY_REQUIRED',
+                        status: 'recovery-required',
+                        operationId: plan.operationId
+                    })
+                }
+                throw error
+            } finally {
+                await releaseApplicationSyncAdvisoryLocks(heldSyncLockBatch)
+                for (const [lockKey] of [...heldSyncLocks.entries()].reverse()) {
+                    await releaseApplicationSyncAdvisoryLock(lockKey)
+                }
+                await releaseApplicationSyncAdvisoryLock(operationLockKey)
+            }
+        }
+    }
+}

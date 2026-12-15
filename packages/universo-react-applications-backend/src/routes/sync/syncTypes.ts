@@ -6,6 +6,7 @@ import { z } from 'zod'
 import type { EntityDefinition, SchemaSnapshot, SchemaDiff } from '@universo-react/schema-ddl'
 import {
     ComponentDefinitionDataType,
+    applicationLayoutSnapshotSchema,
     type ApplicationLayoutWidget,
     type ApplicationTemplateKey,
     type LayoutNeutralComposition,
@@ -128,6 +129,7 @@ export const applicationReleaseBundleSchema = z.object({
             entities: z.record(z.string(), z.unknown())
         })
         .passthrough(),
+    applicationLayoutState: applicationLayoutSnapshotSchema.optional(),
     bootstrap: z.object({
         kind: z.literal('baseline_sql'),
         checksum: z.string().min(1),

@@ -3,6 +3,7 @@ import type { DbExecutor } from '@universo-react/utils'
 import { ProductRuntimeAdapterError, type ProductRuntimeAdapterRegistry } from '../realtime/productRuntimeAdapterRegistry'
 import { parseAndValidatePlayCanvasRuntimeManifest } from '../shared/playCanvasRuntimeManifest'
 import { throwEconomyFailure } from './runtimeEconomySupport'
+import { resolveMmoommPilotSkillEffectsPolicyFromManifestMetadata } from './runtimeMmoommCommandPolicySelection'
 
 type RuntimePlayCanvasManifestRow = {
     source_project_id: string
@@ -12,6 +13,14 @@ type RuntimePlayCanvasManifestRow = {
 }
 
 type ResolvedEconomyPolicy = NonNullable<ReturnType<ProductRuntimeAdapterRegistry['resolveEconomyPolicyFromManifestMetadata']>>
+type PilotSkillEffectsPolicy = Readonly<{
+    calculateMmoommPilotSkillEffects: (...args: unknown[]) => unknown
+}>
+
+export interface RuntimeEconomyPolicySelection {
+    economyPolicy: ResolvedEconomyPolicy['policy']
+    pilotSkillEffectsPolicy?: PilotSkillEffectsPolicy
+}
 
 const isTableExistsValue = (value: boolean | string | number | null | undefined): boolean =>
     value === true || value === 't' || value === 'true' || value === 1
@@ -29,11 +38,12 @@ const policyIdentity = (manifest: ResolvedEconomyPolicy['manifest']): string =>
 const failClosed = (): never => throwEconomyFailure('ECONOMY_MARKET_DISABLED', 'The application economy policy is unavailable')
 
 /** Resolve the product rules only from checksum-validated manifests persisted in the authorized application schema. */
-export const resolveRuntimeEconomyPolicy = async (
+const resolveRuntimeEconomyPolicySelectionInternal = async (
     executor: DbExecutor,
     schemaName: string,
-    registry: ProductRuntimeAdapterRegistry | undefined
-): Promise<ResolvedEconomyPolicy['policy']> => {
+    registry: ProductRuntimeAdapterRegistry | undefined,
+    includePilotSkillEffectsPolicy: boolean
+): Promise<RuntimeEconomyPolicySelection> => {
     if (!registry) return failClosed()
 
     const tableStatus = await executor.query<{ exists: boolean | string | number }>(
@@ -59,7 +69,7 @@ export const resolveRuntimeEconomyPolicy = async (
         []
     )
 
-    const policies = new Map<string, ResolvedEconomyPolicy['policy']>()
+    const policies = new Map<string, RuntimeEconomyPolicySelection>()
     for (const row of rows) {
         let manifest
         try {
@@ -74,7 +84,19 @@ export const resolveRuntimeEconomyPolicy = async (
 
         try {
             const resolved = registry.resolveEconomyPolicyFromManifestMetadata(manifest.metadata)
-            if (resolved) policies.set(policyIdentity(resolved.manifest), resolved.policy)
+            if (resolved) {
+                const identity = policyIdentity(resolved.manifest)
+                if (includePilotSkillEffectsPolicy && resolved.manifest.productId === 'universo-mmoomm') {
+                    const pilotEffects = resolveMmoommPilotSkillEffectsPolicyFromManifestMetadata(manifest.metadata, registry)
+                    if (!pilotEffects || policyIdentity(pilotEffects.manifest) !== identity) return failClosed()
+                    policies.set(identity, {
+                        economyPolicy: resolved.policy,
+                        pilotSkillEffectsPolicy: pilotEffects.policy
+                    })
+                } else {
+                    policies.set(identity, { economyPolicy: resolved.policy })
+                }
+            }
         } catch (error) {
             if (error instanceof ProductRuntimeAdapterError) return failClosed()
             throw error
@@ -82,5 +104,18 @@ export const resolveRuntimeEconomyPolicy = async (
     }
 
     if (policies.size !== 1) return failClosed()
-    return policies.values().next().value as ResolvedEconomyPolicy['policy']
+    return policies.values().next().value as RuntimeEconomyPolicySelection
 }
+
+export const resolveRuntimeEconomyPolicySelection = (
+    executor: DbExecutor,
+    schemaName: string,
+    registry: ProductRuntimeAdapterRegistry | undefined
+): Promise<RuntimeEconomyPolicySelection> => resolveRuntimeEconomyPolicySelectionInternal(executor, schemaName, registry, true)
+
+export const resolveRuntimeEconomyPolicy = async (
+    executor: DbExecutor,
+    schemaName: string,
+    registry: ProductRuntimeAdapterRegistry | undefined
+): Promise<ResolvedEconomyPolicy['policy']> =>
+    (await resolveRuntimeEconomyPolicySelectionInternal(executor, schemaName, registry, false)).economyPolicy

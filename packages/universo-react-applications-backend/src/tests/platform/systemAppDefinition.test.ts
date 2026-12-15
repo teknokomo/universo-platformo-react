@@ -1,6 +1,9 @@
 import {
     addApplicationCatalogVisibilityAndMembershipRlsMigrationDefinition,
     createApplicationsSchemaMigrationDefinition,
+    createRuntimeCommandReceiptsMigrationDefinition,
+    createRuntimeCommandOutboxMigrationDefinition,
+    deferRuntimeCommandOutboxWithoutRoomMigrationDefinition,
     createThemePresetsMigrationDefinition,
     finalizeApplicationsSchemaSupportMigrationDefinition
 } from '../../platform/migrations'
@@ -22,7 +25,14 @@ describe('applications system-app definition', () => {
             'CreateApplicationBotBindings1800000000320',
             'AddApplicationCatalogVisibilityAndMembershipRls1800000000340',
             'CreateThemePresets1800000000350',
-            'CreateEconomyIdempotency1800000000370'
+            'CreateEconomyIdempotency1800000000370',
+            'CreateRuntimeCommandOutbox1800000000380',
+            'DeferRuntimeCommandOutboxWithoutRoom1800000000390',
+            'CreateRuntimeCommandReceipts1800000000400',
+            'CreateRingoProvider1800000000410',
+            'CreateRuntimeMmoommExplorationJournal1800000000420',
+            'CreateRingoPolicyAndRetention1800000000450',
+            'CreateRingoPrivateSystemEvents1800000000460'
         ])
     })
 
@@ -37,6 +47,56 @@ describe('applications system-app definition', () => {
             expect.arrayContaining([
                 expect.objectContaining({ kind: 'object', codename: 'theme_presets', tableName: 'obj_theme_presets' }),
                 expect.objectContaining({ kind: 'relation', codename: 'theme_preset_audits', tableName: 'rel_theme_preset_audits' })
+            ])
+        )
+    })
+
+    it('registers the runtime command outbox table without changing system schema versions', () => {
+        expect(createRuntimeCommandOutboxMigrationDefinition.version).toBe('1800000000380')
+        expect(createRuntimeCommandOutboxMigrationDefinition.summary).toContain('Phase 6+')
+        expect(deferRuntimeCommandOutboxWithoutRoomMigrationDefinition.version).toBe('1800000000390')
+        expect(deferRuntimeCommandOutboxWithoutRoomMigrationDefinition.summary).toContain('realtime room')
+        expect(applicationsSystemAppDefinition.structureVersion).toBe('0.1.0')
+        expect(applicationsSystemAppDefinition.configurationVersion).toBe('0.1.0')
+        expect(applicationsSystemAppDefinition.targetBusinessTables).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    kind: 'object',
+                    codename: 'runtime_command_outbox',
+                    tableName: 'obj_runtime_command_outbox',
+                    fields: expect.arrayContaining([
+                        expect.objectContaining({ codename: 'operation_id', physicalDataType: 'UUID' }),
+                        expect.objectContaining({ codename: 'application_id', physicalDataType: 'UUID' }),
+                        expect.objectContaining({ codename: 'workspace_id', physicalDataType: 'UUID' }),
+                        expect.objectContaining({ codename: 'aggregate_id', physicalDataType: 'VARCHAR(128)' }),
+                        expect.objectContaining({ codename: 'payload', dataType: 'JSON' })
+                    ])
+                })
+            ])
+        )
+    })
+
+    it('registers runtime command receipts in the fixed Applications schema without a version bump', () => {
+        expect(createRuntimeCommandReceiptsMigrationDefinition.version).toBe('1800000000400')
+        expect(applicationsSystemAppDefinition.structureVersion).toBe('0.1.0')
+        expect(applicationsSystemAppDefinition.configurationVersion).toBe('0.1.0')
+        expect(applicationsSystemAppDefinition.targetBusinessTables).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    kind: 'object',
+                    codename: 'runtime_command_receipts',
+                    tableName: 'obj_runtime_command_receipts',
+                    fields: expect.arrayContaining([
+                        expect.objectContaining({ codename: 'operation_id', physicalDataType: 'UUID', isRequired: true }),
+                        expect.objectContaining({ codename: 'application_id', physicalDataType: 'UUID', isRequired: true }),
+                        expect.objectContaining({ codename: 'actor_id', physicalDataType: 'UUID', isRequired: true }),
+                        expect.objectContaining({ codename: 'workspace_id', physicalDataType: 'UUID' }),
+                        expect.objectContaining({ codename: 'command_name', physicalDataType: 'VARCHAR(80)' }),
+                        expect.objectContaining({ codename: 'request_fingerprint', physicalDataType: 'VARCHAR(64)' }),
+                        expect.objectContaining({ codename: 'result', dataType: 'JSON' }),
+                        expect.objectContaining({ codename: 'completed_at', physicalDataType: 'TIMESTAMPTZ' })
+                    ])
+                })
             ])
         )
     })

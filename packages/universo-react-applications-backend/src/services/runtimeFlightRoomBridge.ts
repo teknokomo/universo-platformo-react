@@ -78,6 +78,36 @@ export async function describeFlightContext(
     return null
 }
 
+/** Resolves position only from the unique live room selected by the authenticated runtime scope. */
+export async function describeFlightContextForRuntimeScope(
+    applicationId: string,
+    userId: string,
+    workspaceId: string | null,
+    runtimeScopeId: string
+): Promise<FlightContext | null> {
+    if (!runtimeScopeId.startsWith(`${applicationId}:`)) return null
+    let rooms: Array<{ roomId: string; scopeId: string }>
+    try {
+        rooms = await queryFixedTickRoomsForApplication(applicationId, workspaceId)
+    } catch {
+        return null
+    }
+    const matchingRooms = rooms.filter((room) => room.scopeId === runtimeScopeId)
+    if (matchingRooms.length !== 1 || matchingRooms[0].roomId.length === 0) return null
+    try {
+        const context = await matchMaker.remoteRoomCall<DescribableFixedTickRoom, 'resolveParticipantContext'>(
+            matchingRooms[0].roomId,
+            'resolveParticipantContext',
+            [userId],
+            DESCRIBE_SHIP_TIMEOUT_MS
+        )
+        const parsed = flightContextSchema.safeParse(context)
+        return parsed.success ? parsed.data : null
+    } catch {
+        return null
+    }
+}
+
 /**
  * Enumerate live fixed-tick rooms belonging to one application, scoped to the
  * requesting workspace (scopeId prefix match + room metadata workspace

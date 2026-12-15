@@ -363,6 +363,28 @@ export async function findApplicationMemberByUserId(
     return rows[0] ?? null
 }
 
+export async function listApplicationMemberDisplayRecords(
+    executor: SqlQueryable,
+    input: { applicationId: string; userIds: readonly string[] }
+): Promise<Array<{ userId: string; email: string | null; nickname: string | null }>> {
+    const userIds = [...new Set(input.userIds)]
+    if (userIds.length === 0) return []
+    return executor.query<{ userId: string; email: string | null; nickname: string | null }>(
+        `
+        SELECT au.user_id AS "userId", u.email, p.nickname
+        FROM applications.rel_application_users au
+        LEFT JOIN auth.users u ON u.id = au.user_id
+        LEFT JOIN profiles.obj_profiles p
+          ON p.user_id = au.user_id
+         AND ${activeRowPredicate('p')}
+        WHERE au.application_id = $1
+          AND au.user_id = ANY($2::uuid[])
+          AND ${activeRowPredicate('au')}
+        `,
+        [input.applicationId, userIds]
+    )
+}
+
 export async function findAuthUserByEmail(executor: SqlQueryable, email: string): Promise<AuthUserRecord | null> {
     const rows = await executor.query<AuthUserRecord>(
         `

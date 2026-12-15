@@ -1,7 +1,7 @@
 import type { NextFunction, Request, Response } from 'express'
 import type { RateLimitRequestHandler } from 'express-rate-limit'
 import type { DbExecutor } from '@universo-react/utils'
-import { BROWSER_ADAPTER_ABI_VERSION } from '@teknokomo/platformo-react-contracts/playcanvas/host'
+import { BROWSER_ADAPTER_ABI_VERSION, PLAYCANVAS_HOST_CONTRACT_VERSION } from '@teknokomo/platformo-react-contracts/playcanvas/host'
 
 const mockResolvePublicApplication = jest.fn()
 
@@ -29,9 +29,18 @@ const descriptor = {
     adapterAbiVersion: BROWSER_ADAPTER_ABI_VERSION,
     productId: 'universo-mmoomm',
     productVersion: '0.1.0',
-    protocolVersion: 1,
+    protocolVersion: 2,
     schemaFingerprint: 'mmoomm-schema-v1',
     artifactHash: 'a'.repeat(64)
+}
+const browserUiDescriptor = {
+    artifactType: 'mmoomm-browser-ui',
+    browserUiAbiVersion: 1,
+    productId: descriptor.productId,
+    productVersion: descriptor.productVersion,
+    hostContractVersion: PLAYCANVAS_HOST_CONTRACT_VERSION,
+    moduleFormat: 'esm',
+    artifactHash: 'c'.repeat(64)
 }
 
 const manifest = (() => {
@@ -103,6 +112,7 @@ const createRegistry = () => ({
     resolveBrowserDescriptorForManifestMetadata: jest.fn((metadata: unknown) =>
         metadata && typeof metadata === 'object' && 'mmoomm' in metadata ? descriptor : undefined
     ),
+    resolveBrowserUiDescriptorForManifestMetadata: jest.fn(() => browserUiDescriptor),
     resolve: jest.fn(() => ({
         normalizePlayCanvasRuntimeManifestMetadata: jest.fn((metadata: unknown) => {
             const source = metadata as {
@@ -163,6 +173,8 @@ describe('public PlayCanvas runtime routes', () => {
             },
             browserAdapter: descriptor
         })
+        expect(response.body.manifests[0]).not.toHaveProperty('browserUi')
+        expect(registry.resolveBrowserUiDescriptorForManifestMetadata).not.toHaveBeenCalled()
         expect(JSON.stringify(response.body)).not.toMatch(/(ACCESS_TOKEN|PRIVATE_KEY)_SENTINEL/u)
         expect(mockResolvePublicApplication).toHaveBeenCalledWith(tx, applicationRef)
         expect(tx.query).toHaveBeenCalledWith('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
@@ -226,6 +238,14 @@ describe('public PlayCanvas runtime routes', () => {
             .get(`/public/applications/${applicationRef}/runtime/playcanvas-browser-adapter?${descriptorQuery()}&protocolVersion=1`)
             .expect(404)
         await request(app).get(`/public/applications/${applicationRef}/runtime/playcanvas-manifests?includeDrafts=true`).expect(404)
+        expect(mockResolvePublicApplication).not.toHaveBeenCalled()
+    })
+
+    it('does not mount a public browser UI artifact route', async () => {
+        const { executor } = createExecutor()
+
+        await request(createApp(executor)).get(`/public/applications/${applicationRef}/runtime/playcanvas-browser-ui`).expect(404)
+
         expect(mockResolvePublicApplication).not.toHaveBeenCalled()
     })
 })

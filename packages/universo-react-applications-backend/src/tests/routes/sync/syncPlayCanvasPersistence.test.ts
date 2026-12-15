@@ -1,14 +1,14 @@
 import { computePlayCanvasRuntimeManifestChecksum } from '../../../shared/playCanvasRuntimeManifest'
 
 const mockExec = {
-    query: jest.fn(async (sql: string, params?: unknown[]): Promise<unknown[]> => [])
+    query: jest.fn(async (_sql: string, _params?: unknown[]): Promise<unknown[]> => [])
 }
 
 const mockTrx = {
-    raw: jest.fn(async (sql: string): Promise<{ rows: unknown[] }> => ({ rows: [] }))
+    raw: jest.fn(async (_sql: string): Promise<{ rows: unknown[] }> => ({ rows: [] }))
 }
 const mockTransaction = jest.fn(async (callback: (trx: unknown) => Promise<void>) => callback(mockTrx))
-const mockEnsureSystemTables: jest.Mock = jest.fn(async (schemaName: string, trx?: unknown) => undefined)
+const mockEnsureSystemTables: jest.Mock = jest.fn(async (_schemaName: string, _trx?: unknown) => undefined)
 const TEST_SCHEMA = 'app_018f8a787b8f7c1da111222233334444'
 const PROJECT_ID = '018f8a78-7b8f-7c1d-a111-222233334444'
 const SCENE_ID = '018f8a78-7b8f-7c1d-a111-222233334445'

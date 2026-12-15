@@ -40,6 +40,7 @@ Platformo owns realtime authentication, matchmaking, transport, database/ledger 
 -   Route Matrix mutations through aggregate commands: generic TABLE replacement and generic axis-label updates fail with `INTERPRETATION_NETWORK_MATRIX_AGGREGATE_COMMAND_REQUIRED` to preserve Material cleanup and axis-label consistency.
 -   Enforce Interpretation Network authorization and isolation at the command boundary: template save/instantiate require create+edit, metadata updates require edit, deletion requires delete, and application/workspace mismatches fail closed. Template copies regenerate UUID v7 row/cell/material identities, exclude Relations and file cloning, and only retain ordinary external URLs as authored values inside copied Material `Body`.
 -   Keep Interpretation Network documentation evidence tied to the real runtime contract: `pnpm docs:interpretation-network:check` validates localized GitBook pages, generated screenshots, provenance, and no user-facing raw IDs/JSON after backend command or settings changes.
+-   Execute authenticated MMOOMM runtime commands through request-scoped generic Object persistence, optimistic row versions, idempotency receipts, and the durable outbox; deliver committed control-lease and gate-transfer events only to the exact authorized realtime room.
 -   Expose `ctx.ledger` to runtime modules only when `ledger.read` or `ledger.write` capabilities are declared.
 -   Persist schema sync state in `applications.obj_applications` through SQL-first stores.
 -   Keep runtime release metadata in the same central sync-state surface.
@@ -168,6 +169,78 @@ router.get(
 ### `runtimeHelpers.ts`
 
 Shared helpers for runtime row controllers: query validation, executor resolution, schema assertions, and response formatting — extracted from inline route logic (~920 lines, 60+ exports).
+
+## Ringo Provider History
+
+-   Provider links authorize a consumer Application for the fixed `messaging.conversations` capability and contract version, optionally scoped to a workspace. The standalone provider uses its own Application membership and does not need a self-link.
+-   Conversations are stored once under the provider Application and provider workspace. A provider link maps a consumer workspace to one provider workspace, so separate consumer workspace UUIDs can read the same provider history without weakening the consumer workspace check. Each history operation checks the current Application, actor, consumer workspace, active provider mapping (or first-party provider access), and explicit participant membership. Revoking one consumer link denies that consumer without duplicating or deleting provider history.
+-   The authenticated route base is `/api/v1`. The Ringo router is mounted under that base and all endpoints below require the platform's existing `ensureAuth` session or bearer authentication. Clients do not send `actorId` or `userId`; the server derives the actor from the authenticated request. `applicationId` is taken from the route and checked against active Application membership. Optional `workspaceId` is a selector only: the server resolves and validates it against the actor's accessible workspaces, and requires an accessible workspace when workspace mode is enabled. Requests use the request-scoped `DbExecutor` so platform RLS context and the explicit SQL authorization predicates apply together.
+-   Provider link activation/revocation is an administrative operation and requires `owner` or `admin` membership in both the current consumer and target provider Applications. Every request requires active membership in its current Application and an active conversation participant row. Consumer-side access is granted by the active provider capability link and its workspace mapping; linked consumer users do not also need provider-Application membership. Standalone provider access uses provider-Application membership. A workspace member is not added to a conversation automatically.
+-   Provider lists and conversation pages return a localized `providerName`; conversation records include the provider workspace's authorized `workspaceName`, and participant pages include a safe profile `displayName` with a localized fallback. The server uses `senderId` only to resolve `sender: 'self' | 'other'`; message DTOs never return sender IDs or profile names, and message queries do not load profile nicknames. UI must display the supplied names and treat IDs as opaque routing values.
+-   Conversation, message, and participant pages use opaque cursors bound to the authenticated app/user/workspace and, for message/participant pages, the conversation. Pass a cursor back only to the same list scope. Pages accept `limit` from 1 to 100 (default 50). Conversations are ordered newest first; messages are ordered by descending sequence; participants are ordered by user UUID. Sends lock the authorized conversation, replay a matching idempotency key without advancing sequence, reject a changed payload for the same key, and persist the next sequence and message in one request-scoped transaction.
+
+### HTTP routes and DTOs
+
+All paths use the `/api/v1` prefix. Query parameters accepted by workspace-scoped endpoints are `workspaceId` (optional UUID v7) and `locale` (`en` or `ru`). List endpoints also accept `cursor` and `limit`.
+
+| Method and path                                                                                           | Request                                                                                                                                                           | Success response                             |
+| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| `GET /applications/:applicationId/ringo/providers`                                                        | Query: `workspaceId`, `locale`                                                                                                                                    | `RingoProvider[]`                            |
+| `POST /applications/:applicationId/ringo/providers`                                                       | Query: consumer `workspaceId`, `locale`; JSON `{ "providerApplicationId": "<uuid-v7>", "providerWorkspaceId": "<uuid-v7>" }` when provider workspaces are enabled | `201 RingoProvider`                          |
+| `DELETE /applications/:applicationId/ringo/providers/:providerApplicationId`                              | Query: `workspaceId`, `locale`                                                                                                                                    | `204`                                        |
+| `GET /applications/:applicationId/ringo/conversations`                                                    | Query: `workspaceId`, `locale`, `cursor`, `limit`                                                                                                                 | `Page<RingoConversation>`                    |
+| `POST /applications/:applicationId/ringo/providers/:providerApplicationId/conversations`                  | Query: `workspaceId`, `locale`; no body                                                                                                                           | `201 RingoConversation`                      |
+| `GET /applications/:applicationId/ringo/conversations/:conversationId/participants`                       | Query: `workspaceId`, `locale`, `cursor`, `limit`                                                                                                                 | `Page<RingoParticipant>`                     |
+| `PUT /applications/:applicationId/ringo/conversations/:conversationId/participants/:participantUserId`    | Query: `workspaceId`, `locale`; no body                                                                                                                           | `200 RingoParticipant`                       |
+| `DELETE /applications/:applicationId/ringo/conversations/:conversationId/participants/:participantUserId` | Query: `workspaceId`, `locale`                                                                                                                                    | `204`                                        |
+| `GET /applications/:applicationId/ringo/conversations/:conversationId/messages`                           | Query: `workspaceId`, `locale`, `cursor`, `limit`                                                                                                                 | `Page<RingoMessage>`                         |
+| `POST /applications/:applicationId/ringo/conversations/:conversationId/messages`                          | Query: `workspaceId`, `locale`; JSON `{ "content": "...", "idempotencyKey": "<uuid-v7>" }`                                                                        | `201 RingoSendMessageResult` or `200` replay |
+
+```ts
+type Page<T> = { items: T[]; nextCursor: string | null }
+
+type RingoProvider = {
+    id: string // UUID v7 provider-link routing ID
+    providerApplicationId: string // UUID v7 opaque application routing ID
+    providerName: string // localized UI label; display this, never the IDs
+    capability: 'messaging.conversations'
+    contractVersion: '1'
+}
+
+type RingoConversation = {
+    id: string // UUID v7 conversation routing ID
+    providerApplicationId: string // UUID v7 opaque routing ID
+    providerName: string // localized UI label
+    workspaceName: string | null // authorized workspace display name
+    lastSequence: string // decimal BIGINT
+    createdAt: string // ISO timestamp
+}
+
+type RingoParticipant = {
+    userId: string // UUID v7 opaque routing ID
+    displayName: string // profile nickname or localized generic label
+    joinedAt: string
+}
+
+type RingoMessage = {
+    id: string // UUID v7 message routing ID
+    conversationId: string // UUID v7 conversation routing ID
+    sequence: string // decimal BIGINT
+    sender: 'self' | 'other' // resolved by the server for the authenticated actor
+    content: string
+    createdAt: string
+}
+
+type RingoSendMessageResult = RingoMessage & { idempotentReplay: boolean }
+```
+
+Provider, conversation and message DTOs are strict and match `@teknokomo/platformo-react-contracts/playcanvas/ringo`; the participant DTO is a host-side extension. The host's `PlayCanvasRingoClient` exposes `listProviders({ locale })`, `listConversations({ cursor, limit, locale })`, `createConversation({ providerApplicationId, locale })`, `listMessages({ conversationId, cursor, limit, locale })`, and `sendMessage({ conversationId, content, idempotencyKey, locale })`. The host injects credentials, current `applicationId`, and the validated workspace scope, then maps those calls to the HTTP paths above. Provider/conversation IDs are UUID v7 routing values paired with safe display names; the browser extension receives no workspace IDs, sender IDs, or profile nicknames. Participant management endpoints are host-side operations and are not part of `PlayCanvasRingoClient`.
+
+Creating a conversation explicitly adds only its creator. `PUT .../participants/:participantUserId` is the explicit invite/add action: the caller must already participate; the target must be an active member of the current Application and selected workspace, the provider Application and canonical provider workspace, or another consumer Application/workspace with an active link to that same provider workspace. Repeating the PUT is idempotent; it leaves an active participant unchanged and reactivates a previously revoked participant. The creator may revoke another participant; any active participant may leave by deleting their own participant route. Repeated DELETE is idempotent and returns `204`. Revoked participants immediately lose access to participant lists, history, and sends. No workspace-wide implicit enrollment or separate invitation notification transport is implemented.
+
+The host client sends `idempotencyKey` as a UUID v7 in its request DTO. The HTTP adapter puts it in the JSON body as `{ "content": "...", "idempotencyKey": "<uuid-v7>" }`; no key header is used. Content must contain 1–20,000 characters and cannot be whitespace-only. The same actor, conversation, key, and body replays the original message with its original sequence; reusing the key with different content returns `409 RINGO_IDEMPOTENCY_CONFLICT`.
+
+Validation failures return `400 RINGO_INVALID_REQUEST`; a workspace-enabled Application without a resolved accessible workspace returns `403 RINGO_WORKSPACE_REQUIRED`; unavailable provider access during creation returns `403 RINGO_PROVIDER_ACCESS_DENIED`. Message and participant list routes return an empty page when the conversation is not visible in the current authorized scope; invite, revoke, and send mutations return `404 RINGO_NOT_FOUND` for unavailable or unauthorized resources to avoid resource enumeration. Error DTOs are `{ error, code }`, with `details` additionally present for request-schema validation failures.
 
 ## Development
 
