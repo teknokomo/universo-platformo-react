@@ -1,21 +1,34 @@
+import { createHash } from 'crypto'
 import type { PlayCanvasRuntimeRoomPolicy, PlayCanvasRuntimeSceneConfig } from '@teknokomo/platformo-react-contracts/playcanvas/host'
 import type {
     ProductRuntimeAdapter,
     ProductRuntimeBrowserAdapterArtifact,
+    ProductRuntimeBrowserUiArtifact,
+    ProductRuntimeBrowserUiArtifactDescriptor,
     ProductRuntimeEconomyPolicy,
     ResolvedProductRuntimeEconomyPolicy,
     ResolvedProductRuntimeScene
 } from './productRuntimeAdapterTypes'
+import {
+    MAX_PRODUCT_RUNTIME_BROWSER_UI_ARTIFACT_BYTES,
+    productRuntimeBrowserUiArtifactDescriptorSchema
+} from './productRuntimeAdapterTypes'
+import { consumeVerifiedProductRuntimeAdapterAttestation } from './productRuntimeArtifactAttestation'
+import type { ProductRuntimeAdapterProvenanceAttestation } from './productRuntimeArtifactAttestation'
 
 export type {
     ProductRuntimeAdapter,
     ProductRuntimeAdapterManifest,
     ProductRuntimeBrowserAdapterArtifact,
+    ProductRuntimeBrowserUiArtifact,
+    ProductRuntimeBrowserUiArtifactDescriptor,
     ProductRuntimeEconomyPolicy,
+    ProductRuntimeMetahubArchiveSnapshotPreparation,
     ProductRuntimeSceneMetadataProjectionInput,
     ResolvedProductRuntimeEconomyPolicy,
     ResolvedProductRuntimeScene
 } from './productRuntimeAdapterTypes'
+export type { ProductRuntimeAdapterProvenanceAttestation } from './productRuntimeArtifactAttestation'
 export type {
     PlayCanvasRuntimeRoomCapabilities,
     PlayCanvasRuntimeRoomClient,
@@ -138,10 +151,19 @@ export const assertProductRoomPolicy = (policy: unknown): PlayCanvasRuntimeRoomP
 export class ProductRuntimeAdapterRegistry {
     private readonly adapters = new Map<
         string,
-        { adapter: ProductRuntimeAdapter; browserArtifact?: ProductRuntimeBrowserAdapterArtifact }
+        {
+            adapter: ProductRuntimeAdapter
+            browserArtifact?: ProductRuntimeBrowserAdapterArtifact
+            browserUiArtifact?: ProductRuntimeBrowserUiArtifact
+            provenance?: ProductRuntimeAdapterProvenanceAttestation
+        }
     >()
 
-    register(adapter: ProductRuntimeAdapter, browserArtifact?: ProductRuntimeBrowserAdapterArtifact): void {
+    register(
+        adapter: ProductRuntimeAdapter,
+        browserArtifact?: ProductRuntimeBrowserAdapterArtifact,
+        browserUiArtifact?: ProductRuntimeBrowserUiArtifact
+    ): void {
         if (
             !adapter?.manifest ||
             adapter.policyVersion !== 1 ||
@@ -151,6 +173,8 @@ export class ProductRuntimeAdapterRegistry {
             (adapter.projectEditorSceneMetadata !== undefined && typeof adapter.projectEditorSceneMetadata !== 'function') ||
             (adapter.createEconomyPolicy !== undefined && typeof adapter.createEconomyPolicy !== 'function') ||
             (adapter.resolveRuntimeSceneConfig !== undefined && typeof adapter.resolveRuntimeSceneConfig !== 'function') ||
+            (adapter.prepareSuiteArchiveMetahubSnapshot !== undefined &&
+                typeof adapter.prepareSuiteArchiveMetahubSnapshot !== 'function') ||
             typeof adapter.manifest.productId !== 'string' ||
             !adapter.manifest.productId.trim() ||
             adapter.manifest.productId.length > 128 ||
@@ -185,6 +209,29 @@ export class ProductRuntimeAdapterRegistry {
         ) {
             throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_INTEGRITY_MISMATCH')
         }
+        const browserUiManifest = adapter.manifest.browserUi
+        if ((adapter.manifest.browserUi !== undefined && !browserUiManifest) || browserUiManifest || browserUiArtifact) {
+            const manifestDescriptor = productRuntimeBrowserUiArtifactDescriptorSchema.safeParse(browserUiManifest?.descriptor)
+            const artifactDescriptor = productRuntimeBrowserUiArtifactDescriptorSchema.safeParse(browserUiArtifact?.descriptor)
+            if (
+                !browserUiManifest ||
+                typeof browserUiManifest.artifactPath !== 'string' ||
+                !browserUiManifest.artifactPath.trim() ||
+                browserUiManifest.artifactPath !== browserUiManifest.artifactPath.trim() ||
+                !browserUiArtifact ||
+                !Buffer.isBuffer(browserUiArtifact.bytes) ||
+                browserUiArtifact.bytes.length === 0 ||
+                browserUiArtifact.bytes.length > MAX_PRODUCT_RUNTIME_BROWSER_UI_ARTIFACT_BYTES ||
+                !manifestDescriptor.success ||
+                !artifactDescriptor.success ||
+                JSON.stringify(manifestDescriptor.data) !== JSON.stringify(artifactDescriptor.data) ||
+                artifactDescriptor.data.productId !== adapter.manifest.productId ||
+                artifactDescriptor.data.productVersion !== adapter.manifest.productVersion ||
+                createHash('sha256').update(browserUiArtifact.bytes).digest('hex') !== artifactDescriptor.data.artifactHash
+            ) {
+                throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_INTEGRITY_MISMATCH')
+            }
+        }
         const current = this.adapters.get(adapter.manifest.productId)?.adapter
         if (current && current.manifest.productVersion !== adapter.manifest.productVersion) {
             throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_VERSION_MISMATCH')
@@ -200,7 +247,15 @@ export class ProductRuntimeAdapterRegistry {
             ...adapter,
             manifest: Object.freeze({
                 ...adapter.manifest,
-                ...(adapter.manifest.browserAdapter ? { browserAdapter: Object.freeze({ ...adapter.manifest.browserAdapter }) } : {})
+                ...(adapter.manifest.browserAdapter ? { browserAdapter: Object.freeze({ ...adapter.manifest.browserAdapter }) } : {}),
+                ...(adapter.manifest.browserUi
+                    ? {
+                          browserUi: Object.freeze({
+                              ...adapter.manifest.browserUi,
+                              descriptor: Object.freeze({ ...adapter.manifest.browserUi.descriptor })
+                          })
+                      }
+                    : {})
             })
         }) as ProductRuntimeAdapter
         this.adapters.set(adapter.manifest.productId, {
@@ -212,8 +267,67 @@ export class ProductRuntimeAdapterRegistry {
                           bytes: Buffer.from(browserArtifact.bytes)
                       }
                   }
+                : {}),
+            ...(browserUiArtifact
+                ? {
+                      browserUiArtifact: {
+                          descriptor: Object.freeze({ ...browserUiArtifact.descriptor }),
+                          bytes: Buffer.from(browserUiArtifact.bytes)
+                      }
+                  }
                 : {})
         })
+    }
+
+    /** Registers only the exact adapter instance bound by the trusted loader. */
+    registerLoadedAdapter(
+        adapter: ProductRuntimeAdapter,
+        browserArtifact: ProductRuntimeBrowserAdapterArtifact | undefined,
+        browserUiArtifact: ProductRuntimeBrowserUiArtifact | undefined
+    ): ProductRuntimeAdapter {
+        const sourceAttestation = consumeVerifiedProductRuntimeAdapterAttestation(adapter)
+        if (
+            !sourceAttestation ||
+            sourceAttestation.productId !== adapter.manifest.productId ||
+            sourceAttestation.productVersion !== adapter.manifest.productVersion ||
+            sourceAttestation.protocolVersion !== adapter.manifest.protocolVersion ||
+            sourceAttestation.schemaFingerprint !== adapter.manifest.schemaFingerprint ||
+            sourceAttestation.packageVersion !== adapter.manifest.productVersion ||
+            sourceAttestation.adapterArtifactSha256 !== (browserArtifact?.descriptor.artifactHash ?? null)
+        ) {
+            throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_INTEGRITY_MISMATCH')
+        }
+
+        const productId = adapter.manifest.productId
+        const previousRecord = this.adapters.get(productId)
+        this.register(adapter, browserArtifact, browserUiArtifact)
+        const record = this.adapters.get(productId)
+        const registeredAdapter = record?.adapter
+        const registeredManifest = registeredAdapter?.manifest
+        const registeredArtifactSha256 = registeredManifest?.browserAdapter ? registeredManifest.artifactHash ?? null : null
+        if (
+            !record ||
+            !registeredManifest ||
+            registeredManifest.productId !== sourceAttestation.productId ||
+            registeredManifest.productVersion !== sourceAttestation.productVersion ||
+            registeredManifest.protocolVersion !== sourceAttestation.protocolVersion ||
+            registeredManifest.schemaFingerprint !== sourceAttestation.schemaFingerprint ||
+            registeredArtifactSha256 !== sourceAttestation.adapterArtifactSha256
+        ) {
+            if (previousRecord) this.adapters.set(productId, previousRecord)
+            else this.adapters.delete(productId)
+            throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_INTEGRITY_MISMATCH')
+        }
+        this.adapters.set(productId, { ...record, provenance: sourceAttestation })
+        return record.adapter
+    }
+
+    /** Returns provenance only for the exact adapter instance held by this registry. */
+    resolveVerifiedArtifactProvenance(adapter: ProductRuntimeAdapter): ProductRuntimeAdapterProvenanceAttestation | undefined {
+        if (!adapter?.manifest || typeof adapter.manifest.productId !== 'string') return undefined
+        const record = this.adapters.get(adapter.manifest.productId)
+        if (record?.adapter !== adapter) return undefined
+        return record.provenance
     }
 
     resolveVersion(productId: string, productVersion: string): ProductRuntimeAdapter {
@@ -259,6 +373,41 @@ export class ProductRuntimeAdapterRegistry {
             }
         }
         return undefined
+    }
+
+    resolveBrowserUiDescriptorForManifestMetadata(metadata: unknown): ProductRuntimeBrowserUiArtifactDescriptor | undefined {
+        for (const { adapter, browserUiArtifact } of this.adapters.values()) {
+            if (
+                !browserUiArtifact ||
+                !adapter.normalizePlayCanvasRuntimeManifestMetadata ||
+                !hasExactProductIdentitySelector(metadata, adapter.manifest.productId)
+            ) {
+                continue
+            }
+            try {
+                const normalized = adapter.normalizePlayCanvasRuntimeManifestMetadata(metadata)
+                if (!isPlainRecord(normalized) || normalized.productId !== adapter.manifest.productId) continue
+                return { ...browserUiArtifact.descriptor }
+            } catch {
+                // Untrusted manifest metadata must not select a product adapter.
+            }
+        }
+        return undefined
+    }
+
+    resolveBrowserUiArtifact(descriptor: ProductRuntimeBrowserUiArtifactDescriptor): ProductRuntimeBrowserUiArtifact {
+        const parsedDescriptor = productRuntimeBrowserUiArtifactDescriptorSchema.safeParse(descriptor)
+        if (!parsedDescriptor.success) throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_INTEGRITY_MISMATCH')
+        const adapter = this.resolveVersion(parsedDescriptor.data.productId, parsedDescriptor.data.productVersion)
+        const record = this.adapters.get(adapter.manifest.productId)?.browserUiArtifact
+        if (
+            !record ||
+            JSON.stringify(record.descriptor) !== JSON.stringify(parsedDescriptor.data) ||
+            createHash('sha256').update(record.bytes).digest('hex') !== parsedDescriptor.data.artifactHash
+        ) {
+            throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_INTEGRITY_MISMATCH')
+        }
+        return { descriptor: { ...record.descriptor }, bytes: Buffer.from(record.bytes) }
     }
 
     resolveRuntimeSceneConfigFromManifestMetadata(metadata: unknown): ResolvedProductRuntimeScene | undefined {
