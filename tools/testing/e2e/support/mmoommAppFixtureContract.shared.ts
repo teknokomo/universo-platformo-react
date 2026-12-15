@@ -22,7 +22,7 @@ export const MMOOMM_APP_PACKAGES = [
         packageName: '@universo-react/playcanvas-editor-frontend',
         version: '0.1.0',
         target: null,
-        upstreamVersion: 'v2.30.4-vendor'
+        upstreamVersion: '2.30.4'
     },
     { packageName: '@universo-react/playcanvas-engine', version: '0.1.0', target: 'client', upstreamVersion: '2.21.4' },
     { packageName: '@universo-react/colyseus-client', version: '0.1.0', target: 'client', upstreamVersion: '0.17.43' },

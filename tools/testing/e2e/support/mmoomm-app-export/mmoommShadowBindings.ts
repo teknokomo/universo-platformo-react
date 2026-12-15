@@ -55,7 +55,7 @@ export const assertMmoommSceneScriptBindingsProjection = async (input: {
     expect(projectedBindings).toHaveLength(bindings.length)
     expect(new Set(projectedBindings.map((binding) => binding.scriptAssetId)).size).toBe(bindings.length)
     expect(new Set(projectedBindings.map((binding) => binding.scriptName)).size).toBe(bindings.length)
-    expect(new Set(projectedBindings.map((binding) => binding.sortOrder)).size).toBe(bindings.length)
+    expect(new Set(projectedBindings.map((binding) => `${binding.sceneEntityStableId}:${binding.sortOrder}`)).size).toBe(bindings.length)
     for (const binding of bindings) {
         const scriptAsset = scriptAssetByName.get(binding.scriptName)
         if (!scriptAsset) throw new Error(`Missing mirrored script asset ${binding.scriptName}`)

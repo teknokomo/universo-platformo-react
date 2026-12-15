@@ -18,7 +18,8 @@ import {
     type EconomyDatabaseClient
 } from './mmoommEconomyProof'
 import { expectMmoommCanvasPainted } from './mmoommRuntimeProof.canvas'
-import { MMOOMM_ROTATE_LEFT_BUTTON_NAME, MMOOMM_ROTATE_RIGHT_BUTTON_NAME, MMOOMM_STOP_BUTTON_NAME } from './mmoommRuntimeProof.navigation'
+import { ensureMmoommShipControlLease } from './mmoommRuntimeProof.runtime'
+import { MMOOMM_ROTATE_RIGHT_BUTTON_NAME, MMOOMM_STOP_BUTTON_NAME } from './mmoommRuntimeProof.navigation'
 
 /**
  * MMOOMM mining proof helpers (mining plan Phase E, TZ DOC-2026-006).
@@ -53,6 +54,15 @@ export type MiningFirePayload = {
 
 const MINING_FIRE_PATH_PATTERN = /\/runtime\/economy\/mining\/fire(?:\?|$)/
 const MINING_STATE_PATH_PATTERN = /\/runtime\/economy\/mining\/state(?:\?|$)/
+const MAX_CAMERA_SWEEP_STEPS = 28
+// Collision-safe targets plus the visible Stop round-trip can leave a small standoff.
+// Keep it well inside the fixture's 80 m mining radius; the UI fire still proves server acceptance.
+const MINING_FLIGHT_ARRIVAL_TOLERANCE_METERS = 25
+// The fixture cruises at 36 m/s and decelerates at 48 m/s², so braking alone takes about 13.5 m.
+// Stop at 40 m to leave room for fixed-tick and command-delivery delay while retaining the 25 m arrival oracle.
+const MINING_FLIGHT_STOP_TRIGGER_METERS = 40
+const MINING_FLIGHT_STOP_TRIGGER_POLL_MS = 100
+const MAX_FLIGHT_CROSS_TRACK_ERROR_METERS = 10
 
 /**
  * Belt asteroid codes authored by the fixture (TZ §7.7) — five rows, remainders
@@ -79,11 +89,39 @@ type MiningControlCanvas = HTMLCanvasElement & {
     ) => { point: { x: number; y: number; z: number }; objectId?: string | null } | null
 }
 
-const getMiningCanvas = (page: Page) => page.getByTestId('playcanvas-canvas')
+export const getMiningCanvas = (page: Page) => page.locator('[data-testid="playcanvas-canvas"], [data-playcanvas-runtime] canvas').first()
+
+export const getMiningRuntimeControls = (page: Page) =>
+    page.locator('[data-product-ui="mmoomm"] .mmoomm-browser-ui').or(page.getByTestId('playcanvas-canvas-widget')).first()
+
+const getMiningHud = (page: Page) =>
+    page.locator('[data-product-ui="mmoomm"] .mmoomm-browser-ui__hud, [data-testid="playcanvas-widget-hud"]').first()
+
+const getMiningCargoHud = (page: Page) =>
+    page
+        .locator('[data-product-ui="mmoomm"] .mmoomm-browser-ui__hud-item')
+        .filter({ hasText: /(?:Cargo|Груз)/i })
+        .or(page.getByTestId('playcanvas-hud-cargo'))
+        .first()
+
+export const getMiningError = (page: Page) =>
+    page.locator('[data-testid="mining-error"], [data-product-ui="mmoomm"] .mmoomm-browser-ui__alerts [role="alert"]').first()
+
+export const getMiningFireButton = (page: Page) =>
+    page
+        .getByTestId('mining-fire-button')
+        .or(
+            page.locator('[data-product-ui="mmoomm"] .mmoomm-browser-ui__actions-region').getByRole('button', {
+                name: /^(Fire mining laser|Laser is recharging|Огонь добычного лазера|Лазер перезаряжается)$/i
+            })
+        )
+        .first()
 
 const readMiningCanvasDataset = async (page: Page): Promise<Record<string, string>> =>
     page.evaluate(() => {
-        const canvas = document.querySelector('[data-testid="playcanvas-canvas"]') as HTMLCanvasElement | null
+        const canvas = document.querySelector(
+            '[data-testid="playcanvas-canvas"], [data-playcanvas-runtime] canvas'
+        ) as HTMLCanvasElement | null
         return canvas ? { ...canvas.dataset } : {}
     })
 
@@ -108,8 +146,8 @@ export const expectMiningBeltVisible = async (
 
 /** The shared PlayCanvas HUD and its product-owned cargo status item. */
 export const expectMiningHud = async (page: Page, label = 'MMOOMM mining HUD'): Promise<void> => {
-    await expect(page.getByTestId('playcanvas-widget-hud'), `${label} must render`).toBeVisible({ timeout: MMOOMM_MINING_EXPECT_TIMEOUT })
-    await expect(page.getByTestId('playcanvas-hud-cargo'), `${label} cargo value must render`).toBeVisible({
+    await expect(getMiningHud(page), `${label} must render`).toBeVisible({ timeout: MMOOMM_MINING_EXPECT_TIMEOUT })
+    await expect(getMiningCargoHud(page), `${label} cargo value must render`).toBeVisible({
         timeout: MMOOMM_MINING_EXPECT_TIMEOUT
     })
 }
@@ -119,7 +157,7 @@ export const expectMiningHud = async (page: Page, label = 'MMOOMM mining HUD'): 
  * locale-tolerant through `parseLocalizedAmount`.
  */
 export const readMiningCargoHud = async (page: Page, label = 'MMOOMM mining HUD'): Promise<{ usedKg: number; capacityKg: number }> => {
-    const cargoValue = page.getByTestId('playcanvas-hud-cargo')
+    const cargoValue = getMiningCargoHud(page)
     await expect(cargoValue, `${label} cargo value must render`).toBeVisible({ timeout: MMOOMM_MINING_EXPECT_TIMEOUT })
     const text = (await cargoValue.innerText()).trim()
     const match = text.match(/([\d.,\s\u00a0\u202f]+)\s*\/\s*([\d.,\s\u00a0\u202f]+)/)
@@ -157,7 +195,9 @@ export const expectMiningCargoHud = async (
  */
 const findAsteroidScreenPoint = async (page: Page, code: string): Promise<{ x: number; y: number } | null> =>
     page.evaluate((asteroidCode) => {
-        const canvas = document.querySelector('[data-testid="playcanvas-canvas"]') as MiningControlCanvas | null
+        const canvas = document.querySelector(
+            '[data-testid="playcanvas-canvas"], [data-playcanvas-runtime] canvas'
+        ) as MiningControlCanvas | null
         if (!canvas || typeof canvas.__playcanvasPickAsteroid !== 'function') return null
         const rect = canvas.getBoundingClientRect()
         if (rect.width <= 8 || rect.height <= 8) return null
@@ -191,7 +231,9 @@ const findAsteroidScreenCandidates = async (page: Page, code: string): Promise<A
     if (!centroid) return []
     return page.evaluate(
         ({ asteroidCode, center }) => {
-            const canvas = document.querySelector('[data-testid="playcanvas-canvas"]') as MiningControlCanvas | null
+            const canvas = document.querySelector(
+                '[data-testid="playcanvas-canvas"], [data-playcanvas-runtime] canvas'
+            ) as MiningControlCanvas | null
             if (!canvas || typeof canvas.__playcanvasPickAsteroid !== 'function') return []
             const rect = canvas.getBoundingClientRect()
             if (rect.width <= 8 || rect.height <= 8) return []
@@ -229,16 +271,12 @@ export const expectMiningAsteroidVisible = async (
     label = 'MMOOMM mining asteroid visibility'
 ): Promise<{ x: number; y: number }> => {
     const canvas = getMiningCanvas(page)
-    const widget = page.getByTestId('playcanvas-canvas-widget')
-    const rotateButtons = [
-        widget.getByRole('button', { name: MMOOMM_ROTATE_LEFT_BUTTON_NAME }),
-        widget.getByRole('button', { name: MMOOMM_ROTATE_RIGHT_BUTTON_NAME })
-    ]
+    const widget = getMiningRuntimeControls(page)
+    const rotateButton = widget.getByRole('button', { name: MMOOMM_ROTATE_RIGHT_BUTTON_NAME })
     await expectMmoommCanvasPainted(page, canvas)
-    for (let attempt = 0; attempt < 12; attempt += 1) {
+    for (let attempt = 0; attempt < MAX_CAMERA_SWEEP_STEPS; attempt += 1) {
         const candidates = await findAsteroidScreenCandidates(page, code)
         if (candidates.length > 0) return candidates[0]
-        const rotateButton = rotateButtons[attempt % rotateButtons.length]
         await expect(rotateButton, `${label}: camera control must remain available`).toBeVisible()
         await rotateButton.click()
         await waitForMiningFrame(page)
@@ -254,13 +292,9 @@ export const expectMiningAsteroidVisible = async (
  */
 export const selectAsteroidViaClick = async (page: Page, code: string, label = 'MMOOMM mining target'): Promise<void> => {
     const canvas = getMiningCanvas(page)
-    const canvasWidget = page.getByTestId('playcanvas-canvas-widget')
-    const rotateButtons = [
-        canvasWidget.getByRole('button', { name: MMOOMM_ROTATE_LEFT_BUTTON_NAME }),
-        canvasWidget.getByRole('button', { name: MMOOMM_ROTATE_RIGHT_BUTTON_NAME })
-    ]
-    const maxAttempts = 16
-    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const canvasWidget = getMiningRuntimeControls(page)
+    const rotateButton = canvasWidget.getByRole('button', { name: MMOOMM_ROTATE_RIGHT_BUTTON_NAME })
+    for (let attempt = 0; attempt < MAX_CAMERA_SWEEP_STEPS; attempt += 1) {
         const candidates = await findAsteroidScreenCandidates(page, code)
         let targeted = false
         for (const point of candidates) {
@@ -293,14 +327,13 @@ export const selectAsteroidViaClick = async (page: Page, code: string, label = '
         }
         // Asteroid not under the current camera view: orbit a quarter-turn and
         // sweep again. The sweep re-runs from scratch every attempt.
-        const rotateButton = rotateButtons[attempt % rotateButtons.length]
         await expect(rotateButton, `${label} camera rotate button must render for the sweep fallback`).toBeVisible({
             timeout: MMOOMM_MINING_EXPECT_TIMEOUT
         })
         await rotateButton.click()
         await delay(400)
     }
-    throw new Error(`${label}: asteroid ${code} was not found on the canvas after ${maxAttempts} sweep/rotate attempts`)
+    throw new Error(`${label}: asteroid ${code} was not found on the canvas after ${MAX_CAMERA_SWEEP_STEPS} sweep/rotate attempts`)
 }
 
 /** Reads the live belt target oracles published on the canvas dataset. */
@@ -355,77 +388,198 @@ export const expectMiningTargetOutOfRange = async (
  * (UX round 2026-11-23: fires issued mid-flight 409 with MINING_OUT_OF_RANGE
  * instead of the expected code).
  */
+type MiningWorldPoint = { x: number; y: number; z: number }
+
+const distanceBetweenMiningPoints = (left: MiningWorldPoint, right: MiningWorldPoint): number =>
+    Math.hypot(left.x - right.x, left.y - right.y, left.z - right.z)
+
+const readMiningShipPosition = async (page: Page): Promise<MiningWorldPoint | null> =>
+    page.evaluate(() => {
+        const canvas = document.querySelector(
+            '[data-testid="playcanvas-canvas"], [data-playcanvas-runtime] canvas'
+        ) as HTMLCanvasElement | null
+        if (!canvas) return null
+        const read = (prefix: 'authoritativeShip' | 'ship'): MiningWorldPoint | null => {
+            const point = {
+                x: Number(canvas.dataset[`${prefix}X` as 'shipX']),
+                y: Number(canvas.dataset[`${prefix}Y` as 'shipY']),
+                z: Number(canvas.dataset[`${prefix}Z` as 'shipZ'])
+            }
+            return Object.values(point).every(Number.isFinite) ? point : null
+        }
+        return read('authoritativeShip') ?? read('ship')
+    })
+
+const waitUntilMiningShipStopped = async (page: Page, label: string): Promise<void> => {
+    let previous: MiningWorldPoint | null = null
+    let stableSamples = 0
+    await expect
+        .poll(
+            async () => {
+                const current = await readMiningShipPosition(page)
+                if (!current) {
+                    previous = null
+                    stableSamples = 0
+                    return false
+                }
+                stableSamples = previous && distanceBetweenMiningPoints(previous, current) < 0.35 ? stableSamples + 1 : 0
+                previous = current
+                return stableSamples >= 3
+            },
+            { timeout: 30_000, intervalMs: 200, message: `${label}: authoritative ship position must settle after Stop` }
+        )
+        .toBe(true)
+}
+
 export const waitUntilMiningShipNear = async (
     page: Page,
     point: { x: number; y: number; z: number },
     label = 'MMOOMM mining ship arrival',
-    maxMeters = 15
+    maxMeters = MINING_FLIGHT_ARRIVAL_TOLERANCE_METERS
 ): Promise<void> => {
     await expect
         .poll(
             async () => {
-                const ship = await page.evaluate(() => {
-                    const canvas = document.querySelector('[data-testid="playcanvas-canvas"]') as HTMLCanvasElement | null
-                    const read = (key: string): number => Number(canvas?.dataset[key as 'shipX'])
-                    // The AUTHORITATIVE room position first — the rendered ship
-                    // may be a solo prediction running ahead of the server
-                    // (fires and arrivals are validated server-side).
-                    const authoritative = [read('authoritativeShipX'), read('authoritativeShipY'), read('authoritativeShipZ')]
-                    if (authoritative.every((value) => Number.isFinite(value))) return authoritative
-                    const values = [read('shipX'), read('shipY'), read('shipZ')]
-                    return values.every((value) => Number.isFinite(value)) ? values : null
-                })
+                // Authoritative room position first: local prediction may be
+                // ahead of the server that validates mining range.
+                const ship = await readMiningShipPosition(page)
                 if (!ship) return Number.POSITIVE_INFINITY
-                return Math.hypot(ship[0] - point.x, ship[1] - point.y, ship[2] - point.z)
+                return distanceBetweenMiningPoints(ship, point)
             },
             { timeout: 180_000, intervalMs: 500, message: `${label}: ship must arrive within ${maxMeters}m of the target` }
         )
         .toBeLessThan(maxMeters)
 }
 
+const MAX_FLIGHT_AIM_ERROR_RADIANS = 0.035
+
 const findWorldPointScreenCandidates = async (
     page: Page,
-    target: { x: number; y: number; z: number },
-    toleranceMeters = 6
-): Promise<Array<{ x: number; y: number }>> =>
+    target: MiningWorldPoint
+): Promise<Array<{ x: number; y: number; angularError: number; distance: number; origin: MiningWorldPoint }>> =>
     page.evaluate(
-        ({ targetPoint, tolerance }) => {
-            const canvas = document.querySelector('[data-testid="playcanvas-canvas"]') as MiningControlCanvas | null
+        ({ targetPoint, maxCrossTrackErrorMeters }) => {
+            const canvas = document.querySelector(
+                '[data-testid="playcanvas-canvas"], [data-playcanvas-runtime] canvas'
+            ) as MiningControlCanvas | null
             if (!canvas || typeof canvas.__playcanvasPickAt !== 'function') return []
             const rect = canvas.getBoundingClientRect()
-            if (rect.width <= 8 || rect.height <= 8) return []
-            const hits: Array<{ x: number; y: number; distance: number }> = []
+            if (rect.width <= 96 || rect.height <= 96) return []
+            const read = (prefix: 'authoritativeShip' | 'ship'): MiningWorldPoint | null => {
+                const point = {
+                    x: Number(canvas.dataset[`${prefix}X` as 'shipX']),
+                    y: Number(canvas.dataset[`${prefix}Y` as 'shipY']),
+                    z: Number(canvas.dataset[`${prefix}Z` as 'shipZ'])
+                }
+                return Object.values(point).every(Number.isFinite) ? point : null
+            }
+            const origin = read('authoritativeShip') ?? read('ship')
+            if (!origin) return []
+            const desired = {
+                x: targetPoint.x - origin.x,
+                y: targetPoint.y - origin.y,
+                z: targetPoint.z - origin.z
+            }
+            const desiredLength = Math.hypot(desired.x, desired.y, desired.z)
+            if (desiredLength < 1) return []
+            const desiredDirection = {
+                x: desired.x / desiredLength,
+                y: desired.y / desiredLength,
+                z: desired.z / desiredLength
+            }
+            const samples = new Map<string, { x: number; y: number; angularError: number; distance: number; origin: MiningWorldPoint }>()
+            const sample = (rawX: number, rawY: number): void => {
+                const x = Math.round(rawX)
+                const y = Math.round(rawY)
+                if (x < rect.left + 48 || x > rect.right - 48 || y < rect.top + 48 || y > rect.bottom - 48) return
+                const pointerTarget = document.elementFromPoint(x, y)
+                if (pointerTarget !== canvas && (!pointerTarget || !canvas.contains(pointerTarget))) return
+                const key = `${x}:${y}`
+                if (samples.has(key)) return
+                const asteroidHit = canvas.__playcanvasPickAsteroid?.(x, y)
+                if (asteroidHit) return
+                const picked = canvas.__playcanvasPickAt?.(x, y, true)
+                if (!picked || picked.objectId || !picked.point) return
+                const direction = {
+                    x: picked.point.x - origin.x,
+                    y: picked.point.y - origin.y,
+                    z: picked.point.z - origin.z
+                }
+                const directionLength = Math.hypot(direction.x, direction.y, direction.z)
+                if (directionLength < 1) return
+                const cosine =
+                    (direction.x * desiredDirection.x + direction.y * desiredDirection.y + direction.z * desiredDirection.z) /
+                    directionLength
+                const angularError = Math.acos(Math.max(-1, Math.min(1, cosine)))
+                const crossTrackError = Math.sin(angularError) * desiredLength
+                if (crossTrackError > maxCrossTrackErrorMeters) return
+                samples.set(key, { x, y, angularError, distance: directionLength, origin })
+            }
+
             const step = 18
-            for (let y = rect.top + step / 2; y < rect.bottom - step / 2; y += step) {
-                for (let x = rect.left + step / 2; x < rect.right - step / 2; x += step) {
-                    const picked = canvas.__playcanvasPickAt?.(x, y, true)
-                    if (!picked || picked.objectId || !picked.point) continue
-                    const distance = Math.hypot(
-                        picked.point.x - targetPoint.x,
-                        picked.point.y - targetPoint.y,
-                        picked.point.z - targetPoint.z
-                    )
-                    if (distance <= tolerance) hits.push({ x, y, distance })
+            for (let y = rect.top + 48; y < rect.bottom - 48; y += step) {
+                for (let x = rect.left + 48; x < rect.right - 48; x += step) sample(x, y)
+            }
+            const coarseBest = [...samples.values()].sort((left, right) => left.angularError - right.angularError).slice(0, 4)
+            for (const center of coarseBest) {
+                for (let offsetY = -18; offsetY <= 18; offsetY += 3) {
+                    for (let offsetX = -18; offsetX <= 18; offsetX += 3) sample(center.x + offsetX, center.y + offsetY)
                 }
             }
-            return hits
-                .sort((left, right) => left.distance - right.distance)
-                .slice(0, 8)
-                .map(({ x, y }) => ({ x, y }))
+            return (
+                [...samples.values()]
+                    // A ray can hit a visible surface before the requested waypoint.
+                    // Such a point has the right bearing but cannot prove arrival at
+                    // the requested world position, so rotate and search another view.
+                    .filter(({ distance }) => distance > desiredLength + 1)
+                    .sort((left, right) => left.angularError - right.angularError)
+                    .slice(0, 8)
+            )
         },
-        { targetPoint: target, tolerance: toleranceMeters }
+        { targetPoint: target, maxCrossTrackErrorMeters: MAX_FLIGHT_CROSS_TRACK_ERROR_METERS }
     )
 
-const readIntentTargetDistance = async (canvas: Locator, target: { x: number; y: number; z: number }): Promise<number> => {
-    const [x, y, z] = await Promise.all([
-        canvas.getAttribute('data-last-intent-target-x'),
-        canvas.getAttribute('data-last-intent-target-y'),
-        canvas.getAttribute('data-last-intent-target-z')
-    ])
-    if (x === null || y === null || z === null) return Number.POSITIVE_INFINITY
-    const values = [Number(x), Number(y), Number(z)]
-    if (values.some((value) => !Number.isFinite(value))) return Number.POSITIVE_INFINITY
-    return Math.hypot(values[0] - target.x, values[1] - target.y, values[2] - target.z)
+const waitForMiningShipArrival = async (page: Page, target: MiningWorldPoint, label: string): Promise<void> => {
+    const canvas = getMiningCanvas(page)
+    const widget = getMiningRuntimeControls(page)
+    const stopButton = widget.getByRole('button', { name: MMOOMM_STOP_BUTTON_NAME })
+
+    // Empty-space double-clicks intentionally project a fixed-distance
+    // waypoint along the selected ray. The requested gameplay point can sit
+    // before that waypoint, so stop through the visible control while the
+    // authoritative ship crosses a small braking envelope around the point.
+    await expect
+        .poll(
+            async () => {
+                const ship = await readMiningShipPosition(page)
+                if (!ship) return Number.POSITIVE_INFINITY
+                return distanceBetweenMiningPoints(ship, target)
+            },
+            {
+                timeout: 180_000,
+                intervalMs: MINING_FLIGHT_STOP_TRIGGER_POLL_MS,
+                message: `${label}: ship must enter the braking envelope around the target`
+            }
+        )
+        .toBeLessThan(MINING_FLIGHT_STOP_TRIGGER_METERS)
+
+    const processedSeqBeforeStop = Number((await canvas.getAttribute('data-last-processed-input-seq')) ?? 0)
+    await stopButton.click()
+    await expect(canvas, `${label}: Stop must replace the transit intent`).toHaveAttribute('data-last-intent-kind', 'stop')
+    await expect
+        .poll(async () => Number((await canvas.getAttribute('data-last-processed-input-seq')) ?? 0), {
+            timeout: 15_000,
+            message: `${label}: realtime room must consume the braking Stop input`
+        })
+        .toBeGreaterThan(processedSeqBeforeStop)
+    await waitUntilMiningShipStopped(page, label)
+    const stoppedPosition = await readMiningShipPosition(page)
+    if (!stoppedPosition) throw new Error(`${label}: authoritative position disappeared after arrival`)
+    const finalDistance = distanceBetweenMiningPoints(stoppedPosition, target)
+    expect(
+        finalDistance,
+        `${label}: authoritative ship must finish within ${MINING_FLIGHT_ARRIVAL_TOLERANCE_METERS}m of the waypoint`
+    ).toBeLessThanOrEqual(MINING_FLIGHT_ARRIVAL_TOLERANCE_METERS)
 }
 
 /**
@@ -433,55 +587,83 @@ const readIntentTargetDistance = async (canvas: Locator, target: { x: number; y:
  * empty canvas geometry. The runtime raycast is used only to locate a visible
  * screen point; movement is dispatched by the real pointer handler.
  */
-export const flyMiningShipToPoint = async (
-    page: Page,
-    target: { x: number; y: number; z: number },
-    label = 'MMOOMM mining flight'
-): Promise<void> => {
+export const flyMiningShipToPoint = async (page: Page, target: MiningWorldPoint, label = 'MMOOMM mining flight'): Promise<void> => {
     const canvas = getMiningCanvas(page)
-    const widget = page.getByTestId('playcanvas-canvas-widget')
-    await widget.getByRole('button', { name: MMOOMM_STOP_BUTTON_NAME }).click()
+    const widget = getMiningRuntimeControls(page)
+    await ensureMmoommShipControlLease(page, widget, label)
+    const stopButton = widget.getByRole('button', { name: MMOOMM_STOP_BUTTON_NAME })
+    const processedSeqBeforeStop = Number((await canvas.getAttribute('data-last-processed-input-seq')) ?? 0)
+    await stopButton.click()
     await expect(canvas, `${label}: Stop must replace any stale intent oracle`).toHaveAttribute('data-last-intent-kind', 'stop')
-    const processedSeqBefore = Number((await canvas.getAttribute('data-last-processed-input-seq')) ?? 0)
-    const rotateButtons = [
-        widget.getByRole('button', { name: MMOOMM_ROTATE_LEFT_BUTTON_NAME }),
-        widget.getByRole('button', { name: MMOOMM_ROTATE_RIGHT_BUTTON_NAME })
-    ]
+    await expect
+        .poll(async () => Number((await canvas.getAttribute('data-last-processed-input-seq')) ?? 0), {
+            timeout: 15_000,
+            message: `${label}: realtime room must consume the initial Stop input`
+        })
+        .toBeGreaterThan(processedSeqBeforeStop)
+    await waitUntilMiningShipStopped(page, label)
+    const rotateButton = widget.getByRole('button', { name: MMOOMM_ROTATE_RIGHT_BUTTON_NAME })
+    let closestCandidateError = Number.POSITIVE_INFINITY
+    let closestCandidate: Awaited<ReturnType<typeof findWorldPointScreenCandidates>>[number] | null = null
+    let yawChangeCount = 0
+    const initialCameraYaw = Number(await canvas.getAttribute('data-camera-yaw'))
 
-    for (let attempt = 0; attempt < 12; attempt += 1) {
+    for (let attempt = 0; attempt < MAX_CAMERA_SWEEP_STEPS; attempt += 1) {
         const candidates = await findWorldPointScreenCandidates(page, target)
         for (const point of candidates) {
-            await page.mouse.dblclick(point.x, point.y)
-            try {
-                await expect(canvas, `${label}: double-click must dispatch move_to_point`).toHaveAttribute(
-                    'data-last-intent-kind',
-                    'move_to_point',
-                    { timeout: 2_000 }
-                )
-                await expect
-                    .poll(() => readIntentTargetDistance(canvas, target), {
-                        timeout: 5_000,
-                        message: `${label}: pointer flight must target the requested world point`
-                    })
-                    .toBeLessThanOrEqual(6)
-                await expect
-                    .poll(async () => Number((await canvas.getAttribute('data-last-processed-input-seq')) ?? 0), {
-                        timeout: 15_000,
-                        message: `${label}: realtime room must consume the pointer flight intent`
-                    })
-                    .toBeGreaterThan(processedSeqBefore)
-                return
-            } catch {
-                // A candidate can be occluded or swallowed by a drag threshold;
-                // try the next visible point, then orbit through user controls.
+            if (point.angularError < closestCandidateError) {
+                closestCandidateError = point.angularError
+                closestCandidate = point
             }
+            if (point.angularError > MAX_FLIGHT_AIM_ERROR_RADIANS) continue
+            const processedSeqBeforeMove = Number((await canvas.getAttribute('data-last-processed-input-seq')) ?? 0)
+            await page.mouse.dblclick(point.x, point.y)
+            const dispatched = await expect(canvas, `${label}: double-click must dispatch move_to_point`)
+                .toHaveAttribute('data-last-intent-kind', 'move_to_point', { timeout: 2_000 })
+                .then(() => true)
+                .catch(() => false)
+            if (!dispatched) {
+                // A candidate can be occluded or swallowed by a drag threshold;
+                // try another empty-space pixel, then orbit through user controls.
+                continue
+            }
+            // `data-last-intent-target-*` is the product runtime's local
+            // collision-clamped prediction target. It is intentionally allowed
+            // to differ from the raw point sent to the authoritative room, so
+            // it cannot be used as evidence for the dispatched command. The
+            // same `pickAt` path used by the double-click handler was already
+            // validated above for bearing and depth. From here on, prove the
+            // actual room command by sequence acknowledgement and authoritative
+            // arrival instead.
+            await expect
+                .poll(async () => Number((await canvas.getAttribute('data-last-processed-input-seq')) ?? 0), {
+                    timeout: 15_000,
+                    message: `${label}: realtime room must consume the pointer flight intent`
+                })
+                .toBeGreaterThan(processedSeqBeforeMove)
+            await waitForMiningShipArrival(page, target, label)
+            return
         }
-        const rotateButton = rotateButtons[attempt % rotateButtons.length]
         await expect(rotateButton, `${label}: camera rotate control must remain available`).toBeVisible()
+        const yawBeforeRotate = Number(await canvas.getAttribute('data-camera-yaw'))
         await rotateButton.click()
         await waitForMiningFrame(page)
+        const yawAfterRotate = Number(await canvas.getAttribute('data-camera-yaw'))
+        if (Number.isFinite(yawBeforeRotate) && Number.isFinite(yawAfterRotate) && yawAfterRotate !== yawBeforeRotate) yawChangeCount += 1
     }
-    throw new Error(`${label}: no visible double-click point resolved near the requested world target`)
+    const finalCameraYaw = Number(await canvas.getAttribute('data-camera-yaw'))
+    const candidateSummary = closestCandidate
+        ? `screen=(${closestCandidate.x},${closestCandidate.y}), distance=${closestCandidate.distance.toFixed(1)}m`
+        : 'no candidate'
+    throw new Error(
+        `${label}: no empty-canvas double-click bearing resolved within ${MAX_FLIGHT_AIM_ERROR_RADIANS} radians after ${MAX_CAMERA_SWEEP_STEPS} camera steps; closest clear bearing was ${
+            Number.isFinite(closestCandidateError) ? closestCandidateError.toFixed(3) + ' radians' : 'unavailable'
+        } (${candidateSummary}); target=(${target.x.toFixed(1)},${target.y.toFixed(1)},${target.z.toFixed(1)}); cameraYaw=${
+            Number.isFinite(initialCameraYaw) && Number.isFinite(finalCameraYaw)
+                ? `${initialCameraYaw.toFixed(3)}->${finalCameraYaw.toFixed(3)} (${yawChangeCount} changes)`
+                : 'unavailable'
+        }`
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -496,7 +678,7 @@ export const flyMiningShipToPoint = async (
 export const fireViaUi = async (page: Page, options: { label?: string; expectedStatus?: number } = {}): Promise<MiningFireResult> => {
     const label = options.label ?? 'MMOOMM mining fire'
     const expectedStatus = options.expectedStatus ?? 200
-    const fireButton = page.getByTestId('mining-fire-button')
+    const fireButton = getMiningFireButton(page)
     await expect(fireButton, `${label} toolbar button must render`).toBeVisible({ timeout: MMOOMM_MINING_EXPECT_TIMEOUT })
     await expect(fireButton, `${label} toolbar button must be enabled with a target`).toBeEnabled({
         timeout: MMOOMM_MINING_EXPECT_TIMEOUT
@@ -510,7 +692,7 @@ export const fireViaUi = async (page: Page, options: { label?: string; expectedS
     const payload = await readJsonBody(response)
     expect(response.status(), `${label} must respond with HTTP ${expectedStatus}: ${JSON.stringify(payload)}`).toBe(expectedStatus)
     if (expectedStatus === 200) {
-        await expect(page.getByTestId('mining-error'), `${label} must not render an error after a successful fire`).toHaveCount(0)
+        await expect(getMiningError(page), `${label} must not render an error after a successful fire`).toHaveCount(0)
     } else {
         await expectMiningError(page, undefined, label)
     }
@@ -556,7 +738,7 @@ export const waitForBeltPoll = async (page: Page, applicationId: string, label =
 // ---------------------------------------------------------------------------
 
 export const expectMiningError = async (page: Page, messageSubstring?: string, label = 'MMOOMM mining error'): Promise<void> => {
-    const error = page.getByTestId('mining-error')
+    const error = getMiningError(page)
     await expect(error, `${label} must render the localized mining error`).toBeVisible({ timeout: MMOOMM_MINING_EXPECT_TIMEOUT })
     if (messageSubstring) {
         await expect(error, `${label} mining error message`).toContainText(messageSubstring, { ignoreCase: true })
@@ -565,7 +747,7 @@ export const expectMiningError = async (page: Page, messageSubstring?: string, l
 
 /** The capacity rejection renders the "Sell ore" hint action inside the error alert (TZ §11.4). */
 export const expectMiningCapacityHint = async (page: Page, label = 'MMOOMM mining capacity hint'): Promise<void> => {
-    const hintButton = page.getByTestId('mining-error').getByRole('button', { name: /^(Sell ore|Продать руду)$/i })
+    const hintButton = getMiningError(page).getByRole('button', { name: /^(Sell ore|Продать руду)$/i })
     await expect(hintButton, `${label} must offer the Sell ore shortcut`).toBeVisible({ timeout: MMOOMM_MINING_EXPECT_TIMEOUT })
 }
 
@@ -872,6 +1054,15 @@ export const collectMiningScreenshots = async (
     options: MiningScreenshotOptions
 ): Promise<{ pagePath: string; hudPath: string | null }> => {
     const suffix = `${options.viewportName}-${options.locale}`
+    await expect(
+        page.locator('[data-playcanvas-runtime]'),
+        'Mining screenshots must capture the full-window PlayCanvas template'
+    ).toBeVisible()
+    await expect(
+        page.locator('[data-product-ui="mmoomm"] .mmoomm-browser-ui'),
+        'Mining screenshots must capture the pinned MMOOMM PCUI artifact'
+    ).toBeVisible()
+    await expect(page.getByTestId('playcanvas-canvas-widget'), 'Mining screenshots must not capture the obsolete MUI widget').toHaveCount(0)
 
     const pagePath = testInfo.outputPath(`mmoomm-mining-${options.stage}-${suffix}.png`)
     await page.screenshot({ path: pagePath, fullPage: true })
@@ -880,7 +1071,7 @@ export const collectMiningScreenshots = async (
     assertPngHasVisibleContent(pagePath, { minDistinctColors: 6 })
     await testInfo.attach(`mmoomm-mining-${options.stage}-${suffix}`, { path: pagePath, contentType: 'image/png' })
 
-    const hud = page.getByTestId('playcanvas-widget-hud')
+    const hud = getMiningHud(page)
     let hudPath: string | null = null
     if (await hud.isVisible().catch(() => false)) {
         hudPath = testInfo.outputPath(`mmoomm-mining-${options.stage}-hud-${suffix}.png`)

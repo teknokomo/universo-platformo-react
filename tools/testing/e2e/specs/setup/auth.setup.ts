@@ -2,13 +2,21 @@ import fs from 'fs/promises'
 import { expect, test } from '@playwright/test'
 import { cleanupE2eRun } from '../../support/backend/e2eCleanup.mjs'
 import { provisionE2eRun } from '../../support/backend/e2eProvisioning.mjs'
+import { readRunManifest } from '../../support/backend/run-manifest.mjs'
 import { authSelectors } from '../../support/selectors/contracts'
 import { loadE2eEnvironment, storageStatePath } from '../../support/env/load-e2e-env.mjs'
 
 test('provisions a fresh e2e user and stores authenticated browser state', async ({ page }) => {
-    loadE2eEnvironment()
+    const environment = loadE2eEnvironment()
 
-    await cleanupE2eRun({ quiet: true })
+    if (environment.cleanupMode === 'preserve') {
+        const existingManifest = await readRunManifest()
+        if (existingManifest && existingManifest.runId !== environment.preserveRunId) {
+            throw new Error('E2E_CLEANUP_MODE=preserve requires E2E_PRESERVE_RUN_ID to match the existing run manifest')
+        }
+    } else {
+        await cleanupE2eRun({ quiet: true })
+    }
     const manifest = await provisionE2eRun()
 
     await fs.rm(storageStatePath, { force: true })

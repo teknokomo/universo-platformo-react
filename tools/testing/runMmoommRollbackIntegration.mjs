@@ -27,7 +27,7 @@ run('pnpm', ['--filter', '@universo-react/playcanvas-editor-frontend', 'editor:b
 run('node', [
     'tools/testing/e2e/run-playwright-suite.mjs',
     '--project=chromium',
-    'tools/testing/e2e/specs/flows/snapshot-import-mmoomm-app-runtime.spec.ts',
+    'tools/testing/e2e/specs/flows/mmoomm-full-window-runtime.spec.ts',
     '--grep',
-    'imported MMOOMM app snapshot'
+    'loads the pinned browser UI and renders localized full-window controls'
 ])

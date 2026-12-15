@@ -1,5 +1,6 @@
 import type { Locator, Page, TestInfo } from '@playwright/test'
 import { expect } from '../../fixtures/test'
+import type { PlayCanvasRuntimeManifest } from '@universo-react/types'
 import {
     getApplication,
     createComponent,
@@ -11,7 +12,10 @@ import {
     listObjectCollections,
     listPublicationApplications,
     getMetahubLayout,
-    sendWithCsrf
+    sendWithCsrf,
+    createApplicationLayout,
+    getApplicationLayout,
+    updateApplicationLayout
 } from '../backend/api-session.mjs'
 import { recordCreatedApplication, recordCreatedPublication } from '../backend/run-manifest.mjs'
 import { applyBrowserPreferences } from '../browser/preferences'
@@ -708,13 +712,127 @@ const captureScopedApplicationLayoutLineage = async (
     expect(invalidInheritedWidgets, 'Inherited scoped application widgets must keep both source lineage references aligned').toEqual([])
 }
 
+type PublishedApplicationRuntimeManifest = PlayCanvasRuntimeManifest & {
+    browserAdapter?: unknown
+    browserUi?: unknown
+    sourceWidgets?: Array<{ widgetId?: unknown; scopeEntityId?: unknown }>
+}
+
+type PlayCanvasApplicationBinding = {
+    projectCodename: string
+    title: { en: string; ru: string }
+    manifest: PlayCanvasRuntimeManifest
+    isPrimary: boolean
+}
+
+const unwrapApplicationLayout = (value: unknown): Record<string, unknown> => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+    const record = value as Record<string, unknown>
+    const item = record.item
+    return item && typeof item === 'object' && !Array.isArray(item) ? (item as Record<string, unknown>) : record
+}
+
+const createPublishedPlayCanvasLayout = async (
+    api: ApiContext,
+    applicationId: string,
+    binding: PlayCanvasApplicationBinding,
+    sourceWidget: { widgetId: string; scopeEntityId: string | null },
+    scopeEntityId: string | null,
+    isDefault: boolean
+): Promise<void> => {
+    const response = await createApplicationLayout(api, applicationId, {
+        templateKey: 'playcanvas',
+        scopeEntityId,
+        name: binding.title,
+        isActive: true,
+        isDefault: false,
+        sortOrder: 100,
+        config: {
+            runtimeManifest: {
+                source: 'publishedManifest',
+                projectId: binding.manifest.projectId,
+                sceneId: binding.manifest.sceneId ?? null,
+                checksum: binding.manifest.checksum,
+                widgetId: sourceWidget.widgetId,
+                failClosed: true
+            }
+        }
+    })
+    const created = unwrapApplicationLayout(response)
+    if (typeof created.id !== 'string' || typeof created.version !== 'number') {
+        throw new Error(`Creating the PlayCanvas application layout for ${binding.projectCodename} did not return its version`)
+    }
+
+    await updateApplicationLayout(api, applicationId, created.id, { isDefault, expectedVersion: created.version })
+    const persisted = unwrapApplicationLayout(await getApplicationLayout(api, applicationId, created.id))
+    const config = persisted.config && typeof persisted.config === 'object' ? (persisted.config as Record<string, unknown>) : {}
+    const runtimeManifest =
+        config.runtimeManifest && typeof config.runtimeManifest === 'object' ? (config.runtimeManifest as Record<string, unknown>) : {}
+    expect(persisted.templateKey, `${binding.projectCodename} application layout must use the PlayCanvas template`).toBe('playcanvas')
+    expect(persisted.scopeEntityId ?? null, `${binding.projectCodename} application layout scope must be persisted`).toBe(scopeEntityId)
+    expect(persisted.isDefault, `${binding.projectCodename} application layout default selection must be persisted`).toBe(isDefault)
+    expect(runtimeManifest, `${binding.projectCodename} layout must pin its exact published scene binding`).toMatchObject({
+        source: 'publishedManifest',
+        projectId: binding.manifest.projectId,
+        sceneId: binding.manifest.sceneId ?? null,
+        checksum: binding.manifest.checksum,
+        widgetId: sourceWidget.widgetId,
+        failClosed: true
+    })
+}
+
+const configurePublishedPlayCanvasApplicationLayouts = async (
+    api: ApiContext,
+    applicationId: string,
+    bindings: readonly PlayCanvasApplicationBinding[]
+): Promise<void> => {
+    if (bindings.length === 0 || bindings.filter((binding) => binding.isPrimary).length !== 1) {
+        throw new Error('MMOOMM application must declare exactly one primary PlayCanvas runtime scene')
+    }
+
+    const response = await apiGet(api, `/api/v1/applications/${applicationId}/runtime/playcanvas-manifests`)
+    const payload = await parseJsonResponse<{ manifests?: PublishedApplicationRuntimeManifest[] }>(
+        response,
+        'Reading published PlayCanvas manifests for the MMOOMM application'
+    )
+    const manifests = payload.manifests ?? []
+    const resolved = bindings.map((binding) => {
+        const matches = manifests.filter(
+            (manifest) =>
+                manifest.projectId === binding.manifest.projectId &&
+                (manifest.sceneId ?? null) === (binding.manifest.sceneId ?? null) &&
+                manifest.checksum === binding.manifest.checksum
+        )
+        if (matches.length !== 1) {
+            throw new Error(`Expected one published application manifest for ${binding.projectCodename}; found ${matches.length}`)
+        }
+        const manifest = matches[0]
+        const sourceWidgets = manifest?.sourceWidgets ?? []
+        if (sourceWidgets.length !== 1 || typeof sourceWidgets[0]?.widgetId !== 'string') {
+            throw new Error(`Expected one source widget for ${binding.projectCodename}; found ${sourceWidgets.length}`)
+        }
+        const scopeEntityId = typeof sourceWidgets[0].scopeEntityId === 'string' ? sourceWidgets[0].scopeEntityId : null
+        return { binding, sourceWidget: { widgetId: sourceWidgets[0].widgetId, scopeEntityId } }
+    })
+
+    const primary = resolved.find((entry) => entry.binding.isPrimary)
+    if (!primary) throw new Error('MMOOMM application is missing its primary PlayCanvas runtime scene')
+
+    await createPublishedPlayCanvasLayout(api, applicationId, primary.binding, primary.sourceWidget, null, true)
+    for (const entry of resolved) {
+        if (!entry.sourceWidget.scopeEntityId) continue
+        await createPublishedPlayCanvasLayout(api, applicationId, entry.binding, entry.sourceWidget, entry.sourceWidget.scopeEntityId, true)
+    }
+}
+
 export const createPublishedRuntimeBeforeExport = async (
     page: Page,
     api: ApiContext,
     metahubId: string,
     sourceLayoutIds: readonly string[],
     testInfo: TestInfo,
-    definitions: StepParamsByType['publishAndCreateApplication']
+    definitions: StepParamsByType['publishAndCreateApplication'],
+    runtimeBindings: readonly PlayCanvasApplicationBinding[]
 ): Promise<{ publicationId: string; applicationId: string; connectorId: string }> => {
     const publicationId = await createPublicationThroughBrowser(page, metahubId, definitions.publication)
     const { applicationId, connectorId } = await createPublicationLinkedApplicationThroughBrowser(
@@ -728,5 +846,6 @@ export const createPublishedRuntimeBeforeExport = async (
         await createApplicationSchemaThroughConnectorDialog(page, api, { applicationId, connectorId })
     }
     await captureScopedApplicationLayoutLineage(api, applicationId, sourceLayoutIds, testInfo)
+    await configurePublishedPlayCanvasApplicationLayouts(api, applicationId, runtimeBindings)
     return { publicationId, applicationId, connectorId }
 }

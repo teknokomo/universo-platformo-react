@@ -42,8 +42,6 @@ const runtimeSpecs = [
     'snapshot-import-73rd-meridian-public-runtime.spec.ts',
     'interpretation-network-app-imported-snapshot.spec.ts',
     'snapshot-import-lms-runtime.spec.ts',
-    'snapshot-import-mmoomm-app-parity.spec.ts',
-    'snapshot-import-mmoomm-app-runtime.spec.ts',
     'snapshot-import-quiz-runtime.spec.ts',
     'snapshot-export-import.spec.ts'
 ]

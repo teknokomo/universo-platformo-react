@@ -71,10 +71,10 @@ describe('local Supabase package scripts', () => {
         expect(buildScript.indexOf('pnpm supabase:e2e:start:minimal')).toBeLessThan(buildScript.indexOf('pnpm env:e2e:local-supabase'))
     })
 
-    it('limits the MMOOMM runtime shortcut to the runtime browser spec', () => {
+    it('limits the MMOOMM runtime shortcut to the full-window PlayCanvas spec', () => {
         const script = rootPackageJson.scripts['test:e2e:mmoomm-app-runtime:local-supabase']
 
-        expect(script).toContain('tools/testing/e2e/specs/flows/snapshot-import-mmoomm-app-runtime.spec.ts')
+        expect(script).toContain('tools/testing/e2e/specs/flows/mmoomm-full-window-runtime.spec.ts')
         expect(script).toContain('--project chromium')
         expect(script).not.toContain('--grep imported MMOOMM app snapshot')
     })

@@ -20,7 +20,7 @@ const contract: ShadowPrimitiveContract = {
         editor: 'v2.30.4',
         editorBuildLockHash: `sha256:${'b'.repeat(64)}`,
         runtimeEngine: '2.21.4',
-        colyseusProtocol: 1
+        colyseusProtocol: 2
     }
 }
 
@@ -32,7 +32,7 @@ const step = (
 describe('MMOOMM shadow primitive compatibility', () => {
     it('matches the current three-file Editor build lock hash contract', () => {
         expect(readShadowPrimitiveContract().platformCompatibility.editorBuildLockHash).toBe(
-            'sha256:74f54e297a9136ffa60f96e8c40f6f28954cb9f7e64400213d0bf887335d7173'
+            'sha256:b6c1d2a5be2ab309e9de385202dfd74bf01ffccb0797289c771d5bacf5fa93af'
         )
         const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mmoomm-shadow-lock-'))
         try {
@@ -56,7 +56,7 @@ describe('MMOOMM shadow primitive compatibility', () => {
         plan.productVersion = '0.2.0'
         expect(() => assertShadowPrimitiveCompatibility(plan, contract)).toThrow(/supports universo-mmoomm@0.1.0/)
         plan.productVersion = '0.1.0'
-        plan.platformCompatibility.colyseusProtocol = 2
+        plan.platformCompatibility.colyseusProtocol = 1
         expect(() => assertShadowPrimitiveCompatibility(plan, contract)).toThrow(/compatibility mismatch for colyseusProtocol/)
     })
 

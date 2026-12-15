@@ -25,10 +25,10 @@ import {
     expectPlayCanvasEditorFullscreenHost,
     expectPlayCanvasEditorIframeLoaded
 } from '../../support/playcanvasEditorAuthoring'
-import { expectMmoommRuntimeReady } from '../../support/mmoommRuntimeProof'
-import { expectMmoommRuntimeNoTechnicalLeakage } from '../../support/mmoommRuntimeProof.canvas'
+import { ensureMmoommShipControlLease } from '../../support/mmoommRuntimeProof'
 import { expectMmoommVersionMismatchLocale } from '../../support/mmoommRuntimeProof.acceptance'
 import { MMOOMM_MOVE_TO_TARGET_BUTTON_NAME } from '../../support/mmoommRuntimeProof.navigation'
+import { createMmoommFullWindowApplicationLayout, expectMmoommFullWindowRuntimeReady } from '../../support/mmoommPlayCanvasRuntimeProof'
 
 type LoggedInApiContext = Awaited<ReturnType<typeof createLoggedInApiContext>>
 type SceneEntityEvidence = { name?: unknown; position?: unknown }
@@ -246,13 +246,15 @@ test('@flow @slow MMOOMM Editor save, export, re-import, publish, and touch runt
             })
             .toBe('synced')
 
-        const runtime = await expectMmoommRuntimeReady(page, applicationId, {
-            label: 'Published MMOOMM Editor round-trip runtime',
-            expectClientRuntimeModule: false
+        await createMmoommFullWindowApplicationLayout(api, applicationId, {
+            en: `MMOOMM Editor Roundtrip ${runManifest.runId}`,
+            ru: `MMOOMM: повторная проверка редактора ${runManifest.runId}`
         })
-        await expect(runtime.canvas).toHaveAttribute('data-scripts-loaded', 'true', { timeout: 60_000 })
-        await expectMmoommRuntimeNoTechnicalLeakage(runtime.widget, 'Published MMOOMM Editor round-trip runtime')
-        await expectNoPageHorizontalOverflow(page, 'Published MMOOMM Editor round-trip runtime')
+        await expectMmoommFullWindowRuntimeReady(page, applicationId, {
+            locale: 'en',
+            theme: 'light',
+            label: 'Published MMOOMM Editor round-trip PlayCanvas runtime'
+        })
 
         mobileContext = await browser.newContext({
             baseURL: new URL(page.url()).origin,
@@ -341,13 +343,14 @@ test('@flow @slow MMOOMM Editor save, export, re-import, publish, and touch runt
         expect(loginSubmissionAttempts, 'The visible login form must submit twice and recover after the first rejection').toBe(2)
         expect(loginEndpointPathnames).toEqual(['/api/v1/auth/login', '/api/v1/auth/login'])
         await applyBrowserPreferences(mobilePage, { language: 'en' })
-        const mobileRuntime = await expectMmoommRuntimeReady(mobilePage, applicationId, {
-            label: 'Published MMOOMM touch runtime',
-            expectClientRuntimeModule: false,
-            openMobileNavigation: true
+        const mobileRuntime = await expectMmoommFullWindowRuntimeReady(mobilePage, applicationId, {
+            locale: 'en',
+            theme: 'light',
+            label: 'Published MMOOMM touch PlayCanvas runtime'
         })
-        const moveButton = mobileRuntime.widget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME })
+        const moveButton = mobileRuntime.gameUi.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME })
         const updatesBeforeTap = Number((await mobileRuntime.canvas.getAttribute('data-authoritative-updates')) ?? 0)
+        await ensureMmoommShipControlLease(mobilePage, mobileRuntime.gameUi, 'Published MMOOMM touch movement')
         await moveButton.tap()
         await expect(mobileRuntime.canvas).toHaveAttribute('data-last-intent-kind', 'move_to_object', { timeout: 15_000 })
         await expect
@@ -356,7 +359,7 @@ test('@flow @slow MMOOMM Editor save, export, re-import, publish, and touch runt
                 message: 'Touch control must reach the authoritative MMOOMM runtime state'
             })
             .toBeGreaterThan(updatesBeforeTap)
-        await expectMmoommRuntimeNoTechnicalLeakage(mobileRuntime.widget, 'Published MMOOMM touch runtime')
+        await expectMmoommRuntimeNoTechnicalLeakage(mobileRuntime.gameUi, 'Published MMOOMM touch PlayCanvas runtime')
         await expectNoPageHorizontalOverflow(mobilePage, 'Published MMOOMM touch runtime')
 
         await expectMmoommVersionMismatchLocale(browser, credentials, applicationId, 'en')

@@ -21,14 +21,20 @@ import {
 
 const assertComponent = (value: unknown, path: string): void => {
     const item = record(value, path)
-    assertKeys(item, path, ['codename', 'dataType', 'scale', 'required', 'serverOwned', 'ref'], ['codename', 'dataType'])
+    assertKeys(item, path, ['codename', 'dataType', 'precision', 'scale', 'required', 'serverOwned', 'ref'], ['codename', 'dataType'])
     codename(item.codename, `${path}.codename`)
     if (!['STRING', 'NUMBER', 'DATE', 'BOOLEAN', 'REF'].includes(String(item.dataType))) {
         fail(`${path}.dataType`, 'unknown economy component data type')
     }
+    if (item.precision !== undefined) {
+        if (item.dataType !== 'NUMBER') fail(`${path}.precision`, 'is only valid for NUMBER components')
+        integer(item.precision, `${path}.precision`, 1, 15)
+    }
     if (item.scale !== undefined) {
         if (item.dataType !== 'NUMBER') fail(`${path}.scale`, 'is only valid for NUMBER components')
         integer(item.scale, `${path}.scale`, 0, 18)
+        const precision = typeof item.precision === 'number' ? item.precision : 10
+        if (item.scale > precision - 1) fail(`${path}.scale`, 'must be at most one less than precision')
     }
     if (item.required !== undefined) boolean(item.required, `${path}.required`)
     if (item.serverOwned !== undefined) boolean(item.serverOwned, `${path}.serverOwned`)

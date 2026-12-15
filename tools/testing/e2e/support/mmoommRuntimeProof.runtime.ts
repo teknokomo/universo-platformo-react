@@ -66,6 +66,130 @@ export interface MmoommRuntimeProofOptions {
     navigationItems?: Array<{ label: { en: string; ru: string }; family: string }>
 }
 
+const MMOOMM_SHIP_CONTROL_LABELS_BY_LOCALE = {
+    en: {
+        take: 'Take ship control',
+        release: 'Release ship control',
+        active: 'Ship control is active'
+    },
+    ru: {
+        take: 'Взять управление кораблём',
+        release: 'Освободить управление кораблём',
+        active: 'Управление кораблём активно'
+    }
+} as const
+
+const getMmoommShipControlLabels = async (page: Page, label: string) => {
+    const language = (await page.locator('html').getAttribute('lang'))?.toLowerCase()
+    if (language?.startsWith('en')) return MMOOMM_SHIP_CONTROL_LABELS_BY_LOCALE.en
+    if (language?.startsWith('ru')) return MMOOMM_SHIP_CONTROL_LABELS_BY_LOCALE.ru
+    throw new Error(`${label} must expose a supported EN/RU document language before checking ship control`)
+}
+
+export const expectMmoommShipControlLeaseActive = async (page: Page, widget: Locator, label: string): Promise<void> => {
+    const labels = await getMmoommShipControlLabels(page, label)
+    const takeControlButton = widget.getByRole('button', { name: labels.take, exact: true })
+    const releaseControlButton = widget.getByRole('button', { name: labels.release, exact: true })
+    const activeControlStatus = widget.getByText(labels.active, { exact: true })
+    const moveToTargetButton = widget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME })
+
+    await expect(takeControlButton, `${label} must keep lease acquisition visible but disabled while control is active`).toBeVisible({
+        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+    })
+    await expect(takeControlButton, `${label} must disable lease acquisition while control is active`).toBeDisabled({
+        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+    })
+    await expect(releaseControlButton, `${label} must show the localized active lease release action`).toBeVisible({
+        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+    })
+    await expect(releaseControlButton, `${label} must keep the active ship-control lease releasable`).toBeEnabled({
+        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+    })
+    await expect(activeControlStatus, `${label} must report active ship control`).toBeVisible({
+        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+    })
+    await expect(moveToTargetButton, `${label} must allow flight while the lease is active`).toBeEnabled({
+        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+    })
+}
+
+export const expectMmoommShipControlLeaseRevoked = async (page: Page, widget: Locator, label: string): Promise<void> => {
+    const labels = await getMmoommShipControlLabels(page, label)
+    const takeControlButton = widget.getByRole('button', { name: labels.take, exact: true })
+    const releaseControlButton = widget.getByRole('button', { name: labels.release, exact: true })
+    const activeControlStatus = widget.getByText(labels.active, { exact: true })
+    const moveToTargetButton = widget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME })
+
+    await expect(takeControlButton, `${label} must expose ship control after the server revokes the source-world lease`).toBeVisible({
+        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+    })
+    await expect(takeControlButton, `${label} must enable lease acquisition after the server revokes the source-world lease`).toBeEnabled({
+        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+    })
+    await expect(releaseControlButton, `${label} must remove the revoked lease release action`).toHaveCount(0, {
+        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+    })
+    await expect(activeControlStatus, `${label} must clear the revoked lease status`).toHaveCount(0, {
+        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+    })
+    await expect(moveToTargetButton, `${label} must block flight until a destination-world lease is acquired`).toBeDisabled({
+        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+    })
+}
+
+export const ensureMmoommShipControlLease = async (page: Page, widget: Locator, label: string): Promise<boolean> => {
+    const labels = await getMmoommShipControlLabels(page, label)
+    const takeControlButton = widget.getByRole('button', { name: labels.take, exact: true })
+    const releaseControlButton = widget.getByRole('button', { name: labels.release, exact: true })
+    const moveToTargetButton = widget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME })
+
+    if (await releaseControlButton.isVisible().catch(() => false)) {
+        await expectMmoommShipControlLeaseActive(page, widget, label)
+        return false
+    }
+
+    await expect(moveToTargetButton, `${label} must reject flight before a ship-control lease is granted`).toBeDisabled()
+    await expect(takeControlButton, `${label} must expose the localized ship-control lease action`).toBeVisible({
+        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+    })
+    await expect(takeControlButton, `${label} must allow the authorized member to request ship control`).toBeEnabled()
+    await expect(releaseControlButton, `${label} must not expose release before a lease is active`).toHaveCount(0)
+    await takeControlButton.click()
+    await expect(takeControlButton, `${label} must disable lease acquisition after approval`).toBeDisabled({
+        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+    })
+    await expect(releaseControlButton, `${label} must replace lease acquisition with release after approval`).toBeVisible({
+        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+    })
+    await expectMmoommShipControlLeaseActive(page, widget, label)
+    return true
+}
+
+export const releaseMmoommShipControlLease = async (page: Page, widget: Locator, label: string): Promise<void> => {
+    const labels = await getMmoommShipControlLabels(page, label)
+    const releaseControlButton = widget.getByRole('button', { name: labels.release, exact: true })
+    const takeControlButton = widget.getByRole('button', { name: labels.take, exact: true })
+    const activeControlStatus = widget.getByText(labels.active, { exact: true })
+    const moveToTargetButton = widget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME })
+
+    await expect(releaseControlButton, `${label} must show the localized active lease release action`).toBeVisible()
+    await expect(releaseControlButton, `${label} must expose the active lease release action`).toBeEnabled({
+        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+    })
+    await releaseControlButton.click()
+    await expect(releaseControlButton, `${label} must hide release after the lease is cleared`).toHaveCount(0, {
+        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+    })
+    await expect(takeControlButton, `${label} must return to the lease acquisition state`).toBeEnabled({
+        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+    })
+    await expect(takeControlButton, `${label} must show the localized lease acquisition action`).toBeVisible()
+    await expect(activeControlStatus, `${label} must clear the active lease status`).toBeHidden({
+        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+    })
+    await expect(moveToTargetButton, `${label} must lock movement after releasing control`).toBeDisabled()
+}
+
 const expectMmoommRuntimeLocaleLabels = async (
     page: Page,
     widget: Locator,
@@ -205,12 +329,19 @@ export const expectMmoommRuntimeReady = async (page: Page, applicationId: string
         await expectMmoommRuntimeLocaleLabels(page, widget, canvas, options.locale, label, options)
     }
     await expectMmoommCameraClipEvidence(canvas, label)
-    await widget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME }).click()
-    await expect(canvas).toHaveAttribute('data-last-intent-kind', 'move_to_object', { timeout: 15_000 })
-    await widget.getByRole('button', { name: MMOOMM_STOP_BUTTON_NAME }).click()
-    await expect(canvas).toHaveAttribute('data-last-intent-kind', 'stop', { timeout: 15_000 })
-    await expectMmoommCameraControlsResponsive(page, widget, canvas, label)
-    await expectMmoommCanvasKeyboardFocus(page, canvas, label, { verifyFlightActions: true })
+    const moveToTargetButton = widget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME })
+    const acquiredShipControlLease = await ensureMmoommShipControlLease(page, widget, label)
+    try {
+        await expect(moveToTargetButton, `${label} must enable movement only while ship control is active`).toBeEnabled()
+        await moveToTargetButton.click()
+        await expect(canvas).toHaveAttribute('data-last-intent-kind', 'move_to_object', { timeout: 15_000 })
+        await widget.getByRole('button', { name: MMOOMM_STOP_BUTTON_NAME }).click()
+        await expect(canvas).toHaveAttribute('data-last-intent-kind', 'stop', { timeout: 15_000 })
+        await expectMmoommCameraControlsResponsive(page, widget, canvas, label)
+        await expectMmoommCanvasKeyboardFocus(page, canvas, label, { verifyFlightActions: true })
+    } finally {
+        if (acquiredShipControlLease) await releaseMmoommShipControlLease(page, widget, label)
+    }
     await expectMmoommCanvasContained(widget, canvas, label)
     await expectMmoommRuntimeNoTechnicalLeakage(widget, label)
     await expectNoPageHorizontalOverflow(page, label)

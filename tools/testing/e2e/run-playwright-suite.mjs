@@ -4,7 +4,11 @@ import { cleanupE2eRun } from './support/backend/e2eCleanup.mjs'
 import { fullResetE2eProject } from './support/backend/e2eFullReset.mjs'
 import { artifactsDir, ensureE2eDirectories, loadE2eEnvironment, repoRoot } from './support/env/load-e2e-env.mjs'
 import { acquireE2eRunLock, borrowE2eRunLock, releaseE2eRunLock, withoutE2eRunLockDelegation } from './support/e2eRunLock.mjs'
-import { loadMmoommProductAdapterEnvironment, requiresMmoommProductAdapter } from './support/mmoommProductAdapterEnvironment.mjs'
+import {
+    loadMmoommProductAdapterEnvironment,
+    requiresImmutableMmoommProductLock,
+    requiresMmoommProductAdapter
+} from './support/mmoommProductAdapterEnvironment.mjs'
 
 const env = loadE2eEnvironment()
 ensureE2eDirectories()
@@ -12,7 +16,12 @@ ensureE2eDirectories()
 const playwrightArgs = process.argv.slice(2)
 const pingUrl = `${env.baseURL}/api/v1/ping`
 const resolvedBaseURL = new URL(env.baseURL)
-const mmoommAdapterEnvironment = requiresMmoommProductAdapter(playwrightArgs) ? await loadMmoommProductAdapterEnvironment({ repoRoot }) : {}
+const mmoommAdapterEnvironment = requiresMmoommProductAdapter(playwrightArgs)
+    ? await loadMmoommProductAdapterEnvironment({
+          repoRoot,
+          requireGitProvenance: requiresImmutableMmoommProductLock(playwrightArgs)
+      })
+    : {}
 const baseCommandEnv = {
     ...withoutE2eRunLockDelegation(process.env),
     ...mmoommAdapterEnvironment,

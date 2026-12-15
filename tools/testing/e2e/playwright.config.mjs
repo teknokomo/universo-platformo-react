@@ -8,9 +8,14 @@ const env = loadE2eEnvironment()
 const setupPattern = /.*setup\/auth\.setup\.ts/
 const matrixPattern = /.*matrix\/.*\.spec\.ts/
 const generatorPattern = /.*generators\/.*\.spec\.ts/
+const mmoommFullWindowRuntimePattern = /.*mmoomm-full-window-runtime\.spec\.ts/
 
 export default defineConfig({
     testDir: path.resolve(currentDir, 'specs'),
+    // MMOOMM runtime acceptance now targets the full-window PlayCanvas
+    // template. Retired MUI proofs stay tagged for historical reference but
+    // must never produce current Playwright evidence.
+    grepInvert: /@legacy-mui/,
     timeout: 120_000,
     fullyParallel: false,
     forbidOnly: Boolean(process.env.CI),
@@ -70,6 +75,17 @@ export default defineConfig({
             testIgnore: [setupPattern, matrixPattern, generatorPattern],
             use: {
                 storageState: storageStatePath
+            }
+        },
+        {
+            name: 'firefox',
+            dependencies: ['setup'],
+            testMatch: mmoommFullWindowRuntimePattern,
+            use: {
+                storageState: storageStatePath,
+                browserName: 'firefox',
+                permissions: [],
+                launchOptions: { args: [] }
             }
         },
         {

@@ -49,6 +49,7 @@ import {
 } from '../../support/mmoommPlaycanvasVisualLinkup'
 import { expectEconomyArrivalViaApi, fetchEconomySummaryViaApi } from '../../support/mmoommEconomyProof'
 import {
+    ensureMmoommShipControlLease,
     expectMmoommAuthenticatedNonMemberMatchmakeRejected,
     expectMmoommConnectedRuntimeLocale,
     expectMmoommCanvasPainted,
@@ -328,7 +329,7 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import runtime', () => {
         }
     })
 
-    test('@flow @slow imported MMOOMM app snapshot exposes PlayCanvas Editor authored runtime', async ({
+    test('@legacy-mui @slow imported MMOOMM app snapshot exposes PlayCanvas Editor authored runtime', async ({
         browser,
         page,
         runManifest
@@ -682,6 +683,11 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import runtime', () => {
                     .getByTestId('playcanvas-canvas-widget')
                     .getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME })
                 await expect(moveToTarget, `MMOOMM ${locale} must expose the station flight control`).toBeVisible()
+                await ensureMmoommShipControlLease(
+                    runtimePage,
+                    runtimePage.getByTestId('playcanvas-canvas-widget'),
+                    `MMOOMM ${locale} station flight`
+                )
                 await moveToTarget.focus()
                 await runtimePage.keyboard.press('Enter')
                 await expect(primaryRuntime.canvas).toHaveAttribute('data-last-intent-kind', 'move_to_object', {

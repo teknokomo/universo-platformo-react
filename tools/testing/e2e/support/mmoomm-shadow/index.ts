@@ -1,4 +1,10 @@
-export { readMmoommShadowPlan, validateMmoommShadowPlan, ShadowPlanValidationError } from './plan-validation'
+export {
+    parseMmoommShadowPlanBytes,
+    readMmoommShadowPlan,
+    readMmoommShadowPlanArtifact,
+    validateMmoommShadowPlan,
+    ShadowPlanValidationError
+} from './plan-validation'
 export { runMmoommShadowPlan } from './run-shadow-plan'
 export type { RunMmoommShadowPlanOptions } from './run-shadow-plan'
 export { MmoommShadowStepContext } from './step-context'

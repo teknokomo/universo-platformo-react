@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { assertSafeShadowJson, sha256ShadowJson, validateMmoommShadowPlan } from './plan-validation'
+import { assertBindings } from './authoring-validation'
+import { assertSafeShadowJson, parseMmoommShadowPlanBytes, sha256ShadowJson, validateMmoommShadowPlan } from './plan-validation'
 import { createValidShadowPlanFixture } from './test-fixtures'
+import { MMOOMM_SHADOW_PLAN_STEP_TYPES } from './types'
 
 const valid = () => createValidShadowPlanFixture()
 const params = (plan: ReturnType<typeof valid>, type: ReturnType<typeof valid>['steps'][number]['type']): Record<string, unknown> =>
@@ -10,9 +12,142 @@ const params = (plan: ReturnType<typeof valid>, type: ReturnType<typeof valid>['
 describe('MMOOMM shadow plan validation', () => {
     it('accepts the complete ordered self-contained plan', () => {
         const plan = validateMmoommShadowPlan(valid())
-        expect(plan.steps).toHaveLength(30)
+        expect(plan.steps).toHaveLength(32)
         expect(plan.steps[0].type).toBe('deleteCanonicalMmoommMetahubs')
         expect(plan.steps.at(-1)?.type).toBe('exportSnapshot')
+        expect(plan.steps.findIndex((step) => step.type === 'createDomainObjects')).toBeGreaterThan(
+            plan.steps.findIndex((step) => step.type === 'createObjectCollections')
+        )
+        expect(plan.steps.findIndex((step) => step.type === 'seedDomainRows')).toBeGreaterThan(
+            plan.steps.findIndex((step) => step.type === 'createMiningObjects')
+        )
+        expect(plan.steps.findIndex((step) => step.type === 'seedDomainRows')).toBeLessThan(
+            plan.steps.findIndex((step) => step.type === 'authorScripts')
+        )
+        expect(plan.steps.findIndex((step) => step.type === 'seedDomainRows')).toBeLessThan(
+            plan.steps.findIndex((step) => step.type === 'publishProjects')
+        )
+    })
+
+    it('validates the exact bounded UTF-8 bytes used for execution evidence', () => {
+        const bytes = new TextEncoder().encode(JSON.stringify(valid()))
+        const parsed = parseMmoommShadowPlanBytes(bytes, 'generated-plan.json')
+
+        expect(parsed).toEqual(validateMmoommShadowPlan(JSON.parse(new TextDecoder().decode(bytes)) as unknown))
+        expect(() => parseMmoommShadowPlanBytes(Uint8Array.of(0xff), 'generated-plan.json')).toThrow('plan is not valid UTF-8 JSON')
+    })
+
+    it('accepts typed object and enumeration references to earlier seed rows', () => {
+        const plan = valid()
+        expect(validateMmoommShadowPlan(plan).steps).toHaveLength(32)
+    })
+
+    it('rejects schemaVersion 1 plans that omit required domain authoring steps', () => {
+        const plan = valid()
+        const planWithoutDomainSteps = plan.steps
+            .filter((step) => step.type !== 'createDomainObjects' && step.type !== 'seedDomainRows')
+            .map((step, index, steps) => ({
+                id: step.id,
+                type: step.type,
+                ...(index === 0 ? {} : { dependsOn: [steps[index - 1]!.type] }),
+                params: step.params
+            }))
+        expect(() => validateMmoommShadowPlan({ ...plan, steps: planWithoutDomainSteps })).toThrow(
+            new RegExp(`expected exactly ${MMOOMM_SHADOW_PLAN_STEP_TYPES.length} ordered steps`, 'u')
+        )
+    })
+
+    it.each([
+        [
+            'unknown object fields',
+            (plan: ReturnType<typeof valid>) => {
+                const objects = params(plan, 'createDomainObjects').objects as Array<Record<string, unknown>>
+                objects[0].unexpected = true
+            }
+        ],
+        [
+            'unknown component fields',
+            (plan: ReturnType<typeof valid>) => {
+                const objects = params(plan, 'createDomainObjects').objects as Array<{
+                    components: Array<Record<string, unknown>>
+                }>
+                objects[0].components[0].unexpected = true
+            }
+        ],
+        [
+            'unknown row fields',
+            (plan: ReturnType<typeof valid>) => {
+                const rows = params(plan, 'seedDomainRows').rows as Array<Record<string, unknown>>
+                rows[0].unexpected = true
+            }
+        ],
+        [
+            'seed value with the wrong component type',
+            (plan: ReturnType<typeof valid>) => {
+                const rows = params(plan, 'seedDomainRows').rows as Array<{ data: Record<string, unknown> }>
+                rows[0].data.Code = 42
+            }
+        ],
+        [
+            'reference value whose target differs from its component',
+            (plan: ReturnType<typeof valid>) => {
+                const rows = params(plan, 'seedDomainRows').rows as Array<{ data: Record<string, unknown> }>
+                rows[1].data.Route = { $objectRef: { objectCodename: 'FlightWaypoint', key: 'later' } }
+            }
+        ],
+        [
+            'malformed nested object reference',
+            (plan: ReturnType<typeof valid>) => {
+                const rows = params(plan, 'seedDomainRows').rows as Array<{ data: Record<string, unknown> }>
+                rows[1].data.Destination = { $objectRef: { objectCodename: 'FlightRoute', key: 'home', extra: true } }
+            }
+        ],
+        [
+            'forward object reference',
+            (plan: ReturnType<typeof valid>) => {
+                const rows = params(plan, 'seedDomainRows').rows as Array<{
+                    objectCodename: string
+                    key: string
+                    data: Record<string, unknown>
+                }>
+                rows[1].data.Destination = { $objectRef: { objectCodename: 'FlightRoute', key: 'later' } }
+                rows.push({ objectCodename: 'FlightRoute', key: 'later', data: { Code: 'later' } })
+            }
+        ],
+        [
+            'duplicate keys for one object',
+            (plan: ReturnType<typeof valid>) => {
+                const rows = params(plan, 'seedDomainRows').rows as Array<Record<string, unknown>>
+                rows.push({ ...rows[0] })
+            }
+        ],
+        [
+            'duplicate domain object codenames',
+            (plan: ReturnType<typeof valid>) => {
+                const objects = params(plan, 'createDomainObjects').objects as Array<{ codename: string }>
+                objects[1].codename = objects[0].codename
+            }
+        ],
+        [
+            'domain object codename conflicts with an earlier planned object',
+            (plan: ReturnType<typeof valid>) => {
+                const objects = params(plan, 'createDomainObjects').objects as Array<{ codename: string }>
+                objects[0].codename = 'FlightWorld'
+            }
+        ],
+        [
+            'unknown component reference target',
+            (plan: ReturnType<typeof valid>) => {
+                const objects = params(plan, 'createDomainObjects').objects as Array<{
+                    components: Array<{ ref?: { codename: string } }>
+                }>
+                objects[0].components[1].ref!.codename = 'MissingRoute'
+            }
+        ]
+    ])('fails closed for %s', (_label, mutate) => {
+        const plan = valid()
+        mutate(plan)
+        expect(() => validateMmoommShadowPlan(plan)).toThrow(/Invalid MMOOMM shadow plan/)
     })
 
     it.each([
@@ -107,6 +242,22 @@ describe('MMOOMM shadow plan validation', () => {
         const bindings = params(plan, 'bindSceneScripts').bindings as Array<Record<string, unknown>>
         bindings.push({ ...bindings[0] })
         expect(() => validateMmoommShadowPlan(plan)).toThrow(/duplicate identities|must reference every planned identity exactly once/)
+    })
+
+    it('allows the same script sort order on different scene entities', () => {
+        expect(() =>
+            assertBindings(
+                {
+                    projectCodename: 'mmoomm_authoring',
+                    sceneCodename: 'main-scene',
+                    bindings: [
+                        { sceneEntityStableId: 'ship', scriptName: 'flightControl', attributeValues: {}, sortOrder: 0, enabled: true },
+                        { sceneEntityStableId: 'camera', scriptName: 'followCamera', attributeValues: {}, sortOrder: 0, enabled: true }
+                    ]
+                },
+                '$.steps[24].params'
+            )
+        ).not.toThrow()
     })
 
     it('rejects non-library modules in general scope before execution', () => {

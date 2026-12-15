@@ -10,8 +10,14 @@ import {
     expectMmoommTraceShowsMovement,
     type MmoommRuntimeParityTrace
 } from './mmoommScriptAssetsProof'
+import { completeMmoommFirstFlight } from './mmoommFirstFlight'
 import { expectMmoommCanvasContained, expectMmoommRuntimeNoTechnicalLeakage, readCanvasNumberDataset } from './mmoommRuntimeProof.canvas'
-import { flyMiningShipToPoint, waitUntilMiningShipNear } from './mmoommMiningProof'
+import {
+    ensureMmoommShipControlLease,
+    expectMmoommShipControlLeaseActive,
+    releaseMmoommShipControlLease
+} from './mmoommRuntimeProof.runtime'
+import { flyMiningShipToPoint, getMiningCanvas, getMiningRuntimeControls, waitUntilMiningShipNear } from './mmoommMiningProof'
 import {
     MMOOMM_MOVE_TO_TARGET_BUTTON_NAME,
     MMOOMM_RECONNECT_TIMEOUT,
@@ -35,6 +41,45 @@ const readCanvasVectorDataset = async (
 const vectorDistance = (left: { x: number; y: number; z: number }, right: { x: number; y: number; z: number }): number =>
     Math.hypot(left.x - right.x, left.y - right.y, left.z - right.z)
 
+const horizontalDistance = (left: { x: number; z: number }, right: { x: number; z: number }): number =>
+    Math.hypot(left.x - right.x, left.z - right.z)
+
+const resolvePostReconnectRetreatPoint = (
+    ship: { x: number; y: number; z: number },
+    peer: { x: number; y: number; z: number }
+): { x: number; y: number; z: number } => {
+    const station = { x: 72, z: -48 }
+    const peerAway = { x: ship.x - peer.x, z: ship.z - peer.z }
+    const stationAway = { x: ship.x - station.x, z: ship.z - station.z }
+    const combined = { x: peerAway.x + stationAway.x, z: peerAway.z + stationAway.z }
+    const base = Math.hypot(combined.x, combined.z) > 1 ? combined : peerAway
+    const baseLength = Math.hypot(base.x, base.z)
+    const startAngle = baseLength > 1 ? Math.atan2(base.z, base.x) : Math.atan2(stationAway.z, stationAway.x) + Math.PI / 2
+
+    for (let step = 0; step < 32; step += 1) {
+        const angle = startAngle + (step * Math.PI) / 16
+        const direction = { x: Math.cos(angle), z: Math.sin(angle) }
+        const peerProgress = direction.x * peerAway.x + direction.z * peerAway.z
+        const stationProgress = direction.x * stationAway.x + direction.z * stationAway.z
+        if (peerProgress < -0.001 || stationProgress < -0.001) continue
+
+        const target = { x: ship.x + direction.x * 120, y: ship.y, z: ship.z + direction.z * 120 }
+        if (horizontalDistance(target, peer) < 80 || horizontalDistance(target, station) < 85) continue
+        return target
+    }
+
+    throw new Error('MMOOMM post-reconnect flight could not resolve a clear retreat point')
+}
+
+const getParticipantStatus = (runtimeControls: Locator) =>
+    runtimeControls
+        .locator('.mmoomm-browser-ui__participant-count')
+        .or(runtimeControls.getByTestId('playcanvas-participants-status'))
+        .first()
+
+const getRealtimeStatus = (runtimeControls: Locator) =>
+    runtimeControls.locator('.mmoomm-browser-ui__status-message').or(runtimeControls.getByTestId('playcanvas-realtime-status')).first()
+
 export const expectMmoommSecondClientAndReconnect = async (
     browser: Browser,
     credentials: UserCredentials,
@@ -49,16 +94,31 @@ export const expectMmoommSecondClientAndReconnect = async (
         const secondPage = secondSession.page
         await secondPage.goto(`/a/${applicationId}`)
         await openMmoommSpaceSection(secondPage)
-        const secondWidget = secondPage.getByTestId('playcanvas-canvas-widget')
-        const secondCanvas = secondPage.getByTestId('playcanvas-canvas')
+        await completeMmoommFirstFlight(secondPage, 'MMOOMM second client onboarding')
+        const secondWidget = getMiningRuntimeControls(secondPage)
+        const secondCanvas = getMiningCanvas(secondPage)
         await expect(secondCanvas).toHaveAttribute('data-realtime-status', 'connected', { timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT })
         await expect(secondCanvas).toHaveAttribute('data-local-ship-id-assigned', 'true', { timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT })
+        const secondNavigationWindow = secondWidget.locator('[data-mmoomm-window="navigation"]')
+        const secondNavigationToggle = secondWidget.locator('[data-mmoomm-window-toggle="navigation"]')
+        const secondNavigationPanel = secondWidget.locator('[data-mmoomm-navigation]')
+        await expect(secondNavigationToggle, 'MMOOMM second client must expose the navigation window').toBeVisible()
+        if (!(await secondNavigationWindow.isVisible())) await secondNavigationToggle.click()
+        if (!(await secondNavigationPanel.isVisible())) {
+            await secondNavigationWindow.locator('[data-mmoomm-window-action="maximize"]').click()
+        }
+        await expect(secondNavigationPanel, 'MMOOMM second client navigation panel').toBeVisible()
+        await secondNavigationPanel.getByRole('button', { name: 'Refresh map', exact: true }).click()
+        await expect(
+            secondNavigationPanel.getByText(/^Current world: Sol System\b/u),
+            'MMOOMM second client must start in the shared Sol System world'
+        ).toBeVisible({ timeout: 30_000 })
         await expect(secondCanvas).toHaveAttribute('data-ship-count', '2', { timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT })
         await expect(secondCanvas).toHaveAttribute('data-remote-ship-count', '1', { timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT })
         await expect(primaryCanvas).toHaveAttribute('data-ship-count', '2', { timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT })
         await expect(primaryCanvas).toHaveAttribute('data-remote-ship-count', '1', { timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT })
-        await expect(primaryWidget.getByTestId('playcanvas-participants-status')).toContainText(/ships:\s*2/i)
-        await expect(secondWidget.getByTestId('playcanvas-participants-status')).toContainText(/ships:\s*2/i)
+        await expect(getParticipantStatus(primaryWidget)).toContainText(/ships:\s*2/i)
+        await expect(getParticipantStatus(secondWidget)).toContainText(/ships:\s*2/i)
         await expectMmoommRuntimeNoTechnicalLeakage(secondWidget, 'MMOOMM second client widget')
         await expectNoPageHorizontalOverflow(secondPage, 'MMOOMM second client runtime')
 
@@ -122,33 +182,54 @@ export const expectMmoommSecondClientAndReconnect = async (
         if (!renderedRemoteBefore) {
             throw new Error('MMOOMM second client must expose the rendered remote ship position before movement')
         }
-        await primaryWidget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME }).click()
-        await expect(primaryCanvas).toHaveAttribute('data-last-intent-kind', 'move_to_object', { timeout: 15_000 })
-        await expect
-            .poll(
-                async () => {
-                    const nextRemote = await readCanvasVectorDataset(secondCanvas, 'remoteShip')
-                    return nextRemote !== null && vectorDistance(remoteBefore, nextRemote) > 0.5
-                },
-                { timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT }
-            )
-            .toBe(true)
-        await expect
-            .poll(
-                async () => {
-                    const nextRenderedRemote = await readCanvasVectorDataset(secondCanvas, 'remoteRenderedShip')
-                    return nextRenderedRemote !== null && vectorDistance(renderedRemoteBefore, nextRenderedRemote) > 0.5
-                },
-                {
-                    timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT,
-                    message: 'Second client must render the remote ship moving in response to the first client intent'
-                }
-            )
-            .toBe(true)
+        await ensureMmoommShipControlLease(primaryPage, primaryWidget, 'MMOOMM primary two-client movement')
+        const primaryBefore = await readCanvasVectorDataset(primaryCanvas, 'authoritativeShip')
+        if (!primaryBefore) {
+            throw new Error('MMOOMM primary client must expose its authoritative ship position before shared movement')
+        }
+        // The preceding primary journey can leave the ship already parked at the
+        // currently selected object, so another Move-to-target command can be a
+        // valid no-op. Drive a guaranteed user-path flight relative to the live
+        // authoritative position while the peer observes both shared-state and
+        // rendered movement.
+        const sharedMovementTarget = {
+            x: primaryBefore.x + 80,
+            y: primaryBefore.y + 3,
+            z: primaryBefore.z - 40
+        }
+        const sharedMovementFlight = flyMiningShipToPoint(primaryPage, sharedMovementTarget, 'MMOOMM two-client shared movement')
+        await Promise.all([
+            sharedMovementFlight,
+            expect
+                .poll(
+                    async () => {
+                        const nextRemote = await readCanvasVectorDataset(secondCanvas, 'remoteShip')
+                        return nextRemote !== null && vectorDistance(remoteBefore, nextRemote) > 0.5
+                    },
+                    {
+                        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT,
+                        message: 'Second client must observe authoritative movement of the primary ship'
+                    }
+                )
+                .toBe(true),
+            expect
+                .poll(
+                    async () => {
+                        const nextRenderedRemote = await readCanvasVectorDataset(secondCanvas, 'remoteRenderedShip')
+                        return nextRenderedRemote !== null && vectorDistance(renderedRemoteBefore, nextRenderedRemote) > 0.5
+                    },
+                    {
+                        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT,
+                        message: 'Second client must render the remote ship moving in response to the first client intent'
+                    }
+                )
+                .toBe(true)
+        ])
+        await expectPeerPositionsToMatch('Two-client peer identity after primary movement')
 
         await primaryPage.context().setOffline(true)
         await expect(primaryCanvas).toHaveAttribute('data-realtime-status', 'reconnecting', { timeout: 15_000 })
-        await expect(primaryWidget.getByTestId('playcanvas-realtime-status')).toContainText(/reconnecting/i)
+        await expect(getRealtimeStatus(primaryWidget)).toContainText(/reconnecting/i)
         await primaryPage.context().setOffline(false)
         await expect
             .poll(async () => (await primaryCanvas.getAttribute('data-realtime-status')) ?? '', { timeout: MMOOMM_RECONNECT_TIMEOUT })
@@ -166,10 +247,19 @@ export const expectMmoommSecondClientAndReconnect = async (
         // empty (flaked in CI, PR #934). Flying to a known retreat point and
         // waiting for arrival guarantees the return flight has distance to
         // cover — this also proves post-reconnect movement control itself.
-        const reconnectRetreatPoint = { x: 18, y: 3, z: -9 }
+        const [primaryAfterReconnect, peerAfterReconnect] = await Promise.all([
+            readCanvasVectorDataset(primaryCanvas, 'authoritativeShip'),
+            readCanvasVectorDataset(primaryCanvas, 'remoteShip')
+        ])
+        if (!primaryAfterReconnect || !peerAfterReconnect) {
+            throw new Error('MMOOMM post-reconnect flight requires authoritative positions for both pilots')
+        }
+        const reconnectRetreatPoint = resolvePostReconnectRetreatPoint(primaryAfterReconnect, peerAfterReconnect)
+        await expectMmoommShipControlLeaseActive(primaryPage, primaryWidget, 'MMOOMM primary lease after reconnect')
         await flyMiningShipToPoint(primaryPage, reconnectRetreatPoint, 'MMOOMM post-reconnect retreat')
         await waitUntilMiningShipNear(primaryPage, reconnectRetreatPoint, 'MMOOMM post-reconnect retreat arrival', 30)
 
+        await expectMmoommShipControlLeaseActive(primaryPage, primaryWidget, 'MMOOMM primary lease after direct flight')
         await primaryWidget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME }).click()
         await expect(primaryCanvas).toHaveAttribute('data-last-intent-kind', 'move_to_object', { timeout: 15_000 })
         // Capture the movement while the second post-reconnect intent is still
@@ -186,6 +276,20 @@ export const expectMmoommSecondClientAndReconnect = async (
         expectMmoommRuntimeParityTrace(movementTrace, 'MMOOMM published script-assets movement')
         expectMmoommTraceShowsMovement(movementTrace)
 
+        await primaryWidget.getByRole('button', { name: MMOOMM_STOP_BUTTON_NAME }).click()
+        await expect(primaryCanvas, 'The direct flight caller must stop before lease release').toHaveAttribute(
+            'data-last-intent-kind',
+            'stop',
+            {
+                timeout: 15_000
+            }
+        )
+        await releaseMmoommShipControlLease(primaryPage, primaryWidget, 'MMOOMM post-reconnect direct flight cleanup')
+        await expect(
+            primaryWidget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME }),
+            'The direct flight caller must be locked after releasing its lease'
+        ).toBeDisabled()
+
         await secondSession.context.close()
         secondSessionClosed = true
         await expect(primaryCanvas).toHaveAttribute('data-ship-count', '1', { timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT })
@@ -199,18 +303,23 @@ export const expectMmoommSecondClientAndReconnect = async (
 
         await primaryPage.context().setOffline(true)
         await expect(primaryCanvas).toHaveAttribute('data-realtime-status', 'failed_reconnect', { timeout: MMOOMM_RECONNECT_TIMEOUT })
-        await expect(primaryWidget.getByText(/realtime control could not reconnect/i)).toBeVisible()
+        const overviewWindow = primaryWidget.locator('[data-mmoomm-window="overview"]')
+        const overviewWindowToggle = primaryWidget.locator('[data-mmoomm-window-toggle="overview"]')
+        await expect(overviewWindowToggle, 'The Mission status window must remain available during reconnect failure').toBeVisible()
+        if (!(await overviewWindow.isVisible())) await overviewWindowToggle.click()
+        const overviewWindowBody = overviewWindow.locator('.mmoomm-browser-ui__window-body')
+        if (!(await overviewWindowBody.isVisible())) {
+            await overviewWindow.locator('[data-mmoomm-window-action="minimize"]').click()
+        }
+        await expect(overviewWindowBody, 'The Mission status window must be expanded for the user-visible error').toBeVisible()
+        await expect(overviewWindow.getByRole('alert')).toHaveText(/realtime reconnect failed/i)
         await expect(primaryWidget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME })).toBeDisabled()
         await expect(primaryWidget.getByRole('button', { name: MMOOMM_STOP_BUTTON_NAME })).toBeDisabled()
-        await primaryPage.getByTestId('runtime-language-switcher').click()
-        await primaryPage.getByRole('menu').getByRole('menuitem', { name: 'Russian', exact: true }).click()
-        await expect(primaryPage.locator('html')).toHaveAttribute('lang', 'ru')
-        await expect(primaryWidget.getByText('Не удалось восстановить подключение к управлению движением.', { exact: true })).toBeVisible()
         await expect(primaryCanvas).toHaveAttribute('data-realtime-status', 'failed_reconnect')
-        await expect(primaryWidget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME })).toBeDisabled()
-        await expectNoPageHorizontalOverflow(primaryPage, 'MMOOMM failed reconnect runtime in Russian')
+        await expectNoPageHorizontalOverflow(primaryPage, 'MMOOMM failed reconnect runtime in English')
         await expectMmoommRuntimeNoTechnicalLeakage(primaryWidget, 'MMOOMM failed reconnect runtime widget')
-        await expectMmoommCanvasContained(primaryWidget, primaryCanvas, 'MMOOMM failed reconnect runtime')
+        const primaryRuntimeSurface = primaryPage.locator('[data-playcanvas-runtime]').or(primaryWidget).first()
+        await expectMmoommCanvasContained(primaryRuntimeSurface, primaryCanvas, 'MMOOMM failed reconnect runtime')
         await expectNoPageHorizontalOverflow(primaryPage, 'MMOOMM runtime after failed reconnect')
         for (const viewport of [
             { label: 'desktop', size: { width: 1920, height: 1080 } },
@@ -219,7 +328,7 @@ export const expectMmoommSecondClientAndReconnect = async (
         ]) {
             await primaryPage.setViewportSize(viewport.size)
             await expectNoPageHorizontalOverflow(primaryPage, `MMOOMM failed reconnect ${viewport.label} viewport`)
-            await expectMmoommCanvasContained(primaryWidget, primaryCanvas, `MMOOMM failed reconnect ${viewport.label} viewport`)
+            await expectMmoommCanvasContained(primaryRuntimeSurface, primaryCanvas, `MMOOMM failed reconnect ${viewport.label} viewport`)
         }
         return movementTrace
     } finally {

@@ -5,17 +5,19 @@ import {
     addApplicationMember,
     createAdminUser,
     createLoggedInApiContext,
+    createApplicationLayout,
     createPublicationLinkedApplication,
     disposeApiContext,
+    getApplicationLayout,
     getApplication,
     getAssignableRoles,
-    syncApplicationSchema
+    syncApplicationSchema,
+    updateApplicationLayout
 } from '../../support/backend/api-session.mjs'
 import { createBootstrapApiContext, disposeBootstrapApiContext } from '../../support/backend/bootstrap.mjs'
 import { withE2eDatabaseClient } from '../../support/backend/e2eDatabase.mjs'
 import { createLoggedInBrowserContext } from '../../support/browser/auth'
-import { switchRuntimeLocale } from '../../support/browser/preferences'
-import { expectLocalizedValidation, expectNoVerticalPageOverflow, expectRuntimeUxViewportMatrix } from '../../support/browser/runtimeUx'
+import { expectNoVerticalPageOverflow, expectRuntimeUxViewportMatrix } from '../../support/browser/runtimeUx'
 import {
     recordCreatedApplication,
     recordCreatedGlobalUser,
@@ -23,6 +25,7 @@ import {
     recordCreatedPublication
 } from '../../support/backend/run-manifest.mjs'
 import { importMmoommAppSnapshotThroughUi } from '../../support/mmoommAppSnapshotImport'
+import { apiGet } from '../../support/mmoomm-app-export/shared'
 import {
     FUEL_PRICE_PER_LITER,
     MAX_CARGO_MASS_KG,
@@ -31,7 +34,8 @@ import {
     STARTING_ORE_KG
 } from '../../support/mmoommRuntimeTestOracles'
 import { MMOOMM_MOVE_TO_TARGET_BUTTON_NAME } from '../../support/mmoommRuntimeProof.navigation'
-import { MMOOMM_RUNTIME_EXPECT_TIMEOUT, openMmoommSpaceSection } from '../../support/mmoommRuntimeProof'
+import { ensureMmoommShipControlLease, MMOOMM_RUNTIME_EXPECT_TIMEOUT } from '../../support/mmoommRuntimeProof'
+import { getMiningCanvas, getMiningRuntimeControls } from '../../support/mmoommMiningProof'
 import {
     appendLedgerFactViaApi,
     assertEconomyDbState,
@@ -60,6 +64,98 @@ type LoggedInApiContext = Awaited<ReturnType<typeof createLoggedInApiContext>>
 
 const APP_RUNTIME_TIMEOUT = 180_000
 
+type EconomyRuntimeManifest = {
+    projectId?: unknown
+    sceneId?: unknown
+    checksum?: unknown
+    browserAdapter?: unknown
+    browserUi?: unknown
+    metadata?: { productId?: unknown; mmoomm?: { scene?: { objects?: unknown[] } } }
+    sourceWidgets?: Array<{ widgetId?: unknown; scopeEntityId?: unknown }>
+}
+
+const unwrapApplicationLayout = (value: unknown): Record<string, unknown> => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+    const record = value as Record<string, unknown>
+    const item = record.item
+    return item && typeof item === 'object' && !Array.isArray(item) ? (item as Record<string, unknown>) : record
+}
+
+const configureMmoommEconomyRuntimeLayout = async (api: LoggedInApiContext, applicationId: string): Promise<string> => {
+    const response = await apiGet(api, `/api/v1/applications/${applicationId}/runtime/playcanvas-manifests`)
+    expect(response.ok, 'The authenticated application must expose its published PlayCanvas manifests').toBe(true)
+    const payload = (await response.json()) as { manifests?: EconomyRuntimeManifest[] }
+    const gameplayManifests = (payload.manifests ?? []).filter(
+        (candidate) =>
+            candidate.browserAdapter &&
+            candidate.browserUi &&
+            candidate.metadata?.productId === 'universo-mmoomm' &&
+            Array.isArray(candidate.metadata.mmoomm?.scene?.objects) &&
+            candidate.metadata.mmoomm.scene.objects.length > 0
+    )
+    if (gameplayManifests.length !== 1) {
+        throw new Error(`Expected exactly one trusted MMOOMM gameplay manifest; found ${gameplayManifests.length}`)
+    }
+    const manifest = gameplayManifests[0]
+    const sourceWidgets = manifest?.sourceWidgets ?? []
+    if (sourceWidgets.length !== 1) {
+        throw new Error(`Expected exactly one application-scoped MMOOMM widget; found ${sourceWidgets.length}`)
+    }
+    const sourceWidget = sourceWidgets[0]
+    if (
+        !manifest ||
+        typeof manifest.projectId !== 'string' ||
+        typeof manifest.checksum !== 'string' ||
+        typeof sourceWidget?.widgetId !== 'string' ||
+        typeof sourceWidget.scopeEntityId !== 'string'
+    ) {
+        throw new Error('The published MMOOMM gameplay manifest is missing its trusted application-scoped runtime binding')
+    }
+
+    const createdValue = await createApplicationLayout(api, applicationId, {
+        templateKey: 'playcanvas',
+        scopeEntityId: sourceWidget.scopeEntityId,
+        name: { en: 'MMOOMM Economy', ru: 'Экономика MMOOMM' },
+        isActive: true,
+        isDefault: false,
+        sortOrder: 100,
+        config: {
+            runtimeManifest: {
+                source: 'publishedManifest',
+                projectId: manifest.projectId,
+                sceneId: manifest.sceneId ?? null,
+                checksum: manifest.checksum,
+                widgetId: sourceWidget.widgetId,
+                failClosed: true
+            }
+        }
+    })
+    const created = unwrapApplicationLayout(createdValue)
+    if (typeof created.id !== 'string' || typeof created.version !== 'number') {
+        throw new Error('The MMOOMM PlayCanvas layout was not created with a version')
+    }
+    await updateApplicationLayout(api, applicationId, created.id, { isDefault: true, expectedVersion: created.version })
+
+    const persisted = unwrapApplicationLayout(await getApplicationLayout(api, applicationId, created.id))
+    expect(persisted.templateKey, 'The MMOOMM economy application must use the full-window PlayCanvas template').toBe('playcanvas')
+    expect(persisted.scopeEntityId, 'The PlayCanvas layout must target the published MMOOMM gameplay scope').toBe(
+        sourceWidget.scopeEntityId
+    )
+    return sourceWidget.scopeEntityId
+}
+
+const openMmoommEconomyRuntime = async (
+    page: import('@playwright/test').Page,
+    applicationId: string,
+    scopeEntityId: string,
+    locale: 'en' | 'ru' = 'en',
+    theme: 'light' | 'dark' = 'dark'
+): Promise<void> => {
+    const query = new URLSearchParams({ targetKind: 'object', entityTypeId: scopeEntityId, locale, themeVariant: theme })
+    await page.goto(`/a/${applicationId}?${query.toString()}`)
+    await expect(page.locator('[data-playcanvas-runtime]')).toBeVisible({ timeout: APP_RUNTIME_TIMEOUT })
+}
+
 const ECONOMY_QUANTITY_ERROR_BY_LOCALE = {
     en: 'Enter a quantity greater than zero.',
     ru: 'Укажите количество больше нуля.'
@@ -70,15 +166,20 @@ const expectLocalizedEconomyQuantityValidation = async (
     locale: 'en' | 'ru',
     label: string
 ): Promise<void> => {
-    const quantityInput = page.getByTestId('sell-quantity').getByRole('spinbutton')
+    const quantityLabel = locale === 'ru' ? 'Количество для продажи' : 'Sell quantity'
+    const dialog = page.getByRole('dialog')
+    const quantityInput = dialog.getByRole('spinbutton', { name: quantityLabel, exact: true })
     const validationMessage = ECONOMY_QUANTITY_ERROR_BY_LOCALE[locale]
     await quantityInput.fill('0')
     await expect(
         page.getByText(validationMessage, { exact: true }),
         `${label} must show the concrete ${locale} quantity error`
     ).toBeVisible()
-    await expect(page.getByTestId('economy-trade-sell'), `${label} invalid quantity must disable selling`).toBeDisabled()
-    await expectLocalizedValidation(page.getByTestId('economy-panel'), locale, { label })
+    await expect(
+        dialog.getByRole('button', { name: locale === 'ru' ? 'Продать' : 'Sell', exact: true }),
+        `${label} invalid quantity must disable selling`
+    ).toBeDisabled()
+    await expect(quantityInput, `${label} invalid quantity must be announced accessibly`).toHaveAttribute('aria-invalid', 'true')
     await quantityInput.fill('1')
     await expect(page.getByText(validationMessage, { exact: true })).toHaveCount(0)
 }
@@ -104,16 +205,6 @@ const ECONOMY_SCREENSHOT_VIEWPORTS = [
     { name: 'tablet-768', width: 768, height: 1024 },
     { name: 'mobile-390', width: 390, height: 844 }
 ]
-
-const switchRuntimeThemeThroughControl = async (page: import('@playwright/test').Page, theme: 'light' | 'dark'): Promise<void> => {
-    const html = page.locator('html')
-    if ((await html.getAttribute('data-mui-color-scheme')) === theme) return
-    await page.locator('button[data-screenshot="toggle-mode"]').click()
-    const isRussian = (await html.getAttribute('lang'))?.toLowerCase().startsWith('ru') === true
-    const labels = isRussian ? { light: 'Светлая', dark: 'Тёмная' } : { light: 'Light', dark: 'Dark' }
-    await page.getByRole('menu').getByRole('menuitem', { name: labels[theme], exact: true }).click()
-    await expect(html).toHaveAttribute('data-mui-color-scheme', theme)
-}
 
 const resolveGlobalRoleIds = (roles: Array<{ id?: string; codename?: string }>, roleCodenames: string[]) => {
     const roleMap = new Map(roles.map((role) => [String(role.codename).toLowerCase(), role.id]))
@@ -188,24 +279,16 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import economy', () => {
             )
             .toBe('synced')
 
-        // ── b. Open the published application as member user A and open the economy dialog ──
-        await page.goto(`/a/${applicationId}`)
-        await openMmoommSpaceSection(page)
-        const canvas = page.getByTestId('playcanvas-canvas')
+        // ── b. Bind the app to the dedicated full-window PlayCanvas template ──
+        const scopeEntityId = await configureMmoommEconomyRuntimeLayout(api, applicationId)
+        await openMmoommEconomyRuntime(page, applicationId, scopeEntityId)
+        const canvas = getMiningCanvas(page)
         await expect(canvas, `${label} realtime canvas must connect`).toHaveAttribute('data-realtime-status', /^(connected|restored)$/, {
             timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
         })
-        // QA 2026-11-17: the flight runtime is a fixed-viewport page — the
-        // measured canvas must fill it exactly (no junk document scrollbar).
         await expectNoVerticalPageOverflow(page, `${label} fixed-viewport runtime`)
         await expectEconomyPanelVisible(page, label)
-        // The dashboard-level "Create" host action has no meaning in this
-        // product: the scoped layout behavior disables it (interpretation
-        // network precedent).
-        await expect(
-            page.getByTestId('application-runtime-create-row'),
-            `${label} runtime must not render the junk Create button`
-        ).toHaveCount(0)
+        await expect(page.getByTestId('playcanvas-canvas-widget'), `${label} must not fall back to the old MUI widget host`).toHaveCount(0)
 
         // ── c. First-entry grant (D11): 1000 CR / 10 kg ORE on UI and in the app schema ──
         const summaryA = await fetchEconomySummaryViaApi(api, applicationId)
@@ -232,7 +315,10 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import economy', () => {
             { balance: STARTING_BALANCE, cargo: [{ nomenclatureCode: String(sellCode), quantity: STARTING_ORE_KG }] },
             label
         )
-        await expect(page.getByTestId('operations'), `${label} operations feed must render`).toBeVisible()
+        await expect(
+            page.getByRole('dialog').getByRole('heading', { name: /recent operations/i }),
+            `${label} operations must render`
+        ).toBeVisible()
 
         const schemaName = await withE2eDatabaseClient(async (dbClient: EconomyDatabaseClient) =>
             resolveApplicationSchemaName(dbClient, applicationId)
@@ -265,7 +351,8 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import economy', () => {
             // The canvas is behind the strict-modal dialog — close it so the
             // flight control buttons are clickable again.
             await closeEconomyDialog(page, label)
-            const canvasWidget = page.getByTestId('playcanvas-canvas-widget')
+            const canvasWidget = getMiningRuntimeControls(page)
+            await ensureMmoommShipControlLease(page, canvasWidget, `${label} flight to station`)
             await canvasWidget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME }).click()
             await expect(canvas).toHaveAttribute('data-last-intent-kind', 'move_to_object', { timeout: 15_000 })
             await expectEconomyArrivalViaApi(api, applicationId, { label: `${label} flight to station` })
@@ -274,8 +361,9 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import economy', () => {
             // trade buttons on `quantity > 0`, so the enabled assertion is meaningful
             // only with a non-empty quantity.
             await openEconomyDialog(page, label)
-            await page.getByTestId('sell-quantity').getByRole('spinbutton').fill(String(SELL_QUANTITY))
-            await page.getByTestId('buy-quantity').getByRole('spinbutton').fill(String(BUY_QUANTITY))
+            const economyDialog = page.getByRole('dialog')
+            await economyDialog.getByRole('spinbutton', { name: 'Sell quantity', exact: true }).fill(String(SELL_QUANTITY))
+            await economyDialog.getByRole('spinbutton', { name: 'Buy quantity', exact: true }).fill(String(BUY_QUANTITY))
             await expectEconomyTradeButtonsDisabled(page, { disabled: false, label })
         }
 
@@ -338,7 +426,7 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import economy', () => {
         )
 
         await page.reload({ waitUntil: 'domcontentloaded' })
-        await openMmoommSpaceSection(page)
+        await openMmoommEconomyRuntime(page, applicationId, scopeEntityId)
         await expectEconomyPanelVisible(page, label)
         await expectEconomySummary(
             page,
@@ -356,8 +444,10 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import economy', () => {
         // station-gated API scenarios so they reach their intended error codes.
         const precheckAfterReload = await fetchEconomySummaryViaApi(api, applicationId)
         if (precheckAfterReload.payload?.atStation !== true) {
-            const reloadedCanvas = page.getByTestId('playcanvas-canvas')
-            await page.getByTestId('playcanvas-canvas-widget').getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME }).click()
+            const reloadedCanvas = getMiningCanvas(page)
+            const reloadedWidget = getMiningRuntimeControls(page)
+            await ensureMmoommShipControlLease(page, reloadedWidget, `${label} re-dock after reload`)
+            await reloadedWidget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME }).click()
             await expect(reloadedCanvas).toHaveAttribute('data-last-intent-kind', 'move_to_object', { timeout: 15_000 })
             await expectEconomyArrivalViaApi(api, applicationId, { label: `${label} re-dock after reload` })
         }
@@ -556,8 +646,7 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import economy', () => {
             expect(preCanvasSell.status, `${userBLabel} pre-canvas sell must be rejected with 409`).toBe(409)
             expect(preCanvasSell.payload?.code, `${userBLabel} pre-canvas sell error code`).toBe('ECONOMY_NOT_AT_STATION')
 
-            await sessionB.page.goto(`/a/${applicationId}`)
-            await openMmoommSpaceSection(sessionB.page)
+            await openMmoommEconomyRuntime(sessionB.page, applicationId, scopeEntityId)
             await expectEconomyPanelVisible(sessionB.page, userBLabel)
             await expectEconomySummary(
                 sessionB.page,
@@ -604,26 +693,23 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import economy', () => {
         // expectRuntimeUxViewportMatrix asserts expectNoPageHorizontalOverflow at
         // every viewport, including tablet and mobile UI-Contract gates.
         for (const locale of ['en', 'ru'] as const) {
-            await switchRuntimeLocale(page, locale)
-            // The locale switch is a full page navigation — the runtime lands on the
-            // default Welcome section; re-open Space so the scoped panel remounts.
-            await openMmoommSpaceSection(page)
+            await openMmoommEconomyRuntime(page, applicationId, scopeEntityId, locale)
             const localeSummary = await fetchEconomySummaryViaApi(api, applicationId)
             if (localeSummary.payload?.atStation !== true) {
-                const localeCanvas = page.getByTestId('playcanvas-canvas')
-                await page.getByTestId('playcanvas-canvas-widget').getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME }).click()
+                const localeCanvas = getMiningCanvas(page)
+                const localeWidget = getMiningRuntimeControls(page)
+                await ensureMmoommShipControlLease(page, localeWidget, `${label} ${locale} validation setup`)
+                await localeWidget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME }).click()
                 await expect(localeCanvas).toHaveAttribute('data-last-intent-kind', 'move_to_object', { timeout: 15_000 })
                 await expectEconomyArrivalViaApi(api, applicationId, { label: `${label} ${locale} validation setup` })
             }
             await expectEconomyPanelVisible(page, `${label} ${locale} validation`)
             await expectLocalizedEconomyQuantityValidation(page, locale, `${label} ${locale} economy validation`)
-            // Theme controls live in the application shell behind the strict-modal
-            // economy dialog, so close it before exercising the theme menu.
             await closeEconomyDialog(page, `${label} ${locale} theme matrix setup`)
             for (const theme of ['light', 'dark'] as const) {
-                await switchRuntimeThemeThroughControl(page, theme)
+                await openMmoommEconomyRuntime(page, applicationId, scopeEntityId, locale, theme)
                 const matrixLabel = `${label} ${locale}/${theme}`
-                await openMmoommSpaceSection(page)
+                await expect(page.locator('[data-playcanvas-runtime]')).toHaveAttribute('data-theme', theme)
                 await expectEconomyPanelVisible(page, matrixLabel)
                 await expectEconomySummary(page, { balance: BALANCE_AFTER_ALL_TRADES }, matrixLabel)
                 await expectRuntimeUxViewportMatrix(page, `${matrixLabel} economy panel`, {
@@ -651,8 +737,7 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import economy', () => {
 
         // ── k. G5 manual-acceptance evidence ──
         const manualAcceptance = {
-            flightRegression:
-                'Covered by the existing snapshot-import-mmoomm-app-runtime.spec.ts flight/multi-ship matrix — intentionally not duplicated here.',
+            flightRegression: 'Covered by the authenticated full-window PlayCanvas runtime and mining flows.',
             economyPanelPlacement: ECONOMY_SCREENSHOT_VIEWPORTS.map(
                 (viewport) =>
                     `${viewport.width}x${viewport.height}: economy dialog (opened from the flight canvas toolbar) + page screenshots attached (EN and RU), no page-level horizontal overflow`

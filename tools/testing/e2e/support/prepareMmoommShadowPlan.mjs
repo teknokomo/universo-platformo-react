@@ -20,7 +20,7 @@ execFileSync('pnpm', ['build'], { cwd: productRoot, stdio: 'inherit' })
 fs.mkdirSync(path.dirname(outputPath), { recursive: true })
 execFileSync(
     'node',
-    [path.join(productRoot, 'tools', 'bundle', 'generate.mjs'), '--plan-only', '--root', productRoot, '--out', outputPath],
+    [path.join(productRoot, 'tools', 'bundle', 'generator-cli.mjs'), '--plan-only', '--root', productRoot, '--out', outputPath],
     {
         cwd: repoRoot,
         env: {
@@ -33,8 +33,8 @@ execFileSync(
 )
 
 const plan = JSON.parse(fs.readFileSync(outputPath, 'utf8'))
-if (plan?.product !== 'universo-mmoomm' || !Array.isArray(plan.steps) || plan.steps.length !== 30) {
-    throw new Error('MMOOMM product CLI did not emit the expected self-contained 30-step plan')
+if (plan?.product !== 'universo-mmoomm' || !Array.isArray(plan.steps) || plan.steps.length !== 32) {
+    throw new Error('MMOOMM product CLI did not emit the expected self-contained 32-step plan')
 }
 execFileSync(
     'pnpm',

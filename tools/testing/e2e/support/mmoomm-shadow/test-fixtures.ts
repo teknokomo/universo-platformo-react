@@ -24,7 +24,7 @@ export const createValidShadowPlanFixture = (): MmoommShadowPlan => {
         editor: 'v2.30.4',
         editorBuildLockHash: `sha256:${'b'.repeat(64)}`,
         runtimeEngine: '2.21.4',
-        colyseusProtocol: 1
+        colyseusProtocol: 2
     }
     const params: Record<MmoommShadowPlanStep['type'], Record<string, unknown>> = {
         deleteCanonicalMmoommMetahubs: {
@@ -44,7 +44,7 @@ export const createValidShadowPlanFixture = (): MmoommShadowPlan => {
                     packageName: '@universo-react/playcanvas-editor-frontend',
                     version: '0.1.0',
                     target: null,
-                    upstreamVersion: 'v2.30.4-vendor'
+                    upstreamVersion: '2.30.4'
                 },
                 {
                     label: 'PlayCanvas Engine',
@@ -438,6 +438,30 @@ export const createValidShadowPlanFixture = (): MmoommShadowPlan => {
                 ]
             }
         },
+        createDomainObjects: {
+            objects: [
+                {
+                    codename: 'FlightRoute',
+                    name: localized('Flight Route', 'Маршрут полёта'),
+                    components: [
+                        { codename: 'Code', dataType: 'STRING', required: true },
+                        { codename: 'Destination', dataType: 'REF', ref: { kind: 'object', codename: 'FlightRoute' } },
+                        { codename: 'Movement', dataType: 'REF', ref: { kind: 'enumeration', codename: 'MovementCommands' } },
+                        { codename: 'Speed', dataType: 'NUMBER', scale: 2 },
+                        { codename: 'Active', dataType: 'BOOLEAN' },
+                        { codename: 'StartedAt', dataType: 'DATE' }
+                    ]
+                },
+                {
+                    codename: 'FlightWaypoint',
+                    name: localized('Flight Waypoint', 'Путевая точка'),
+                    components: [
+                        { codename: 'Code', dataType: 'STRING', required: true },
+                        { codename: 'Route', dataType: 'REF', required: true, ref: { kind: 'object', codename: 'FlightRoute' } }
+                    ]
+                }
+            ]
+        },
         seedAsteroidRows: {
             objectCodename: 'Asteroid',
             rows: [1, 2, 3, 4, 5].map((index) => ({
@@ -455,6 +479,41 @@ export const createValidShadowPlanFixture = (): MmoommShadowPlan => {
                 ChunkMinKg: 0.8,
                 ChunkMaxKg: 3.2
             }))
+        },
+        seedDomainRows: {
+            rows: [
+                {
+                    objectCodename: 'FlightRoute',
+                    key: 'home',
+                    data: {
+                        Code: 'home',
+                        Movement: { enumerationCodename: 'MovementCommands', valueCodename: 'Stop' },
+                        Speed: 0,
+                        Active: true,
+                        StartedAt: '2026-12-05'
+                    }
+                },
+                {
+                    objectCodename: 'FlightRoute',
+                    key: 'relay',
+                    data: {
+                        Code: 'relay',
+                        Destination: { $objectRef: { objectCodename: 'FlightRoute', key: 'home' } },
+                        Movement: { enumerationCodename: 'MovementCommands', valueCodename: 'MoveToPoint' },
+                        Speed: 120.5,
+                        Active: true,
+                        StartedAt: '2026-12-05'
+                    }
+                },
+                {
+                    objectCodename: 'FlightWaypoint',
+                    key: 'home',
+                    data: {
+                        Code: 'home',
+                        Route: { $objectRef: { objectCodename: 'FlightRoute', key: 'relay' } }
+                    }
+                }
+            ]
         },
         authorScripts: {
             projectCodename: 'mmoomm_authoring',

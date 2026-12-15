@@ -224,17 +224,18 @@ export const assertBindings = (params: JsonRecord, path: string): void => {
     text(params.sceneCodename, `${path}.sceneCodename`, { pattern: CODENAME_PATTERN })
     const bindings = array(params.bindings, `${path}.bindings`, true)
     const names: string[] = []
-    const sortOrders: number[] = []
+    const entitySortOrders: string[] = []
     bindings.forEach((entry, index) => {
         const itemPath = `${path}.bindings[${index}]`
         const item = record(entry, itemPath)
         assertKeys(item, itemPath, ['sceneEntityStableId', 'scriptName', 'attributeValues', 'sortOrder', 'enabled'])
-        text(item.sceneEntityStableId, `${itemPath}.sceneEntityStableId`, { max: 256 })
+        const sceneEntityStableId = text(item.sceneEntityStableId, `${itemPath}.sceneEntityStableId`, { max: 256 })
         names.push(text(item.scriptName, `${itemPath}.scriptName`, { pattern: SCRIPT_NAME_PATTERN }))
         record(item.attributeValues, `${itemPath}.attributeValues`)
-        sortOrders.push(integer(item.sortOrder, `${itemPath}.sortOrder`, 0, 10_000))
+        const sortOrder = integer(item.sortOrder, `${itemPath}.sortOrder`, 0, 10_000)
+        entitySortOrders.push(`${sceneEntityStableId}:${sortOrder}`)
         boolean(item.enabled, `${itemPath}.enabled`)
     })
     unique(names, `${path}.bindings.scriptName`)
-    unique(sortOrders.map(String), `${path}.bindings.sortOrder`)
+    unique(entitySortOrders, `${path}.bindings.sceneEntityStableId+sortOrder`)
 }

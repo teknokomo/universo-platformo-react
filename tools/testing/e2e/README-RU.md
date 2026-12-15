@@ -349,7 +349,7 @@ pnpm run build:e2e
 node tools/testing/e2e/run-playwright-suite.mjs --project chromium --grep "imported MMOOMM app snapshot economy"
 ```
 
-Стандартный runtime gate MMOOMM `test:e2e:mmoomm-app-runtime:local-supabase` фильтрует по `imported MMOOMM app snapshot`, что совпадает и с этой спецификацией, поэтому gate запускает экономический сценарий вместе с PlayCanvas-проверкой runtime. Сценарий зависит от экономики, созданной продуктовым shadow-планом; перегенерируйте канонический fixture через `test:e2e:mmoomm-shadow-generator:local-supabase` (с промоцией через `UPDATE_MMOOMM_APP_FIXTURE=1`) и никогда не правьте fixture вручную.
+Команда runtime gate MMOOMM `test:e2e:mmoomm-app-runtime:local-supabase` запускает проверку авторизованного полноэкранного интерфейса PlayCanvas. Интеграционный rollback также использует эту актуальную проверку runtime. Полный gate MMOOMM запускает сценарий ZIP-комплекта из продуктового каталога, экономику, PlayCanvas mining, полноэкранный runtime и Editor round-trip. Сценарий комплекта создаёт набор из 20+ приложений, запрашивает ZIP-экспорт, проверяет его digest, затем выполняет inspect, preview и явный импорт всего набора в новую цель; скриншот результата сохраняется вместе с артефактом прогона. Этот сценарий реализован в исходниках, но его выполнение ещё не подтверждено. Остальные UI-проверки используют fixture из продуктового shadow-плана; перегенерируйте канонический fixture через `test:e2e:mmoomm-shadow-generator:local-supabase` (с промоцией через `UPDATE_MMOOMM_APP_FIXTURE=1`) и никогда не правьте fixture вручную. Устаревшие проверки runtime и снимки MUI исключены из текущих acceptance gate.
 
 ### Доступные генераторы
 
