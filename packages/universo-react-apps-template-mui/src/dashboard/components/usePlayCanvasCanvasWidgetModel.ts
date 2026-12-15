@@ -116,7 +116,7 @@ const toRuntimeProjection = (
         controlledObjectId:
             normalized.scene?.controlledObjectId && sceneObjects.some((object) => object.id === normalized.scene?.controlledObjectId)
                 ? normalized.scene.controlledObjectId
-                : sceneObjects[0]?.id ?? 'controlled',
+                : undefined,
         ...(normalized.scene?.targetObjectId ? { targetObjectId: normalized.scene.targetObjectId } : {}),
         sceneAvailable: sceneObjects.length > 0,
         productConfiguration: null,

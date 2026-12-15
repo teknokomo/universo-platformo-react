@@ -521,6 +521,62 @@ describe('PlayCanvasCanvasWidget', () => {
         expect(screen.queryByText('The published 3D product runtime is unavailable or incompatible.')).not.toBeInTheDocument()
     })
 
+    it('preserves the widget controlled object when the product projection omits one', async () => {
+        const descriptor = {
+            adapterAbiVersion: BROWSER_ADAPTER_ABI_VERSION,
+            productId: 'universo-mmoomm',
+            productVersion: '0.1.0',
+            protocolVersion: 2,
+            schemaFingerprint: 'mmoomm:schema-v1',
+            artifactHash: 'a'.repeat(64)
+        }
+        const productAdapter = {
+            descriptor: {
+                adapterAbiVersion: descriptor.adapterAbiVersion,
+                productId: descriptor.productId,
+                productVersion: descriptor.productVersion,
+                protocolVersion: descriptor.protocolVersion,
+                schemaFingerprint: descriptor.schemaFingerprint
+            },
+            projectRuntimeConfiguration: vi.fn(() => ({
+                sceneObjects: [
+                    { id: 'station', position: { x: 0, y: 0, z: 0 }, scale: { x: 1, y: 1, z: 1 } },
+                    { id: 'ship', position: { x: 1, y: 0, z: 0 }, scale: { x: 1, y: 1, z: 1 } }
+                ],
+                sceneAvailable: true,
+                productConfiguration: null,
+                attachManifestScripts: false,
+                realtimeEnabled: false
+            })),
+            createHostAdapter: vi.fn(() => createFakeProductAdapter())
+        }
+        const bytes = new ArrayBuffer(8)
+        runtimeMocks.loadBrowserProductAdapter.mockResolvedValue(productAdapter)
+        apiMocks.fetchRuntimePlayCanvasBrowserAdapter.mockResolvedValue(bytes)
+        apiMocks.fetchRuntimePlayCanvasManifests.mockResolvedValue({
+            manifests: [
+                {
+                    schemaVersion: '1',
+                    projectId: manifestBinding.projectId,
+                    sceneId: manifestBinding.sceneId,
+                    checksum: manifestBinding.checksum,
+                    metadata: { mmoomm: { scene: { objects: [{ id: 'station' }, { id: 'ship' }] } } },
+                    browserAdapter: descriptor,
+                    assets: [],
+                    scripts: []
+                }
+            ]
+        })
+
+        renderWidget(
+            { runtimeManifest: manifestBinding, scene: { controlledObjectId: 'ship' } },
+            { applicationId: 'app-1', runtimeAccessMode: 'public' }
+        )
+
+        await waitFor(() => expect(productAdapter.createHostAdapter).toHaveBeenCalledOnce())
+        expect(productAdapter.createHostAdapter).toHaveBeenCalledWith(expect.objectContaining({ controlledObjectId: 'ship' }))
+    })
+
     it('waits for a stale cached manifest to refresh before requesting its product adapter', async () => {
         stubEmptyRuntimeModules()
         const cachedDescriptor = {
