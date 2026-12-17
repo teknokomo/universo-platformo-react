@@ -46,8 +46,8 @@ test('MMOOMM normal startup builds both repositories and starts with the trusted
         runCommand: async (command, args, options) => {
             commands.push({ command, args, ...options })
         },
-        loadAdapterEnvironment: async ({ repoRoot, productRoot }) => {
-            events.push(`adapter:${repoRoot}:${productRoot}`)
+        loadAdapterEnvironment: async ({ repoRoot, productRoot, requireGitProvenance }) => {
+            events.push({ repoRoot, productRoot, requireGitProvenance })
             return adapterEnvironment
         },
         onStep: () => {}
@@ -63,13 +63,14 @@ test('MMOOMM normal startup builds both repositories and starts with the trusted
             ['/platformo', 'start']
         ]
     )
-    assert.deepEqual(events, ['adapter:/platformo:/mmoomm'])
+    assert.deepEqual(events, [{ repoRoot: '/platformo', productRoot: '/mmoomm', requireGitProvenance: true }])
     assert.equal(commands.at(-1).environment._FORCE_DATABASE_RESET, undefined)
     assert.equal(commands.at(-1).environment.PRODUCT_RUNTIME_ADAPTER_PACKAGE, adapterEnvironment.PRODUCT_RUNTIME_ADAPTER_PACKAGE)
 })
 
 test('MMOOMM clean startup uses frozen installs and enables database reset at final start only', async () => {
     const commands = []
+    const adapterLoads = []
 
     await runMmoommLocalSupabase({
         args: ['--clean', '--reset-database'],
@@ -79,7 +80,10 @@ test('MMOOMM clean startup uses frozen installs and enables database reset at fi
         runCommand: async (command, args, options) => {
             commands.push({ command, args, ...options })
         },
-        loadAdapterEnvironment: async () => ({}),
+        loadAdapterEnvironment: async (options) => {
+            adapterLoads.push(options)
+            return {}
+        },
         onStep: () => {}
     })
 
@@ -93,4 +97,5 @@ test('MMOOMM clean startup uses frozen installs and enables database reset at fi
     )
     assert.equal(commands.at(-1).environment._FORCE_DATABASE_RESET, 'true')
     assert.equal(commands.at(-2).environment._FORCE_DATABASE_RESET, undefined)
+    assert.deepEqual(adapterLoads, [{ repoRoot: '/platformo', productRoot: '/mmoomm', requireGitProvenance: true }])
 })

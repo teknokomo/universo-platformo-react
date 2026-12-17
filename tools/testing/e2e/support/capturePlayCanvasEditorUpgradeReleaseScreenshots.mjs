@@ -7,7 +7,7 @@
 // editor-workspace trio). This runner:
 //   1. Runs ONLY the generators spec
 //      (tools/testing/e2e/specs/generators/playcanvas-editor-upgrade-release-screenshots.spec.ts,
-//      grep "playcanvas editor upgrade release screenshots") through the
+//      grep "mmoomm playcanvas editor upgrade release screenshots") through the
 //      documented e2e suite runner, so servers/auth/storage state follow the
 //      standard local-Supabase flow.
 //   2. Reads the per-capture evidence file written by the spec.
@@ -32,7 +32,7 @@ const provenanceRelative = 'tools/docs/playcanvas-editor-upgrade-screenshot-prov
 const evidenceRelative = 'tools/testing/e2e/.artifacts/playcanvas-editor-upgrade-release-evidence.json'
 const releaseGeneratorRelative = 'tools/testing/e2e/specs/generators/playcanvas-editor-upgrade-release-screenshots.spec.ts'
 const suiteRunnerRelative = 'tools/testing/e2e/run-playwright-suite.mjs'
-const grepPattern = 'playcanvas editor upgrade release screenshots'
+const grepPattern = 'mmoomm playcanvas editor upgrade release screenshots'
 
 const sha256 = (buffer) => createHash('sha256').update(buffer).digest('hex')
 
@@ -150,9 +150,9 @@ provenance.release = {
     viewport: { name: 'release-desktop', width: 1920, height: 1080 },
     deviceScaleFactor: 1,
     notes: [
-        'Release-evidence assets are captured from the real booted platform (metahub packages registry, published MMOOMM application runtime) through the generators Playwright project at a fixed 1920x1080 desktop viewport with deviceScaleFactor 1.',
-        'EN and RU are both captured honestly: the app UI is switched per locale through browser language preferences before each capture pass, so RU frames show genuinely localized chrome.',
-        'The WebGL2-unavailable frames use a fresh browser context whose HTMLCanvasElement.prototype.getContext returns null for "webgl2", so the widget renders its localized terminal alert.',
+        'Release-evidence assets are captured from the real booted platform (metahub packages registry and the published MMOOMM full-window PlayCanvas runtime) through the generators Playwright project at a fixed 1920x1080 desktop viewport with deviceScaleFactor 1.',
+        'EN and RU are both captured honestly: the app UI is switched per locale through browser language preferences and the runtime route before each capture pass, so RU frames show genuinely localized chrome.',
+        'The WebGL2-unavailable frames use a fresh browser context whose HTMLCanvasElement.prototype.getContext returns null for "webgl2", so the full-window runtime shows its localized terminal status.',
         'Skipped captures are recorded as pending entries without files on disk; the drift checker fails if a file appears at such a path.'
     ]
 }

@@ -15,7 +15,7 @@ import {
 import { recordCreatedApplication, recordCreatedMetahub, recordCreatedPublication } from '../../support/backend/run-manifest.mjs'
 import { repoRoot, storageStatePath } from '../../support/env/load-e2e-env.mjs'
 import { importMmoommAppSnapshotThroughUi } from '../../support/mmoommAppSnapshotImport'
-import { expectMmoommCanvasPainted, MMOOMM_RUNTIME_EXPECT_TIMEOUT, openMmoommSpaceSection } from '../../support/mmoommRuntimeProof'
+import { createMmoommFullWindowApplicationLayout, expectMmoommFullWindowRuntimeReady } from '../../support/mmoommPlayCanvasRuntimeProof'
 
 type ApiContext = Awaited<ReturnType<typeof createLoggedInApiContext>>
 type Locale = 'en' | 'ru'
@@ -24,8 +24,7 @@ const DOCS_VIEWPORT = { width: 1920, height: 1080 } as const
 const DEVICE_SCALE_FACTOR = 1 as const
 const APP_RUNTIME_TIMEOUT = 180_000
 const SKELETON_ATTEMPTS = 2
-const SKELETON_ROUTE_DELAY_MS = 2_500
-const SKELETON_CHUNK_GLOB = '**/PlayCanvasCanvasWidget-*.js'
+const RUNTIME_MANIFEST_ROUTE_DELAY_MS = 2_500
 const SKELETON_VISIBLE_TIMEOUT = 5_000
 
 const releaseAssetRelativeDirs: Record<Locale, string> = {
@@ -50,10 +49,10 @@ const LOCALIZED_TEXT: Record<string, Record<Locale, string>> = {
     connectedCount: { en: '4 connected', ru: 'Подключено: 4' },
     statusConnected: { en: 'Connected', ru: 'Подключён' },
     webglUnavailable: {
-        en: '3D rendering is not available on this device or browser.',
-        ru: '3D-рендеринг недоступен на этом устройстве или в браузере.'
+        en: '3D rendering is unavailable in this browser.',
+        ru: 'В этом браузере недоступен 3D-рендеринг.'
     },
-    skeletonLoading: { en: 'Loading 3D scene...', ru: 'Загрузка 3D-сцены...' }
+    skeletonLoading: { en: 'Loading the 3D application…', ru: 'Загрузка 3D-приложения…' }
 }
 
 const PACKAGE_ROW_NAMES: Array<Record<Locale, RegExp>> = [
@@ -63,8 +62,6 @@ const PACKAGE_ROW_NAMES: Array<Record<Locale, RegExp>> = [
     { en: /PlayCanvas Engine/, ru: /PlayCanvas Engine/ }
 ]
 
-const WELCOME_HEADING = /(Welcome to Universo MMOOMM|Добро пожаловать)/i
-const REALTIME_CONNECTED_TEXT = /Realtime (connected|restored|подключён|восстановлен)/i
 const ID_LIKE_PATH_SEGMENT = /\/(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|[0-9a-f]{32})(?=\/|$|\?)/gi
 
 type CaptureStatus = 'captured' | 'skipped'
@@ -145,39 +142,22 @@ async function captureViewportScreenshot(page: Page, locale: Locale, id: string,
 
 async function expectPublishedAppWorkspaceReady(page: Page, applicationId: string): Promise<void> {
     await page.goto(`/a/${applicationId}`)
-    const welcomePageLink = page.getByRole('link', { name: /^(Welcome|Добро пожаловать)$/i })
-    await expect(welcomePageLink).toBeVisible({ timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT })
-    await welcomePageLink.click()
-    await page.waitForURL(
-        (url) => url.searchParams.get('targetKind') === 'page' && url.searchParams.get('entityTypeCodename') === 'WelcomePage',
-        { timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT }
-    )
-    await expect(page.getByRole('heading', { name: WELCOME_HEADING })).toBeVisible({
-        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+    await expect(
+        page.locator('[data-playcanvas-runtime]'),
+        'The published MMOOMM app must open its full-window PlayCanvas host'
+    ).toBeVisible({
+        timeout: APP_RUNTIME_TIMEOUT
     })
+    await expect(page.locator('[class^="Mui"], [class*=" Mui"]')).toHaveCount(0)
     await expect(page.getByTestId('playcanvas-canvas-widget')).toHaveCount(0)
 }
 
-async function expectPublishedAppRuntimeConnected(page: Page): Promise<{ widget: ReturnType<Page['getByTestId']> }> {
-    await openMmoommSpaceSection(page)
-    const widget = page.getByTestId('playcanvas-canvas-widget')
-    await expect(widget).toBeVisible({ timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT })
-    const canvas = page.getByTestId('playcanvas-canvas')
-    await expect(canvas).toBeVisible({ timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT })
-    await expect(canvas).toHaveAttribute('data-runtime-module-executed', 'not_required', {
-        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+async function expectPublishedAppRuntimeConnected(page: Page, locale: Locale, applicationId: string) {
+    return expectMmoommFullWindowRuntimeReady(page, applicationId, {
+        locale,
+        theme: 'light',
+        label: `Published MMOOMM full-window PlayCanvas runtime ${locale}`
     })
-    await expect(canvas).toHaveAttribute('data-scripts-loaded', 'true', {
-        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
-    })
-    await expect(widget.getByTestId('playcanvas-realtime-status')).toContainText(REALTIME_CONNECTED_TEXT, {
-        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
-    })
-    await expect(canvas).toHaveAttribute('data-realtime-status', /connected|restored/, {
-        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
-    })
-    await expectMmoommCanvasPainted(page, canvas)
-    return { widget }
 }
 
 async function capturePackagesRegistry(page: Page, locale: Locale, metahubId: string): Promise<void> {
@@ -210,7 +190,7 @@ async function capturePackagesRegistry(page: Page, locale: Locale, metahubId: st
 async function captureCanvasRuntime(page: Page, locale: Locale, applicationId: string): Promise<void> {
     await page.setViewportSize(DOCS_VIEWPORT)
     await expectPublishedAppWorkspaceReady(page, applicationId)
-    await expectPublishedAppRuntimeConnected(page)
+    await expectPublishedAppRuntimeConnected(page, locale, applicationId)
     await expectNoPageHorizontalOverflow(page, `canvas runtime ${locale}`)
 
     await page.evaluate(() => document.fonts.ready)
@@ -250,12 +230,14 @@ async function captureWebgl2Unavailable(browser: Browser, locale: Locale, applic
 
     try {
         await expectPublishedAppWorkspaceReady(page, applicationId)
-        await openMmoommSpaceSection(page)
-        const widget = page.getByTestId('playcanvas-canvas-widget')
-        await expect(widget).toBeVisible({ timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT })
-        await expect(widget.getByText(localized(locale, 'webglUnavailable'))).toBeVisible({
-            timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+        await page.goto(`/a/${applicationId}?locale=${locale}&themeVariant=light`)
+        const runtime = page.locator('[data-playcanvas-runtime]')
+        await expect(runtime, `WebGL2 unavailable ${locale} must retain the PlayCanvas runtime surface`).toBeVisible({
+            timeout: APP_RUNTIME_TIMEOUT
         })
+        await expect(runtime.locator('[data-slot="status"]')).toContainText(localized(locale, 'webglUnavailable'))
+        await expect(page.locator('[class^="Mui"], [class*=" Mui"]')).toHaveCount(0)
+        await expect(page.getByTestId('playcanvas-canvas-widget')).toHaveCount(0)
         await expectNoPageHorizontalOverflow(page, `webgl2 unavailable ${locale}`)
 
         await captureViewportScreenshot(page, locale, 'canvas-webgl2-unavailable', 'canvas-webgl2-unavailable.png')
@@ -270,19 +252,22 @@ async function captureLoadingSkeletonOnce(
     applicationId: string
 ): Promise<{ context: BrowserContext; page: Page }> {
     const { context, page } = await withIsolatedContext(browser, locale, async (context) => {
-        await context.route(SKELETON_CHUNK_GLOB, async (route) => {
-            await new Promise((resolve) => setTimeout(resolve, SKELETON_ROUTE_DELAY_MS))
+        await context.route(`**/api/v1/applications/${applicationId}/runtime/playcanvas-manifests`, async (route) => {
+            await new Promise((resolve) => setTimeout(resolve, RUNTIME_MANIFEST_ROUTE_DELAY_MS))
             await route.continue()
         })
     })
 
     try {
         await expectPublishedAppWorkspaceReady(page, applicationId)
-        await openMmoommSpaceSection(page)
-        // The lazy chunk carries the playcanvas-canvas-widget test id, so the
-        // Suspense fallback is identified by its localized loading status role.
-        const skeleton = page.getByRole('status', { name: localized(locale, 'skeletonLoading'), exact: true })
-        await expect(skeleton).toBeVisible({ timeout: SKELETON_VISIBLE_TIMEOUT })
+        await page.goto(`/a/${applicationId}?locale=${locale}&themeVariant=light`)
+        const runtime = page.locator('[data-playcanvas-runtime]')
+        await expect(runtime, `The ${locale} PlayCanvas runtime shell must render before the product UI`).toBeVisible({
+            timeout: APP_RUNTIME_TIMEOUT
+        })
+        const loadingStatus = runtime.locator('[data-slot="status"]')
+        await expect(loadingStatus).toContainText(localized(locale, 'skeletonLoading'), { timeout: SKELETON_VISIBLE_TIMEOUT })
+        await expect(page.locator('[class^="Mui"], [class*=" Mui"]')).toHaveCount(0)
         await expect(page.getByTestId('playcanvas-canvas-widget')).toHaveCount(0)
 
         await captureViewportScreenshot(page, locale, 'canvas-loading-skeleton', 'canvas-loading-skeleton.png')
@@ -315,7 +300,7 @@ async function captureLoadingSkeletonWithRetry(browser: Browser, locale: Locale,
 }
 
 test.describe('PlayCanvas Editor upgrade release screenshots @generator', () => {
-    test('@generator playcanvas editor upgrade release screenshots capture EN/RU release evidence at 1920x1080', async ({
+    test('@generator mmoomm playcanvas editor upgrade release screenshots capture EN/RU release evidence at 1920x1080', async ({
         browser,
         page,
         runManifest
@@ -364,6 +349,11 @@ test.describe('PlayCanvas Editor upgrade release screenshots @generator', () => 
                         { timeout: APP_RUNTIME_TIMEOUT }
                     )
                     .toBe('synced')
+
+                await createMmoommFullWindowApplicationLayout(api, applicationId, {
+                    en: 'Universo MMOOMM Release Evidence',
+                    ru: 'Доказательство runtime Universo MMOOMM'
+                })
 
                 await captureCanvasRuntime(page, locale, applicationId)
                 await captureWebgl2Unavailable(browser, locale, applicationId)

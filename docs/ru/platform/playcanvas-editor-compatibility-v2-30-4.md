@@ -92,10 +92,11 @@ provenance-манифесте до появления локализованно
 вьюпорте 1920×1080 на обоих языках (EN и RU) командой
 `docs:playcanvas-editor-upgrade:release-screenshots`: страница «Ресурсы»
 метахаба с четырьмя подключёнными пакетами, опубликованное MMOOMM-приложение
-с отрисованным канвасом runtime, локализованное терминальное состояние при
-недоступном WebGL2 и кадр скелета ленивой загрузки.
+с полноэкранным PlayCanvas runtime и подключением в реальном времени,
+локализованное терминальное состояние при недоступном WebGL2 и состояние
+загрузки опубликованного manifest в полноэкранной оболочке.
 
 ![Реестр пакетов с четырьмя подключёнными пакетами](../.gitbook/assets/playcanvas-editor-upgrade/release/packages-registry.png)
-![Канвас runtime опубликованного приложения готов](../.gitbook/assets/playcanvas-editor-upgrade/release/canvas-runtime.png)
-![Локализованное терминальное состояние при недоступном WebGL2](../.gitbook/assets/playcanvas-editor-upgrade/release/canvas-webgl2-unavailable.png)
-![Скелет ленивой загрузки виджета runtime-канваса](../.gitbook/assets/playcanvas-editor-upgrade/release/canvas-loading-skeleton.png)
+![Полноэкранный PlayCanvas runtime Universo MMOOMM готов](../.gitbook/assets/playcanvas-editor-upgrade/release/canvas-runtime.png)
+![Полноэкранный PlayCanvas runtime при недоступном WebGL2](../.gitbook/assets/playcanvas-editor-upgrade/release/canvas-webgl2-unavailable.png)
+![Полноэкранная оболочка PlayCanvas во время загрузки manifest сцены](../.gitbook/assets/playcanvas-editor-upgrade/release/canvas-loading-skeleton.png)
