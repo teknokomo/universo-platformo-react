@@ -5,6 +5,7 @@ import enMetahubs from './locales/en/metahubs.json'
 import ruMetahubs from './locales/ru/metahubs.json'
 
 interface MetahubsBundle {
+    menu?: Record<string, unknown>
     metahubs?: Record<string, unknown>
     export?: Record<string, unknown>
     layouts?: Record<string, unknown>
@@ -43,6 +44,11 @@ interface MetahubsBundle {
     projects?: Record<string, unknown>
     resourceSource?: Record<string, unknown>
 }
+
+registerNamespace('menu', {
+    en: (enMetahubs as MetahubsBundle).menu ?? {},
+    ru: (ruMetahubs as MetahubsBundle).menu ?? {}
+})
 
 const consolidateMetahubsNamespace = (bundle: MetahubsBundle) => {
     const metahubsRoot = (bundle?.metahubs ?? {}) as Record<string, unknown>

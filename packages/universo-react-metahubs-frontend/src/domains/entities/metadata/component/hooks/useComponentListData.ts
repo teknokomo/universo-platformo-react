@@ -121,7 +121,7 @@ export function useComponentListData(options: UseComponentListDataOptions = {}) 
         keepPreviousDataOnQueryKeyChange: false
     })
 
-    const { data: components, isLoading, error } = paginationResult
+    const { data: components, isLoading, isFetching, isPending, error } = paginationResult
 
     // Global codenames for duplicate checking
     const isGlobalScope = componentCodenameScope === 'global'
@@ -181,6 +181,8 @@ export function useComponentListData(options: UseComponentListDataOptions = {}) 
         objectResolutionError,
         objectForHubResolution,
         isLoading,
+        isFetching,
+        isPending,
         error,
         components,
         paginationResult,

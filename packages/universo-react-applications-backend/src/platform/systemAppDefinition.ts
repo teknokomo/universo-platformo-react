@@ -12,6 +12,13 @@ import {
     createEconomyIdempotencyMigrationDefinition,
     createGlobalShortLinksMigrationDefinition,
     createGuestSessionIdempotencyMigrationDefinition,
+    createRuntimeCommandOutboxMigrationDefinition,
+    createRuntimeCommandReceiptsMigrationDefinition,
+    createRingoProviderMigrationDefinition,
+    createRingoPolicyAndRetentionMigrationDefinition,
+    createRingoPrivateSystemEventsMigrationDefinition,
+    createRuntimeMmoommExplorationJournalMigrationDefinition,
+    deferRuntimeCommandOutboxWithoutRoomMigrationDefinition,
     createThemePresetsMigrationDefinition,
     finalizeApplicationsSchemaSupportMigrationDefinition,
     prepareApplicationsSchemaSupportMigrationDefinition
@@ -460,6 +467,222 @@ const applicationBusinessTables: readonly SystemAppBusinessTableDefinition[] = [
             },
             { codename: 'actor', physicalColumnName: 'actor', dataType: ComponentDefinitionDataType.REF }
         ]
+    },
+    {
+        kind: 'object',
+        codename: 'runtime_command_outbox',
+        tableName: 'obj_runtime_command_outbox',
+        presentation: p('Runtime Command Outbox', 'Host-owned durable delivery queue for committed runtime commands'),
+        fields: [
+            {
+                codename: 'operation_id',
+                physicalColumnName: 'operation_id',
+                dataType: ComponentDefinitionDataType.STRING,
+                physicalDataType: 'UUID',
+                isRequired: true
+            },
+            {
+                codename: 'application_id',
+                physicalColumnName: 'application_id',
+                dataType: ComponentDefinitionDataType.STRING,
+                physicalDataType: 'UUID',
+                isRequired: true
+            },
+            {
+                codename: 'workspace_id',
+                physicalColumnName: 'workspace_id',
+                dataType: ComponentDefinitionDataType.STRING,
+                physicalDataType: 'UUID'
+            },
+            {
+                codename: 'aggregate_type',
+                physicalColumnName: 'aggregate_type',
+                dataType: ComponentDefinitionDataType.STRING,
+                physicalDataType: 'VARCHAR(64)',
+                isRequired: true
+            },
+            {
+                codename: 'aggregate_id',
+                physicalColumnName: 'aggregate_id',
+                dataType: ComponentDefinitionDataType.STRING,
+                physicalDataType: 'VARCHAR(128)',
+                isRequired: true
+            },
+            {
+                codename: 'event_type',
+                physicalColumnName: 'event_type',
+                dataType: ComponentDefinitionDataType.STRING,
+                physicalDataType: 'VARCHAR(128)',
+                isRequired: true
+            },
+            {
+                codename: 'payload',
+                physicalColumnName: 'payload',
+                dataType: ComponentDefinitionDataType.JSON,
+                isRequired: true,
+                defaultSqlExpression: `'{}'::jsonb`,
+                uiConfig: { readOnly: true }
+            },
+            {
+                codename: 'status',
+                physicalColumnName: 'status',
+                dataType: ComponentDefinitionDataType.STRING,
+                physicalDataType: 'VARCHAR(16)',
+                isRequired: true,
+                defaultSqlExpression: `'pending'`,
+                uiConfig: { readOnly: true }
+            },
+            {
+                codename: 'attempt_count',
+                physicalColumnName: 'attempt_count',
+                dataType: ComponentDefinitionDataType.NUMBER,
+                physicalDataType: 'INTEGER',
+                isRequired: true,
+                defaultSqlExpression: '0',
+                uiConfig: { readOnly: true }
+            },
+            {
+                codename: 'next_attempt_at',
+                physicalColumnName: 'next_attempt_at',
+                dataType: ComponentDefinitionDataType.DATE,
+                physicalDataType: 'TIMESTAMPTZ',
+                isRequired: true,
+                defaultSqlExpression: 'now()',
+                uiConfig: { readOnly: true }
+            },
+            {
+                codename: 'lease_token',
+                physicalColumnName: 'lease_token',
+                dataType: ComponentDefinitionDataType.STRING,
+                physicalDataType: 'UUID',
+                uiConfig: { readOnly: true }
+            },
+            {
+                codename: 'lease_expires_at',
+                physicalColumnName: 'lease_expires_at',
+                dataType: ComponentDefinitionDataType.DATE,
+                physicalDataType: 'TIMESTAMPTZ',
+                uiConfig: { readOnly: true }
+            },
+            {
+                codename: 'last_error_code',
+                physicalColumnName: 'last_error_code',
+                dataType: ComponentDefinitionDataType.STRING,
+                physicalDataType: 'VARCHAR(64)',
+                uiConfig: { readOnly: true }
+            },
+            {
+                codename: 'created_at',
+                physicalColumnName: 'created_at',
+                dataType: ComponentDefinitionDataType.DATE,
+                physicalDataType: 'TIMESTAMPTZ',
+                isRequired: true,
+                defaultSqlExpression: 'now()',
+                uiConfig: { readOnly: true }
+            },
+            {
+                codename: 'updated_at',
+                physicalColumnName: 'updated_at',
+                dataType: ComponentDefinitionDataType.DATE,
+                physicalDataType: 'TIMESTAMPTZ',
+                isRequired: true,
+                defaultSqlExpression: 'now()',
+                uiConfig: { readOnly: true }
+            },
+            {
+                codename: 'delivered_at',
+                physicalColumnName: 'delivered_at',
+                dataType: ComponentDefinitionDataType.DATE,
+                physicalDataType: 'TIMESTAMPTZ',
+                uiConfig: { readOnly: true }
+            }
+        ]
+    },
+    {
+        kind: 'object',
+        codename: 'runtime_command_receipts',
+        tableName: 'obj_runtime_command_receipts',
+        presentation: p('Runtime Command Receipts', 'Host-owned idempotency receipts for runtime commands'),
+        fields: [
+            {
+                codename: 'operation_id',
+                physicalColumnName: 'operation_id',
+                dataType: ComponentDefinitionDataType.STRING,
+                physicalDataType: 'UUID',
+                isRequired: true,
+                uiConfig: { readOnly: true }
+            },
+            {
+                codename: 'application_id',
+                physicalColumnName: 'application_id',
+                dataType: ComponentDefinitionDataType.STRING,
+                physicalDataType: 'UUID',
+                isRequired: true,
+                uiConfig: { readOnly: true }
+            },
+            {
+                codename: 'actor_id',
+                physicalColumnName: 'actor_id',
+                dataType: ComponentDefinitionDataType.STRING,
+                physicalDataType: 'UUID',
+                isRequired: true,
+                uiConfig: { readOnly: true }
+            },
+            {
+                codename: 'workspace_id',
+                physicalColumnName: 'workspace_id',
+                dataType: ComponentDefinitionDataType.STRING,
+                physicalDataType: 'UUID',
+                uiConfig: { readOnly: true }
+            },
+            {
+                codename: 'command_name',
+                physicalColumnName: 'command_name',
+                dataType: ComponentDefinitionDataType.STRING,
+                physicalDataType: 'VARCHAR(80)',
+                isRequired: true,
+                uiConfig: { readOnly: true }
+            },
+            {
+                codename: 'request_fingerprint',
+                physicalColumnName: 'request_fingerprint',
+                dataType: ComponentDefinitionDataType.STRING,
+                physicalDataType: 'VARCHAR(64)',
+                isRequired: true,
+                uiConfig: { readOnly: true }
+            },
+            {
+                codename: 'status',
+                physicalColumnName: 'status',
+                dataType: ComponentDefinitionDataType.STRING,
+                physicalDataType: 'VARCHAR(16)',
+                isRequired: true,
+                defaultSqlExpression: `'processing'`,
+                uiConfig: { readOnly: true }
+            },
+            {
+                codename: 'result',
+                physicalColumnName: 'result',
+                dataType: ComponentDefinitionDataType.JSON,
+                uiConfig: { readOnly: true }
+            },
+            {
+                codename: 'created_at',
+                physicalColumnName: 'created_at',
+                dataType: ComponentDefinitionDataType.DATE,
+                physicalDataType: 'TIMESTAMPTZ',
+                isRequired: true,
+                defaultSqlExpression: 'now()',
+                uiConfig: { readOnly: true }
+            },
+            {
+                codename: 'completed_at',
+                physicalColumnName: 'completed_at',
+                dataType: ComponentDefinitionDataType.DATE,
+                physicalDataType: 'TIMESTAMPTZ',
+                uiConfig: { readOnly: true }
+            }
+        ]
     }
 ]
 
@@ -554,6 +777,41 @@ export const applicationsSystemAppDefinition: SystemAppDefinition = {
         {
             kind: 'sql',
             definition: createEconomyIdempotencyMigrationDefinition,
+            bootstrapPhase: 'post_schema_generation'
+        },
+        {
+            kind: 'sql',
+            definition: createRuntimeCommandOutboxMigrationDefinition,
+            bootstrapPhase: 'post_schema_generation'
+        },
+        {
+            kind: 'sql',
+            definition: deferRuntimeCommandOutboxWithoutRoomMigrationDefinition,
+            bootstrapPhase: 'post_schema_generation'
+        },
+        {
+            kind: 'sql',
+            definition: createRuntimeCommandReceiptsMigrationDefinition,
+            bootstrapPhase: 'post_schema_generation'
+        },
+        {
+            kind: 'sql',
+            definition: createRingoProviderMigrationDefinition,
+            bootstrapPhase: 'post_schema_generation'
+        },
+        {
+            kind: 'sql',
+            definition: createRuntimeMmoommExplorationJournalMigrationDefinition,
+            bootstrapPhase: 'post_schema_generation'
+        },
+        {
+            kind: 'sql',
+            definition: createRingoPolicyAndRetentionMigrationDefinition,
+            bootstrapPhase: 'post_schema_generation'
+        },
+        {
+            kind: 'sql',
+            definition: createRingoPrivateSystemEventsMigrationDefinition,
             bootstrapPhase: 'post_schema_generation'
         }
     ],

@@ -4,6 +4,7 @@ import { createElement } from 'react'
 import MetahubListComponent from './domains/metahubs/ui/MetahubList'
 import MetahubBoardComponent from './domains/metahubs/ui/MetahubBoard'
 import MetahubMembersComponent from './domains/metahubs/ui/MetahubMembers'
+import MetahubSourcesPageComponent from './domains/metahubs/ui/MetahubSourcesPage'
 import PublicationListComponent from './domains/publications/ui/PublicationList'
 import { PublicationVersionList as PublicationVersionListComponent } from './domains/publications/ui/PublicationVersionList'
 import { PublicationApplicationList as PublicationApplicationListComponent } from './domains/publications/ui/PublicationApplicationList'
@@ -31,6 +32,7 @@ import { withMetahubDialogSettings } from './domains/settings/ui/MetahubDialogSe
 export const MetahubList = withMetahubDialogSettings(MetahubListComponent)
 export const MetahubBoard = withMetahubDialogSettings(MetahubBoardComponent)
 export const MetahubMembers = withMetahubDialogSettings(MetahubMembersComponent)
+export const MetahubSourcesPage = withMetahubDialogSettings(MetahubSourcesPageComponent)
 
 // Publication (Information Base) pages
 export const PublicationList = withMetahubDialogSettings(PublicationListComponent)
@@ -94,6 +96,15 @@ export type {
     RecordItem,
     RecordItemDisplay
 } from './types'
+
+export type {
+    AddMetahubSourceDependencyPayload,
+    MetahubSourceAvailability,
+    MetahubSourceDependenciesListResponse,
+    MetahubSourceDependency,
+    MetahubSourceUpdatePolicy,
+    UpdateMetahubSourceDependencyPayload
+} from './domains/metahubs/api'
 
 // Types - Payloads
 export type {

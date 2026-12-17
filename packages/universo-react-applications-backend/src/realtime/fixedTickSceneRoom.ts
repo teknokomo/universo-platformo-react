@@ -14,7 +14,12 @@ import {
     type RoomClientSession
 } from './fixedTickSceneRoomTypes'
 import { isUuid, parseRoomOptions } from './realtimeRoomConfig'
-import { parseProductRuntimeDescriptor, productRoomIdentityKey, resolveProductRuntimeAdapter } from './productRuntimeSelection'
+import {
+    parseProductRuntimeDescriptor,
+    productRoomIdentityKey,
+    resolveProductRuntimeAdapter,
+    type ProductRuntimeDescriptor
+} from './productRuntimeSelection'
 import {
     consumeRoomAuthNonce,
     isClientAuthControllingForRoom,
@@ -22,6 +27,11 @@ import {
     isRoomAuthSignatureValid
 } from './realtimeRoomAuth'
 import { executeRuntimeAccessValidator } from './realtimeRoomAccess'
+import {
+    parseRuntimeCommandOutboxHostEvent,
+    RuntimeCommandOutboxRoomDeliveryError,
+    type RuntimeCommandOutboxHostEvent
+} from './runtimeCommandOutboxRoomDelivery'
 
 export const MAX_MESSAGES_PER_SECOND_PER_CLIENT = 30
 export const MAX_PRODUCT_MESSAGE_BYTES = 64 * 1024
@@ -32,6 +42,12 @@ export const ACCESS_DENIED_CLOSE_CODE = 4423
 export const ROOM_UNAVAILABLE_CLOSE_CODE = 4421
 
 const MAX_PRODUCT_MESSAGE_TYPE_LENGTH = 64
+const MAX_APPLIED_HOST_OPERATIONS = 4096
+const RESERVED_HOST_MESSAGE_PREFIX = 'runtime.host.'
+
+type HostEventProductRoomPolicy = PlayCanvasRuntimeRoomPolicy & {
+    onHostEvent?: (event: RuntimeCommandOutboxHostEvent, trustedActorId?: string) => void | Promise<void>
+}
 
 const safeErrorType = (error: unknown): string => {
     const name = error instanceof Error ? error.name : typeof error
@@ -57,7 +73,36 @@ const hasJsonMessageSize = (payload: unknown): boolean => {
     }
 }
 
+const isMmoommIntentDiagnosticsEnabled = (): boolean => process.env.UNIVERSO_E2E_MMOOMM_INTENT_DIAGNOSTICS === '1'
+
+const logMmoommIntentDiagnostic = (
+    phase: string,
+    messageType: string,
+    payload: unknown,
+    state: Record<string, boolean | number | string | null>
+): void => {
+    if (!isMmoommIntentDiagnosticsEnabled() || messageType !== 'intent') return
+    const record = payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as Record<string, unknown>) : null
+    const intentType = typeof record?.type === 'string' && /^[a-z0-9_.-]{1,64}$/u.test(record.type) ? record.type : null
+    const seq = typeof record?.seq === 'number' && Number.isSafeInteger(record.seq) ? record.seq : null
+    const fencingToken = typeof record?.fencingToken === 'number' && Number.isSafeInteger(record.fencingToken) ? record.fencingToken : null
+    console.info('[ApplicationsRealtimeRuntime] MMOOMM intent diagnostic', {
+        phase,
+        intentType,
+        seq,
+        fencingToken,
+        hasControllerId: typeof record?.controllerId === 'string' && record.controllerId.length > 0,
+        ...state
+    })
+}
+
 type ProductMessageQueue = { pending: number; tail: Promise<void> }
+type MmoommLeaseDiagnostic = {
+    controllerId: string | null
+    fencingToken: number
+    shipStateVersion: number
+    expiresAtMs: number | null
+}
 
 /**
  * Creates the Platformo-owned matchmaking/auth/lifecycle host. Product schema,
@@ -76,6 +121,9 @@ export const createFixedTickSceneRoom = (
         private readonly clientSessions = new Map<string, RoomClientSession>()
         private readonly reconnectionPromises = new Map<string, Promise<void>>()
         private readonly messageQueues = new Map<string, ProductMessageQueue>()
+        private readonly pendingHostOperations = new Map<string, Promise<void>>()
+        private readonly appliedHostOperations = new Set<string>()
+        private readonly mmoommLeaseDiagnosticsByActor = new Map<string, MmoommLeaseDiagnostic>()
         private accessRevalidationTimer: NodeJS.Timeout | null = null
         private policyFailed = false
 
@@ -137,6 +185,7 @@ export const createFixedTickSceneRoom = (
                 if (typeof messageType !== 'string' || messageType.length === 0 || messageType.length > MAX_PRODUCT_MESSAGE_TYPE_LENGTH) {
                     return
                 }
+                if (messageType.startsWith(RESERVED_HOST_MESSAGE_PREFIX)) return
                 if (!hasJsonMessageSize(payload)) return
                 this.enqueueProductMessage(client, messageType, payload)
             })
@@ -262,6 +311,9 @@ export const createFixedTickSceneRoom = (
                 this.accessRevalidationTimer = null
             }
             this.messageQueues.clear()
+            this.pendingHostOperations.clear()
+            this.appliedHostOperations.clear()
+            this.mmoommLeaseDiagnosticsByActor.clear()
             this.reconnectionPromises.clear()
             this.clientSessions.clear()
             this.productRoomPolicy?.onDispose()
@@ -285,11 +337,87 @@ export const createFixedTickSceneRoom = (
             return this.productRoomPolicy
         }
 
+        /** Applies a committed host event; this RPC is separate from browser onMessage. */
+        async applyRuntimeCommandOutboxEvent(scopeId: string, input: unknown, rawTrustedActorId: unknown = null): Promise<void> {
+            if (
+                typeof scopeId !== 'string' ||
+                scopeId !== this.roomOptions.scopeId ||
+                this.policyFailed ||
+                (rawTrustedActorId !== null &&
+                    rawTrustedActorId !== undefined &&
+                    (typeof rawTrustedActorId !== 'string' || !isUuid(rawTrustedActorId)))
+            ) {
+                throw new RuntimeCommandOutboxRoomDeliveryError('INVALID_EVENT')
+            }
+            const trustedActorId = typeof rawTrustedActorId === 'string' ? rawTrustedActorId : undefined
+            const event = parseRuntimeCommandOutboxHostEvent(input)
+            if (this.appliedHostOperations.has(event.operationId)) return
+            const pending = this.pendingHostOperations.get(event.operationId)
+            if (pending) return pending
+
+            const policy = this.productRoomPolicy as HostEventProductRoomPolicy | null
+            const applyHostEvent = policy?.onHostEvent
+            if (!policy || typeof applyHostEvent !== 'function') {
+                throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_POLICY_MISMATCH')
+            }
+
+            const operation = Promise.resolve().then(() => {
+                if (this.productRoomPolicy !== policy || this.policyFailed) {
+                    throw new RuntimeCommandOutboxRoomDeliveryError('INVALID_EVENT')
+                }
+                return trustedActorId === undefined
+                    ? applyHostEvent.call(policy, event)
+                    : applyHostEvent.call(policy, event, trustedActorId)
+            })
+            this.pendingHostOperations.set(event.operationId, operation)
+            try {
+                await operation
+                if (
+                    isMmoommIntentDiagnosticsEnabled() &&
+                    trustedActorId &&
+                    (event.eventType === 'mmoomm.controller-lease.changed' || event.eventType === 'mmoomm.ship-integrity.updated')
+                ) {
+                    const controllerId = event.payload.controllerId
+                    const fencingToken = event.payload.fencingToken
+                    const shipStateVersion = event.payload.shipStateVersion
+                    const expiresAtMs = event.payload.expiresAtMs
+                    if (
+                        (controllerId === null || typeof controllerId === 'string') &&
+                        typeof fencingToken === 'number' &&
+                        Number.isSafeInteger(fencingToken) &&
+                        fencingToken >= 0 &&
+                        typeof shipStateVersion === 'number' &&
+                        Number.isSafeInteger(shipStateVersion) &&
+                        shipStateVersion >= 1 &&
+                        (expiresAtMs === null || (typeof expiresAtMs === 'number' && Number.isSafeInteger(expiresAtMs)))
+                    ) {
+                        this.mmoommLeaseDiagnosticsByActor.set(trustedActorId, {
+                            controllerId,
+                            fencingToken,
+                            shipStateVersion,
+                            expiresAtMs
+                        })
+                    }
+                }
+                this.appliedHostOperations.add(event.operationId)
+                while (this.appliedHostOperations.size > MAX_APPLIED_HOST_OPERATIONS) {
+                    const oldest = this.appliedHostOperations.values().next().value
+                    if (typeof oldest !== 'string') break
+                    this.appliedHostOperations.delete(oldest)
+                }
+            } finally {
+                if (this.pendingHostOperations.get(event.operationId) === operation) {
+                    this.pendingHostOperations.delete(event.operationId)
+                }
+            }
+        }
+
         static async onAuth(_token: string, options: unknown): Promise<false | Record<string, unknown>> {
             let parsed: FixedTickSceneRoomOptions
+            let productRuntime: ProductRuntimeDescriptor | null = null
             try {
                 parsed = parseRoomOptions(options)
-                const productRuntime = parseProductRuntimeDescriptor(parsed)
+                productRuntime = parseProductRuntimeDescriptor(parsed)
                 if (!productRuntime) return false
                 resolveProductRuntimeAdapter(productRuntime, productAdapterRegistry)
                 if (!parsed.scopeId.endsWith(`:${productRoomIdentityKey(productRuntime)}`)) return false
@@ -301,6 +429,7 @@ export const createFixedTickSceneRoom = (
                 isUuid(parsed.applicationId) &&
                 parsed.scopeId !== DEFAULT_ROOM_OPTIONS.scopeId &&
                 parsed.scopeId.startsWith(`${parsed.applicationId}:`) &&
+                (productRuntime.productId !== 'universo-mmoomm' || parsed.accessMode !== 'member' || Boolean(parsed.roomPartitionId)) &&
                 (parsed.workspaceId === null || isUuid(parsed.workspaceId)) &&
                 (parsed.accessMode !== 'public' || Boolean(parsed.publicationId)) &&
                 isRoomAuthSignatureValid(parsed) &&
@@ -311,6 +440,7 @@ export const createFixedTickSceneRoom = (
                 ? {
                       applicationId: parsed.applicationId,
                       scopeId: parsed.scopeId,
+                      roomPartitionId: parsed.roomPartitionId,
                       clientCanControl: parsed.clientCanControl,
                       userId: parsed.currentUserId,
                       displayName: parsed.displayName,
@@ -327,9 +457,29 @@ export const createFixedTickSceneRoom = (
 
         private enqueueProductMessage(client: RoomClient, messageType: string, payload: unknown): void {
             const session = this.clientSessions.get(client.sessionId)
-            if (!session?.active || session.client !== client || this.policyFailed) return
+            if (!session?.active || session.client !== client || this.policyFailed) {
+                logMmoommIntentDiagnostic('enqueue-rejected', messageType, payload, {
+                    hasSession: Boolean(session),
+                    sessionActive: session?.active === true,
+                    sameClient: session?.client === client,
+                    policyFailed: this.policyFailed
+                })
+                return
+            }
             const queue = this.messageQueues.get(client.sessionId) ?? { pending: 0, tail: Promise.resolve() }
-            if (queue.pending >= MAX_QUEUED_PRODUCT_MESSAGES_PER_CLIENT) return
+            if (queue.pending >= MAX_QUEUED_PRODUCT_MESSAGES_PER_CLIENT) {
+                logMmoommIntentDiagnostic('enqueue-overflow', messageType, payload, {
+                    queuePending: queue.pending,
+                    sessionActive: session.active,
+                    policyFailed: this.policyFailed
+                })
+                return
+            }
+            logMmoommIntentDiagnostic('enqueue', messageType, payload, {
+                queuePending: queue.pending,
+                sessionActive: session.active,
+                policyFailed: this.policyFailed
+            })
             queue.pending += 1
             queue.tail = queue.tail
                 .then(() => this.deliverProductMessage(client, session, messageType, payload))
@@ -348,17 +498,80 @@ export const createFixedTickSceneRoom = (
             messageType: string,
             payload: unknown
         ): Promise<void> {
-            if (!session.active || session.client !== client || this.policyFailed || this.clientSessions.get(client.sessionId) !== session)
+            if (
+                !session.active ||
+                session.client !== client ||
+                this.policyFailed ||
+                this.clientSessions.get(client.sessionId) !== session
+            ) {
+                logMmoommIntentDiagnostic('deliver-precheck-rejected', messageType, payload, {
+                    sessionActive: session.active,
+                    sameClient: session.client === client,
+                    sameSession: this.clientSessions.get(client.sessionId) === session,
+                    policyFailed: this.policyFailed
+                })
                 return
+            }
             const allowed = await this.hasRuntimeAccess(session.userId, session.canControl)
-            if (!session.active || session.client !== client || this.policyFailed || this.clientSessions.get(client.sessionId) !== session)
+            logMmoommIntentDiagnostic('deliver-access-check', messageType, payload, {
+                allowed,
+                sessionActive: session.active,
+                sameClient: session.client === client,
+                sameSession: this.clientSessions.get(client.sessionId) === session,
+                policyFailed: this.policyFailed
+            })
+            if (
+                !session.active ||
+                session.client !== client ||
+                this.policyFailed ||
+                this.clientSessions.get(client.sessionId) !== session
+            ) {
+                logMmoommIntentDiagnostic('deliver-post-access-stale', messageType, payload, {
+                    allowed,
+                    sessionActive: session.active,
+                    sameClient: session.client === client,
+                    sameSession: this.clientSessions.get(client.sessionId) === session,
+                    policyFailed: this.policyFailed
+                })
                 return
+            }
             if (!allowed) {
+                logMmoommIntentDiagnostic('deliver-access-denied', messageType, payload, {
+                    sessionActive: session.active,
+                    policyFailed: this.policyFailed
+                })
                 await this.removeSession(session, false)
                 this.rejectInvalidClient(client)
                 return
             }
+            const payloadRecord =
+                payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as Record<string, unknown>) : null
+            const leaseDiagnostic = session.userId ? this.mmoommLeaseDiagnosticsByActor.get(session.userId) : undefined
+            logMmoommIntentDiagnostic('deliver-forward', messageType, payload, {
+                sessionActive: session.active,
+                policyFailed: this.policyFailed,
+                leaseEventSeen: Boolean(leaseDiagnostic),
+                leaseEventHasController: typeof leaseDiagnostic?.controllerId === 'string',
+                intentControllerMatchesLease:
+                    typeof payloadRecord?.controllerId === 'string' && typeof leaseDiagnostic?.controllerId === 'string'
+                        ? payloadRecord.controllerId === leaseDiagnostic.controllerId
+                        : false,
+                intentFencingMatchesLease:
+                    typeof payloadRecord?.fencingToken === 'number' && leaseDiagnostic
+                        ? payloadRecord.fencingToken === leaseDiagnostic.fencingToken
+                        : false,
+                leaseEventFencingToken: leaseDiagnostic?.fencingToken ?? -1,
+                leaseEventShipStateVersion: leaseDiagnostic?.shipStateVersion ?? -1,
+                leaseEventNotExpired:
+                    leaseDiagnostic?.expiresAtMs === null
+                        ? false
+                        : typeof leaseDiagnostic?.expiresAtMs === 'number' && leaseDiagnostic.expiresAtMs > Date.now()
+            })
             await this.productRoomPolicy?.onMessage(session.participant, messageType, payload)
+            logMmoommIntentDiagnostic('deliver-forwarded', messageType, payload, {
+                sessionActive: session.active,
+                policyFailed: this.policyFailed
+            })
         }
 
         private requestReconnection(sessionId: string, requestedSeconds: number): Promise<void> {

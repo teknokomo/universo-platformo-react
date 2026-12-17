@@ -555,13 +555,20 @@ describe('applications realtime runtime real-server reconnection lifecycle', () 
         }
     })
 
-    it('uses the production runtime authorization validator and rejects a role without control permission', async () => {
+    it('keeps generic members read-only while allowing MMOOMM members to control their product runtime', async () => {
         const { applicationId } = registerFakeApplication()
         const userId = randomUUID()
         mockApplicationMemberships.set(fakeMembershipKey(applicationId, userId), 'member')
-        const roomOptions = { ...DEFAULT_ROOM_OPTIONS, accessMode: 'member' as const, applicationId }
+        const genericRoomOptions = {
+            ...DEFAULT_ROOM_OPTIONS,
+            accessMode: 'member' as const,
+            applicationId,
+            productId: PRODUCT_ID
+        }
+        const mmoommRoomOptions = { ...genericRoomOptions, productId: 'universo-mmoomm' }
 
-        await expect(validateRuntimeAccess({ ownerUserId: userId, canControl: true }, roomOptions)).resolves.toBe(false)
+        await expect(validateRuntimeAccess({ ownerUserId: userId, canControl: true }, genericRoomOptions)).resolves.toBe(false)
+        await expect(validateRuntimeAccess({ ownerUserId: userId, canControl: true }, mmoommRoomOptions)).resolves.toBe(true)
     })
 
     it('uses the production runtime authorization validator and rejects an inaccessible workspace', async () => {

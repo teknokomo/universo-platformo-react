@@ -48,6 +48,7 @@
             "importName": "@universo-react/colyseus-client",
             "upstreamPackageName": "@colyseus/sdk",
             "upstreamVersion": "0.17.43",
+            "integrity": "sha512-aXefQuh7esEZbtd11TzKMqoLmUjKIfWVDr7ytPR7atV2QgnVyOHof3WIX7B8MDfr9ShyFFVEy2BseCGIfzzvBA==",
             "runtimeTargets": ["client"]
         }
     },
@@ -100,6 +101,7 @@
             "importName": "@universo-react/colyseus-server",
             "upstreamPackageName": "@colyseus/core",
             "upstreamVersion": "0.17.50",
+            "integrity": "sha512-COC4RDnGp/xmYttr51+fPCU8O72fNSWyz5SAlDRnivN/1vtEzRo6zLjCpwpfNT28c23iZDsyhqUSl1l5U9Lerg==",
             "runtimeTargets": ["server"]
         }
     },
@@ -152,6 +154,7 @@
             "importName": "@universo-react/playcanvas-engine",
             "upstreamPackageName": "playcanvas",
             "upstreamVersion": "2.21.4",
+            "integrity": "sha512-L4UGy3z/YT8AaNBEY4ITsZup548UFMabF7loh0YQ0DRwQLdjIW8grmZPoQ1+B83+N6sejRS0/XlXV2Vfb11+fw==",
             "runtimeTargets": ["client"]
         }
     },
@@ -202,8 +205,11 @@
             "kind": "workspace",
             "packageName": "@universo-react/playcanvas-editor-frontend",
             "importName": "@universo-react/playcanvas-editor-frontend",
-            "upstreamPackageName": "playcanvas-editor",
-            "upstreamVersion": "v2.30.4-vendor",
+            "upstreamPackageName": "@playcanvas/editor",
+            "upstreamVersion": "2.30.4",
+            "repositoryUrl": "https://github.com/playcanvas/editor",
+            "revision": "cf296bcb669bdcb168778bf2979160a9fe8f67de",
+            "integrity": "c6e97281c491be00db875c7a0a1a956f2ce941c29e9ecd0ea22481d0eae232dc",
             "runtimeTargets": []
         },
         "authoringSurface": {

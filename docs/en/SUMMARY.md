@@ -47,6 +47,7 @@
     -   [PlayCanvas Metahub Template](platform/playcanvas-template.md)
     -   [Resources Workspace](platform/metahubs/common-section.md)
     -   [Metahub Packages](platform/metahubs/packages.md)
+    -   [Published Metahub Source Dependencies](platform/metahubs/source-dependencies.md)
     -   [Shared Components](platform/metahubs/shared-components.md)
     -   [Shared Constants](platform/metahubs/shared-fixed-values.md)
     -   [Shared Values](platform/metahubs/shared-option-values.md)
@@ -59,6 +60,9 @@
 -   [Public applications and aliases](platform/public-applications-and-aliases.md)
 -   [Marketing Page Template](platform/marketing-page-template.md)
 -   [Messenger App Template](platform/messenger-app-template.md)
+-   [Shared Ringo Provider Applications](platform/ringo-provider-applications.md)
+-   [Suite Archive Import](platform/suite-archive-import.md)
+-   [MMOOMM PlayCanvas Application Runtime](platform/mmoomm-playcanvas-application-runtime.md)
 -   [Theme Presets](platform/theme-presets.md)
 -   [PlayCanvas Editor Package](platform/playcanvas-editor.md)
 -   [PlayCanvas Editor Assets](platform/playcanvas-editor-assets.md)
@@ -71,6 +75,10 @@
 -   [Thermos Code Quality Review](platform/thermos-review.md)
 -   [Admin](platform/admin.md)
 -   [Publications](platform/publications.md)
+
+## Product
+
+-   [Universo MMOOMM MVP Plus](product/mmoomm-mvp-plus.md)
 
 ## Architecture
 
@@ -92,6 +100,8 @@
 -   [Database Access Standard](architecture/database-access-standard.md)
 -   [Authentication and Authorization](architecture/auth.md)
 -   [System App Migration Lifecycle](architecture/system-app-migration-lifecycle.md)
+-   [MMOOMM MVP Plus Integration Decisions](architecture/mmoomm-mvp-plus-integration-decisions.md)
+-   [MMOOMM Full-Window PlayCanvas Runtime](architecture/mmoomm-full-window-playcanvas-runtime.md)
 
 ## API Reference
 

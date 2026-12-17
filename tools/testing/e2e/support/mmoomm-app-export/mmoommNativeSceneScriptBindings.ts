@@ -37,9 +37,10 @@ const requireSceneEntities = (payload: unknown): SceneEntity[] => {
 /**
  * Reads the same tagged Editor v2.30.4 shape as parseNativeSceneScriptBindings:
  * components.script.scripts.<scriptName> = { enabled, attributes } and
- * components.script.order = string[]. Global order follows scene entity order,
- * then the order array on each entity. Binding enabled state includes the
- * entity, script component, and individual script flags.
+ * components.script.order = string[]. Binding sort order is local to the
+ * entity's script component, matching the ordering contract PlayCanvas Editor
+ * preserves when it normalizes or reorders scene entities. Binding enabled
+ * state includes the entity, script component, and individual script flags.
  */
 export const readMmoommNativeSceneScriptBindings = (payload: MmoommNativeScenePayload): MmoommNativeSceneScriptBinding[] => {
     const bindings: MmoommNativeSceneScriptBinding[] = []
@@ -67,7 +68,7 @@ export const readMmoommNativeSceneScriptBindings = (payload: MmoommNativeScenePa
             throw new Error(`MMOOMM PlayCanvas scene entity ${entity.id} script order references a missing script`)
         }
 
-        for (const scriptName of order) {
+        for (const [sortOrder, scriptName] of order.entries()) {
             if (seenScripts.has(scriptName)) {
                 throw new Error(`MMOOMM PlayCanvas scene contains duplicate script binding ${scriptName}`)
             }
@@ -78,7 +79,7 @@ export const readMmoommNativeSceneScriptBindings = (payload: MmoommNativeScenePa
                 sceneEntityStableId: entity.id,
                 scriptName,
                 attributeValues: attributes,
-                sortOrder: bindings.length,
+                sortOrder,
                 enabled: entity.enabled !== false && scriptComponent.enabled !== false && script.enabled !== false
             })
         }

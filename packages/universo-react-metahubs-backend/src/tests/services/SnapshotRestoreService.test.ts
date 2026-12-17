@@ -333,6 +333,43 @@ describe('SnapshotRestoreService', () => {
         expect(trxFn).not.toHaveBeenCalled()
     })
 
+    it('runs mutation hooks on a serializable restore transaction and propagates pre-commit failure', async () => {
+        const { knex, trxFn, transactionRawCalls } = createMockKnex()
+        const service = new SnapshotRestoreService(knex as any, 'mhb_a1b2c3d4e5f67890abcdef1234567890_b1')
+        const hookFailure = new Error('publication fork pin changed')
+        const hookOrder: string[] = []
+
+        await expect(
+            service.restoreFromSnapshotWithMappings('metahub-1', makeMinimalSnapshot(), 'user-1', {
+                isolationLevel: 'serializable',
+                beforeRestore: async (transactionExecutor) => {
+                    hookOrder.push('beforeRestore')
+                    await transactionExecutor.query('SELECT fork_update_before_restore')
+                },
+                beforeCommit: async (transactionExecutor, restoredIdMaps) => {
+                    hookOrder.push('beforeCommit')
+                    expect(Object.keys(restoredIdMaps.entityIds)).toContain('old-object-id')
+                    await transactionExecutor.query('SELECT fork_update_before_commit')
+                    throw hookFailure
+                }
+            })
+        ).rejects.toBe(hookFailure)
+
+        expect(hookOrder).toEqual(['beforeRestore', 'beforeCommit'])
+        expect(trxFn).toHaveBeenCalledTimes(1)
+        const transactionSql = transactionRawCalls[0]?.map(({ sql }) => sql) ?? []
+        expect(transactionSql).toEqual(
+            expect.arrayContaining([
+                'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE',
+                'SELECT fork_update_before_restore',
+                'SELECT fork_update_before_commit'
+            ])
+        )
+        expect(transactionSql.indexOf('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE')).toBeLessThan(
+            transactionSql.indexOf('SELECT fork_update_before_restore')
+        )
+    })
+
     it('creates entities and components from a minimal snapshot', async () => {
         const { knex, insertedRows } = createMockKnex()
         const service = new SnapshotRestoreService(knex as any, 'mhb_a1b2c3d4e5f67890abcdef1234567890_b1')
@@ -607,7 +644,8 @@ describe('SnapshotRestoreService', () => {
             ]
         }
 
-        await service.restoreFromSnapshot(
+        let mappingsSeenAtCommit: unknown
+        const restoredIds = await service.restoreFromSnapshotWithMappings(
             'metahub-1',
             makeMinimalSnapshot({
                 playcanvasProjects,
@@ -645,13 +683,20 @@ describe('SnapshotRestoreService', () => {
                     }
                 ]
             } as unknown as Partial<MetahubSnapshot>),
-            'user-1'
+            'user-1',
+            {
+                beforeCommit: async (_transactionExecutor, restoredIdMaps) => {
+                    mappingsSeenAtCommit = restoredIdMaps
+                }
+            }
         )
 
         const restoredProjectId = (insertedRows['_mhb_playcanvas_projects']?.[0] as { id?: string } | undefined)?.id
         const restoredSceneId = (insertedRows['_mhb_playcanvas_scenes']?.[0] as { id?: string } | undefined)?.id
         const restoredManifest = insertedRows['_mhb_playcanvas_publication_manifests']?.[0] as { manifest_checksum?: string } | undefined
-        const restoredWidget = insertedRows['_mhb_widgets']?.[0] as { config?: { runtimeManifest?: Record<string, unknown> } } | undefined
+        const restoredWidget = insertedRows['_mhb_widgets']?.[0] as
+            | { id?: string; config?: { runtimeManifest?: Record<string, unknown> } }
+            | undefined
 
         expect(restoredProjectId).toBeTruthy()
         expect(restoredSceneId).toBeTruthy()
@@ -664,6 +709,13 @@ describe('SnapshotRestoreService', () => {
             sceneId: restoredSceneId,
             checksum: restoredManifest?.manifest_checksum,
             failClosed: true
+        })
+        expect(mappingsSeenAtCommit).toEqual(restoredIds)
+        expect(restoredIds).toEqual({
+            entityIds: { 'old-object-id': expect.any(String) },
+            playCanvasProjectIds: { [sourceProjectId]: restoredProjectId },
+            playCanvasSceneIds: { [sourceSceneId]: restoredSceneId },
+            runtimeManifestChecksums: { [sourceChecksum]: restoredManifest?.manifest_checksum }
         })
     })
 

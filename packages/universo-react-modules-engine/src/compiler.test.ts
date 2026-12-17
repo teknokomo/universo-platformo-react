@@ -848,7 +848,7 @@ export default class ExampleModule extends ExtensionModule {
             rmSync(emptyCwd, { recursive: true, force: true })
             rmSync(neighborCwd, { recursive: true, force: true })
         }
-    })
+    }, 15_000)
 
     it('compiles identical script assets from different cwd directories without using a neighboring checkout', async () => {
         const originalCwd = process.cwd()

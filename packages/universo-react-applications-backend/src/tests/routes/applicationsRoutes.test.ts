@@ -44,15 +44,18 @@ jest.mock('../../services/runtimeFlightRoomBridge', () => ({
         mockDescribeFlightContext(applicationId, userId, workspaceId)
 }))
 
+import { createHash } from 'crypto'
 import type { Request, Response, NextFunction } from 'express'
 import type { RateLimitRequestHandler } from 'express-rate-limit'
 import { getGlobalRoleCodename, hasSubjectPermission, isSuperuser } from '@universo-react/admin-backend'
+import { PLAYCANVAS_HOST_CONTRACT_VERSION } from '@teknokomo/platformo-react-contracts/playcanvas/host'
 const express = require('express') as typeof import('express')
 const request = require('supertest') as typeof import('supertest')
 import type { DbExecutor } from '@universo-react/utils'
 import { isUuidV7 } from '@universo-react/utils'
 import { createMockDbExecutor, createMockDataStore } from '../utils/dbMocks'
 import { createApplicationsRoutes } from '../../routes/applicationsRoutes'
+import { ProductRuntimeAdapterRegistry, type ProductRuntimeAdapter } from '../../realtime/productRuntimeAdapterRegistry'
 import { ROLE_PERMISSIONS } from '../../routes/guards'
 import { RuntimeModulesService } from '../../services/runtimeModulesService'
 import { RuntimeLedgerService } from '../../services/runtimeLedgersService'
@@ -60,6 +63,7 @@ import { UpdateFailure } from '../../shared/runtimeHelpers'
 import { issueRuntimeRecordHandle } from '../../services/runtimeRecordHandle'
 import { fingerprintEconomyTradeBody } from '../../services/runtimeEconomyService'
 import { hashEconomyIdempotencyKey, hashLegacyEconomyIdempotencyKey } from '../../services/runtimeEconomyIdempotency'
+import { createRuntimeEconomyPolicyFixture } from '../fixtures/runtimeEconomyPolicy'
 import { buildRuntimeRecordAccessClause, type RuntimeObjectCollectionAttr } from '../../controllers/runtimeRowsController'
 import { computePlayCanvasRuntimeManifestChecksum } from '../../controllers/runtimePlayCanvasController'
 import {
@@ -2847,6 +2851,7 @@ describe('Applications Routes', () => {
             const runtimeSchemaName = buildRuntimeSchemaName(runtimeApplicationId)
             const projectId = '018f8a78-7b8f-7c1d-a111-2222333344e9'
             const sceneId = '018f8a78-7b8f-7c1d-a111-2222333344ea'
+            const sourceWidgetId = '018f8a78-7b8f-7c1d-a111-2222333344eb'
             const runtimeManifest = {
                 schemaVersion: '1',
                 projectId,
@@ -2897,6 +2902,9 @@ describe('Applications Routes', () => {
                     expect(params).toEqual([runtimeSchemaName])
                     return [{ exists: true }]
                 }
+                if (sql.includes('AS "widgetsExist"') && sql.includes("'_app_widgets'")) {
+                    return [{ widgetsExist: true, layoutsExist: true }]
+                }
                 if (sql.includes(`FROM "${runtimeSchemaName}"."_app_playcanvas_manifests"`)) {
                     return [
                         {
@@ -2904,6 +2912,27 @@ describe('Applications Routes', () => {
                             source_scene_id: sceneId,
                             manifest_checksum: checksum,
                             runtime_manifest: runtimeManifest
+                        }
+                    ]
+                }
+                if (
+                    sql.includes(`FROM "${runtimeSchemaName}"."_app_widgets"`) &&
+                    sql.includes(`JOIN "${runtimeSchemaName}"."_app_layouts"`)
+                ) {
+                    return [
+                        {
+                            widgetId: sourceWidgetId,
+                            scopeEntityId: null,
+                            config: {
+                                title: { en: 'Main flight', ru: 'Основной полёт' },
+                                runtimeManifest: {
+                                    source: 'publishedManifest',
+                                    projectId,
+                                    sceneId,
+                                    checksum,
+                                    failClosed: true
+                                }
+                            }
                         }
                     ]
                 }
@@ -2921,6 +2950,13 @@ describe('Applications Routes', () => {
                     projectId,
                     sceneId,
                     checksum,
+                    sourceWidgets: [
+                        {
+                            widgetId: sourceWidgetId,
+                            scopeEntityId: null,
+                            title: { en: 'Main flight', ru: 'Основной полёт' }
+                        }
+                    ],
                     assets: [],
                     scripts: [],
                     metadata: expect.objectContaining({
@@ -2934,6 +2970,114 @@ describe('Applications Routes', () => {
                 expect.stringContaining(`FROM "${runtimeSchemaName}"."_app_playcanvas_manifests"`),
                 []
             )
+        })
+
+        it('serves the separately hashed browser UI only through the authenticated application route', async () => {
+            const runtimeApplicationId = '018f8a78-7b8f-7c1d-a111-2222333344e7'
+            const runtimeSchemaName = buildRuntimeSchemaName(runtimeApplicationId)
+            const projectId = '018f8a78-7b8f-7c1d-a111-2222333344e6'
+            const sceneId = '018f8a78-7b8f-7c1d-a111-2222333344e5'
+            const bytes = Buffer.from('export const mount = () => undefined')
+            const descriptor = {
+                artifactType: 'mmoomm-browser-ui' as const,
+                browserUiAbiVersion: 1 as const,
+                productId: 'universo-mmoomm',
+                productVersion: '0.1.0',
+                hostContractVersion: PLAYCANVAS_HOST_CONTRACT_VERSION,
+                moduleFormat: 'esm' as const,
+                artifactHash: createHash('sha256').update(bytes).digest('hex')
+            }
+            const runtimeManifest = {
+                schemaVersion: '1',
+                projectId,
+                sceneId,
+                checksum: '',
+                assets: [],
+                scripts: [],
+                metadata: { productId: descriptor.productId, mmoomm: {} }
+            }
+            const checksum = computePlayCanvasRuntimeManifestChecksum(runtimeManifest)
+            runtimeManifest.checksum = checksum
+            const { dataSource, applicationRepo, applicationUserRepo } = buildDataSource()
+            applicationRepo.findOne.mockResolvedValue({
+                id: runtimeApplicationId,
+                schemaName: runtimeSchemaName,
+                workspacesEnabled: false
+            })
+            applicationUserRepo.findOne.mockResolvedValue({
+                applicationId: runtimeApplicationId,
+                userId: 'test-user-id',
+                role: 'member'
+            })
+            const originalQueryImpl = (dataSource.query as jest.Mock).getMockImplementation()
+            ;(dataSource.query as jest.Mock).mockImplementation(async (sql: string, params?: unknown[]) => {
+                if (sql.includes('FROM information_schema.tables') && sql.includes("_app_playcanvas_manifests'")) {
+                    expect(params).toEqual([runtimeSchemaName])
+                    return [{ exists: true }]
+                }
+                if (sql.includes(`FROM "${runtimeSchemaName}"."_app_playcanvas_manifests"`)) {
+                    return [
+                        {
+                            source_project_id: projectId,
+                            source_scene_id: sceneId,
+                            manifest_checksum: checksum,
+                            runtime_manifest: runtimeManifest
+                        }
+                    ]
+                }
+                return originalQueryImpl ? originalQueryImpl(sql, params) : []
+            })
+
+            const registry = new ProductRuntimeAdapterRegistry()
+            const adapter = {
+                policyVersion: 1,
+                manifest: {
+                    productId: descriptor.productId,
+                    productVersion: descriptor.productVersion,
+                    protocolVersion: 2,
+                    schemaFingerprint: 'schema-v1',
+                    browserUi: { artifactPath: 'dist/browser-ui.mjs', descriptor }
+                },
+                createRoomPolicy: () => ({}),
+                normalizePlayCanvasRuntimeManifestMetadata: (metadata: unknown) =>
+                    metadata && typeof metadata === 'object' && (metadata as { productId?: unknown }).productId === descriptor.productId
+                        ? { productId: descriptor.productId, mmoomm: {} }
+                        : undefined
+            } as unknown as ProductRuntimeAdapter
+            registry.register(adapter, undefined, { descriptor, bytes })
+
+            const app = buildApp(dataSource)
+            app.locals.productRuntimeAdapterRegistry = registry
+            const response = await request(app)
+                .get(`/applications/${runtimeApplicationId}/runtime/playcanvas-browser-ui`)
+                .query({
+                    artifactType: descriptor.artifactType,
+                    browserUiAbiVersion: String(descriptor.browserUiAbiVersion),
+                    productId: descriptor.productId,
+                    productVersion: descriptor.productVersion,
+                    hostContractVersion: String(descriptor.hostContractVersion),
+                    moduleFormat: descriptor.moduleFormat,
+                    artifactHash: descriptor.artifactHash
+                })
+                .expect(200)
+
+            expect(response.headers['content-type']).toBe('text/javascript; charset=utf-8')
+            expect(response.headers['cache-control']).toBe('private, no-store')
+            expect(response.headers['x-content-type-options']).toBe('nosniff')
+            expect(response.text).toBe(bytes.toString('utf8'))
+
+            const unauthenticatedData = buildDataSource()
+            const unauthenticatedApp = express()
+            const denyAuth = (_req: Request, res: Response, _next: NextFunction) => res.status(401).json({ error: 'Unauthorized' })
+            unauthenticatedApp.use(
+                '/applications',
+                createApplicationsRoutes(denyAuth, () => unauthenticatedData.dataSource, mockRateLimiter, mockRateLimiter)
+            )
+            await request(unauthenticatedApp)
+                .get(`/applications/${runtimeApplicationId}/runtime/playcanvas-browser-ui`)
+                .query({ artifactHash: descriptor.artifactHash })
+                .expect(401)
+            expect(unauthenticatedData.dataSource.query).not.toHaveBeenCalled()
         })
 
         it('returns an empty manifest list when the runtime schema has no PlayCanvas manifest table', async () => {
@@ -3000,6 +3144,7 @@ describe('Applications Routes', () => {
                     expect(params).toEqual([runtimeSchemaName])
                     return [{ exists: true }]
                 }
+                if (sql.includes('AS "widgetsExist"')) return [{ widgetsExist: false, layoutsExist: false }]
                 if (sql.includes(`FROM "${runtimeSchemaName}"."_app_playcanvas_manifests"`)) {
                     return [
                         {
@@ -3047,6 +3192,7 @@ describe('Applications Routes', () => {
                 if (sql.includes('FROM information_schema.tables') && sql.includes("_app_playcanvas_manifests'")) {
                     return [{ exists: true }]
                 }
+                if (sql.includes('AS "widgetsExist"')) return [{ widgetsExist: false, layoutsExist: false }]
                 if (sql.includes(`FROM "${runtimeSchemaName}"."_app_playcanvas_manifests"`)) {
                     return [
                         {
@@ -16406,6 +16552,68 @@ describe('Applications Routes', () => {
         const economyOperationRowId = '018f8a78-7b8f-7c1d-a111-2222333346d2'
         const economyWalletLedgerId = '018f8a78-7b8f-7c1d-a111-2222333346d3'
         const economyInventoryLedgerId = '018f8a78-7b8f-7c1d-a111-2222333346d4'
+        const economyProductId = 'universo-mmoomm'
+        const economyProductProjectId = '018f8a78-7b8f-7c1d-a111-2222333346f0'
+        const economyProductSceneId = '018f8a78-7b8f-7c1d-a111-2222333346f1'
+        const economyRuntimeManifest = {
+            schemaVersion: '1',
+            projectId: economyProductProjectId,
+            sceneId: economyProductSceneId,
+            checksum: '',
+            assets: [],
+            scripts: [],
+            metadata: { productId: economyProductId }
+        }
+        economyRuntimeManifest.checksum = computePlayCanvasRuntimeManifestChecksum(economyRuntimeManifest)
+        const economyRuntimeManifestRow = {
+            source_project_id: economyProductProjectId,
+            source_scene_id: economyProductSceneId,
+            manifest_checksum: economyRuntimeManifest.checksum,
+            runtime_manifest: economyRuntimeManifest
+        }
+
+        const createEconomyProductRuntimeAdapterRegistry = () => {
+            const registry = new ProductRuntimeAdapterRegistry()
+            const policy = createRuntimeEconomyPolicyFixture({
+                evaluateTrade: (input) => {
+                    if (!input.atStation) return { ok: false, code: 'ECONOMY_NOT_AT_STATION' }
+                    if (input.marketEnabled !== true || !input.marketEntry) {
+                        return { ok: false, code: 'ECONOMY_MARKET_DISABLED' }
+                    }
+                    const operationTypeCode = input.kind === 'sell' ? 'Sell' : 'Buy'
+                    return {
+                        ok: true,
+                        value: {
+                            operationTypeCode,
+                            operationKind: operationTypeCode,
+                            quantity: input.request.quantity,
+                            unitPrice: input.marketEntry.price,
+                            totalPrice: input.request.quantity * input.marketEntry.price
+                        }
+                    }
+                }
+            })
+            const adapter = {
+                policyVersion: 1,
+                manifest: {
+                    productId: economyProductId,
+                    productVersion: '0.1.0',
+                    protocolVersion: 2,
+                    schemaFingerprint: 'mmoomm:test-economy-policy-v1'
+                },
+                createRoomPolicy: () => ({}),
+                normalizePlayCanvasRuntimeManifestMetadata: (metadata: unknown) =>
+                    metadata &&
+                    typeof metadata === 'object' &&
+                    !Array.isArray(metadata) &&
+                    (metadata as { productId?: unknown }).productId === economyProductId
+                        ? { productId: economyProductId }
+                        : undefined,
+                createEconomyPolicy: () => policy
+            } as ProductRuntimeAdapter
+            registry.register(adapter)
+            return registry
+        }
 
         const economyBehaviorConfig = {
             recordBehavior: {
@@ -16838,6 +17046,12 @@ describe('Applications Routes', () => {
                 const statement = String(sql)
 
                 if (statement.includes('pg_advisory_xact_lock')) return []
+                if (statement.includes('information_schema.tables') && params?.[1] === '_app_playcanvas_manifests') {
+                    return [{ exists: true }]
+                }
+                if (statement.includes(`FROM "${economySchemaName}"."_app_playcanvas_manifests"`)) {
+                    return [economyRuntimeManifestRow]
+                }
 
                 if (statement.includes('INSERT INTO')) {
                     if (statement.includes('obj_economy_idempotency')) return [{ id: '018f8a78-7b8f-7c1d-a111-22223333471d' }]
@@ -16937,6 +17151,7 @@ describe('Applications Routes', () => {
         const buildEconomyApp = (dataSource: ReturnType<typeof buildDataSource>['dataSource'], userId = economyUserId) => {
             const app = express()
             app.use(express.json())
+            app.locals.productRuntimeAdapterRegistry = createEconomyProductRuntimeAdapterRegistry()
             const economyAuth: RequestHandler = (req, _res, next) => {
                 if (userId) {
                     ;(req as Request & { user?: { id: string } }).user = { id: userId }

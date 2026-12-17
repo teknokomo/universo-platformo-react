@@ -549,18 +549,20 @@ describe('applications-frontend api wrappers', () => {
         expect(get).toHaveBeenCalledWith('/applications/app-1/connectors/s1')
 
         connectorsApi.createConnector('app-1', {
-            codename: 's',
             name: { en: 'Name' },
-            description: { en: 'Desc' }
+            description: { en: 'Desc' },
+            publicationId: 'publication-1',
+            sortOrder: 7
         })
         expect(post).toHaveBeenCalledWith('/applications/app-1/connectors', {
-            codename: 's',
             name: { en: 'Name' },
-            description: { en: 'Desc' }
+            description: { en: 'Desc' },
+            publicationId: 'publication-1',
+            sortOrder: 7
         })
 
-        connectorsApi.updateConnector('app-1', 's1', { codename: 's2' })
-        expect(patch).toHaveBeenCalledWith('/applications/app-1/connectors/s1', { codename: 's2' })
+        connectorsApi.updateConnector('app-1', 's1', { name: { en: 'Changed' }, sortOrder: 8 })
+        expect(patch).toHaveBeenCalledWith('/applications/app-1/connectors/s1', { name: { en: 'Changed' }, sortOrder: 8 })
 
         connectorsApi.deleteConnector('app-1', 's1')
         expect(del).toHaveBeenCalledWith('/applications/app-1/connectors/s1')

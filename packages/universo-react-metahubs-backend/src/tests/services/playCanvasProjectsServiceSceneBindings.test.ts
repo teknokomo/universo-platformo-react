@@ -108,7 +108,7 @@ describe('parseNativeSceneScriptBindings', () => {
                 sceneEntityStableId: 'entity-enabled',
                 scriptName: 'disabledComponentScript',
                 attributeValues: {},
-                sortOrder: 1,
+                sortOrder: 0,
                 enabled: true,
                 effectiveEnabled: false
             },
@@ -116,11 +116,48 @@ describe('parseNativeSceneScriptBindings', () => {
                 sceneEntityStableId: 'entity-enabled',
                 scriptName: 'disabledScript',
                 attributeValues: {},
-                sortOrder: 2,
+                sortOrder: 1,
                 enabled: false,
                 effectiveEnabled: false
             }
         ])
+    })
+
+    it('keeps per-entity script order stable when Editor reorders scene entities', () => {
+        const first: PlayCanvasEditorScenePayload = {
+            schemaVersion: '1',
+            entities: [
+                {
+                    id: 'entity-ship',
+                    components: {
+                        script: {
+                            scripts: {
+                                flightControl: { enabled: true, attributes: {} },
+                                remoteShips: { enabled: true, attributes: {} }
+                            },
+                            order: ['flightControl', 'remoteShips']
+                        }
+                    }
+                },
+                {
+                    id: 'entity-camera',
+                    components: {
+                        script: {
+                            scripts: { followCamera: { enabled: true, attributes: {} } },
+                            order: ['followCamera']
+                        }
+                    }
+                }
+            ]
+        }
+        const reordered: PlayCanvasEditorScenePayload = { ...first, entities: [...first.entities].reverse() }
+
+        const project = (value: PlayCanvasEditorScenePayload) =>
+            parseNativeSceneScriptBindings(value, sceneId)
+                .bindings.map(({ sceneEntityStableId, scriptName, sortOrder }) => ({ sceneEntityStableId, scriptName, sortOrder }))
+                .sort((left, right) => left.scriptName.localeCompare(right.scriptName))
+
+        expect(project(reordered)).toEqual(project(first))
     })
 
     it('rejects order/content mismatch without dropping scripts', () => {
@@ -198,7 +235,7 @@ describe('parseNativeSceneScriptBindings', () => {
             sceneEntityStableId: 'entity-second',
             scriptName: 'flightControl',
             attributeValues: { speed: 42 },
-            sortOrder: 1,
+            sortOrder: 0,
             enabled: false
         })
 
@@ -215,7 +252,7 @@ describe('parseNativeSceneScriptBindings', () => {
                 sceneEntityStableId: 'entity-second',
                 scriptName: 'flightControl',
                 attributeValues: { speed: 42 },
-                sortOrder: 1,
+                sortOrder: 0,
                 enabled: false,
                 effectiveEnabled: false
             }

@@ -26,6 +26,14 @@ const mockPoolKnexTransaction = jest.fn(async (cb: (trx: unknown) => Promise<unk
 )
 const mockSoftDelete = jest.fn(async () => true)
 const mockRestoreFromSnapshot = jest.fn(async () => undefined)
+const mockRestoreFromSnapshotWithMappings = jest.fn(async () => ({
+    entityIds: { '018f8a78-7b8f-7c1d-a111-222233334450': '018f8a78-7b8f-7c1d-a111-222233334451' },
+    playCanvasProjectIds: { '018f8a78-7b8f-7c1d-a111-222233334452': '018f8a78-7b8f-7c1d-a111-222233334453' },
+    playCanvasSceneIds: {},
+    runtimeManifestChecksums: {}
+}))
+const mockLoadExactMetahubPublicationForkSnapshot = jest.fn()
+const mockPersistMetahubPublicationForkOrigin = jest.fn(async () => ({ id: 'fork-origin-1' }))
 const mockExportPlayCanvasSnapshotFromSchema = jest.fn(async () => ({
     schemaVersion: 1,
     projects: [
@@ -65,6 +73,18 @@ const mockSerializeMetahub = jest.fn(async () => ({
     metahubId: '018f8a78-7b8f-7c1d-a111-222233334444',
     entities: {}
 }))
+const mockCaptureMetahubPublicationSourceSnapshot = jest.fn(
+    async (_executor: unknown, metahubId: string, userId: string, snapshot: Record<string, any>) => ({
+        ...snapshot,
+        sourceGraph: {
+            schemaVersion: 1,
+            sourceId: metahubId,
+            namespace: 'metahub.imported-root',
+            owner: { kind: 'user', id: userId },
+            dependencies: []
+        }
+    })
+)
 const mockCalculateSnapshotHash = jest.fn(() => 'canonical-snapshot-hash')
 const mockRefreshPlayCanvasRuntimeManifests = jest.fn(async () => undefined)
 const mockAttachLayoutsToSnapshot = jest.fn(async () => undefined)
@@ -108,8 +128,20 @@ jest.mock('../../domains/ddl', () => ({
     }),
     poolKnexTransaction: (cb: (trx: unknown) => Promise<unknown>) => mockPoolKnexTransaction(cb),
     createPoolSnapshotRestoreService: () => ({
-        restoreFromSnapshot: (...args: unknown[]) => mockRestoreFromSnapshot(...args)
+        restoreFromSnapshot: (...args: unknown[]) => mockRestoreFromSnapshot(...args),
+        restoreFromSnapshotWithMappings: (...args: unknown[]) => mockRestoreFromSnapshotWithMappings(...args)
     })
+}))
+
+jest.mock('../../domains/metahubs/services/MetahubPublicationForkService', () => ({
+    __esModule: true,
+    isMetahubPublicationForkError: () => false,
+    loadExactMetahubPublicationForkSnapshot: (...args: unknown[]) => mockLoadExactMetahubPublicationForkSnapshot(...args)
+}))
+
+jest.mock('../../domains/metahubs/services/MetahubPublicationForkUpdateService', () => ({
+    __esModule: true,
+    persistMetahubPublicationForkOrigin: (...args: unknown[]) => mockPersistMetahubPublicationForkOrigin(...args)
 }))
 
 jest.mock('../../domains/branches/services/MetahubBranchesService', () => ({
@@ -126,6 +158,12 @@ jest.mock('../../domains/publications/services/SnapshotSerializer', () => ({
         calculateHash: (...args: unknown[]) => mockCalculateSnapshotHash(...args),
         refreshPlayCanvasRuntimeManifests: (...args: unknown[]) => mockRefreshPlayCanvasRuntimeManifests(...args)
     }))
+}))
+
+jest.mock('../../domains/publications/services/metahubPublicationSourceSnapshot', () => ({
+    __esModule: true,
+    ...jest.requireActual('../../domains/publications/services/metahubPublicationSourceSnapshot'),
+    captureMetahubPublicationSourceSnapshot: (...args: any[]) => mockCaptureMetahubPublicationSourceSnapshot(...args)
 }))
 
 jest.mock('../../domains/shared/snapshotLayouts', () => ({
@@ -183,6 +221,12 @@ const mockRemoveMetahubMember = jest.fn(async () => undefined)
 const mockCountMetahubMembers = jest.fn(async () => 0)
 const mockCreatePublication = jest.fn(async () => ({ id: 'pub-1' }))
 const mockCreatePublicationVersion = jest.fn(async () => ({ id: 'version-1', versionNumber: 1 }))
+const mockFindPublicationById = jest.fn(async () => null)
+const mockFindPublicationVersionById = jest.fn(async () => null)
+const mockCreateMetahubSourceDependency = jest.fn(async () => ({ id: 'source-dependency-new' }))
+const mockInsertMetahubSourceDependencyAudit = jest.fn(async () => undefined)
+const mockListMetahubSourceDependencies = jest.fn(async () => [])
+const mockLockMetahubSourceGraph = jest.fn(async () => undefined)
 const mockCopyMetahubPackages = jest.fn(async () => 0)
 const mockFindBranchByIdAndMetahub = jest.fn(async () => null)
 const mockFindBranchesByMetahub = jest.fn(async () => [])
@@ -230,6 +274,12 @@ jest.mock('../../persistence', () => ({
     softDelete: (...args: any[]) => mockSoftDelete(...args),
     createPublication: (...args: any[]) => mockCreatePublication(...args),
     createPublicationVersion: (...args: any[]) => mockCreatePublicationVersion(...args),
+    findPublicationById: (...args: any[]) => mockFindPublicationById(...args),
+    findPublicationVersionById: (...args: any[]) => mockFindPublicationVersionById(...args),
+    createMetahubSourceDependency: (...args: any[]) => mockCreateMetahubSourceDependency(...args),
+    insertMetahubSourceDependencyAudit: (...args: any[]) => mockInsertMetahubSourceDependencyAudit(...args),
+    listMetahubSourceDependencies: (...args: any[]) => mockListMetahubSourceDependencies(...args),
+    lockMetahubSourceGraph: (...args: any[]) => mockLockMetahubSourceGraph(...args),
     copyMetahubPackages: (...args: any[]) => mockCopyMetahubPackages(...args)
 }))
 
@@ -268,6 +318,7 @@ const express = require('express') as typeof import('express')
 const request = require('supertest') as typeof import('supertest')
 
 import { createMetahubsRoutes } from '../../domains/metahubs/routes/metahubsRoutes'
+import { createMetahubsController } from '../../domains/metahubs/controllers/metahubsController'
 import { MetahubSchemaService } from '../../domains/metahubs/services/MetahubSchemaService'
 import { testCodenameVlc } from '../utils/codenameTestHelpers'
 import { buildSnapshotEnvelope, buildVLC, computeSnapshotHash } from '@universo-react/utils'
@@ -313,6 +364,8 @@ describe('Metahubs Routes', () => {
     beforeEach(() => {
         jest.clearAllMocks()
         mockFindMetahubById.mockReset().mockResolvedValue(null)
+        mockListMetahubSourceDependencies.mockReset().mockResolvedValue([])
+        mockLockMetahubSourceGraph.mockReset().mockResolvedValue(undefined)
         mockFindBranchByIdAndMetahub.mockReset().mockResolvedValue(null)
         jest.spyOn(MetahubSchemaService.prototype, 'rewriteBaselineMigrationVersion').mockResolvedValue(undefined)
         jest.spyOn(MetahubSchemaService.prototype, 'resolvePublicStructureVersion').mockImplementation(
@@ -350,6 +403,9 @@ describe('Metahubs Routes', () => {
         mockReplacePlayCanvasPublicationManifests.mockResolvedValue(undefined)
         mockExportPlayCanvasSnapshotFromSchema.mockClear()
         mockRestorePlayCanvasSnapshot.mockClear()
+        mockRestoreFromSnapshotWithMappings.mockClear()
+        mockLoadExactMetahubPublicationForkSnapshot.mockReset()
+        mockPersistMetahubPublicationForkOrigin.mockReset().mockResolvedValue({ id: 'fork-origin-1' })
         mockRefreshPlayCanvasRuntimeManifests.mockClear()
         mockExportPlayCanvasSnapshotFromSchema.mockResolvedValue({
             schemaVersion: 1,
@@ -1026,6 +1082,118 @@ describe('Metahubs Routes', () => {
                 targetMetahubId: '018f8a78-7b8f-7c1d-a111-222233334444',
                 userId: 'test-user-id'
             })
+        })
+
+        it('persists the exact publication fork origin with SnapshotRestoreService ID mappings', async () => {
+            const targetMetahubId = '018f8a78-7b8f-7c1d-a111-222233334444'
+            const targetBranchId = '018f8a78-7b8f-7c1d-a111-222233334455'
+            const publicationId = '018f8a78-7b8f-7c1d-a111-222233334456'
+            const publicationVersionId = '018f8a78-7b8f-7c1d-a111-222233334457'
+            const snapshotHash = 'a'.repeat(64)
+            const restoreIdMaps = {
+                entityIds: { '018f8a78-7b8f-7c1d-a111-222233334450': '018f8a78-7b8f-7c1d-a111-222233334451' },
+                playCanvasProjectIds: { '018f8a78-7b8f-7c1d-a111-222233334452': '018f8a78-7b8f-7c1d-a111-222233334453' },
+                playCanvasSceneIds: {},
+                runtimeManifestChecksums: {}
+            }
+            const sourceMetahub = {
+                id: 'metahub-1',
+                codename: 'source-hub',
+                slug: 'source-hub',
+                isPublic: false,
+                defaultBranchId: 'branch-1',
+                templateId: null,
+                templateVersionId: null,
+                name: { _schema: 'v1', _primary: 'en', locales: { en: { content: 'Source Metahub' } } },
+                description: null
+            }
+            const copiedMetahub = {
+                id: targetMetahubId,
+                defaultBranchId: targetBranchId,
+                codename: 'source-hub-copy',
+                slug: 'source-hub-copy',
+                isPublic: false,
+                name: { _schema: 'v1', _primary: 'en', locales: { en: { content: 'Source Metahub (copy)' } } },
+                description: null,
+                _uplVersion: 1,
+                _uplCreatedAt: new Date(),
+                _uplUpdatedAt: new Date()
+            }
+            const sourceBranch = {
+                id: 'branch-1',
+                metahubId: 'metahub-1',
+                sourceBranchId: null,
+                branchNumber: 1,
+                codename: 'main',
+                schemaName: 'mhb_a1b2c3d4e5f67890abcdef1234567890_b1',
+                structureVersion: '0.1.0',
+                lastTemplateVersionId: null,
+                lastTemplateVersionLabel: null,
+                lastTemplateSyncedAt: null,
+                name: { _schema: 'v1', _primary: 'en', locales: { en: { content: 'Main' } } },
+                description: null,
+                _uplDeleted: false,
+                _mhbDeleted: false
+            }
+            const targetBranch = { ...sourceBranch, id: targetBranchId, metahubId: targetMetahubId, _uplVersion: 1 }
+
+            mockFindMetahubById.mockImplementation(async (_executor: unknown, metahubId: string) =>
+                metahubId === 'metahub-1' ? sourceMetahub : copiedMetahub
+            )
+            mockFindBranchesByMetahub.mockResolvedValue([sourceBranch])
+            mockFindBranchByIdAndMetahub.mockResolvedValue(targetBranch)
+            mockFindMetahubByCodename.mockResolvedValue(null)
+            mockFindMetahubBySlug.mockResolvedValue(null)
+            mockCreateMetahub.mockResolvedValue(copiedMetahub)
+            mockCreateBranch.mockResolvedValue(targetBranch)
+            mockLoadExactMetahubPublicationForkSnapshot.mockResolvedValue({
+                sourceMetahubId: 'metahub-1',
+                sourceBranchId: 'branch-1',
+                publicationId,
+                publicationVersionId,
+                publicationVersionNumber: 8,
+                snapshotHash,
+                snapshot: {
+                    version: 1,
+                    versionEnvelope: { structureVersion: '0.1.0', templateVersion: null, snapshotFormatVersion: 1 },
+                    generatedAt: '2026-12-01T00:00:00.000Z',
+                    metahubId: 'metahub-1',
+                    entities: {}
+                },
+                sourceGraph: null
+            })
+            mockRestoreFromSnapshotWithMappings.mockResolvedValue(restoreIdMaps)
+            mockExec.query.mockImplementation(async (sql: string) => (sql.includes('uuid_generate_v7') ? [{ id: targetMetahubId }] : []))
+            const initializeSchema = jest.spyOn(MetahubSchemaService.prototype, 'initializeSchema').mockResolvedValue(undefined)
+
+            await request(buildApp())
+                .post('/metahub/metahub-1/copy')
+                .send({
+                    name: { en: 'Source Metahub (copy)' },
+                    codename: testCodenameVlc('source-hub-copy'),
+                    copyDefaultBranchOnly: true,
+                    forkFromPublication: { publicationId, publicationVersionId, snapshotHash }
+                })
+                .expect(201)
+
+            expect(mockRestoreFromSnapshotWithMappings).toHaveBeenCalledWith(targetMetahubId, expect.any(Object), 'test-user-id')
+            expect(mockPersistMetahubPublicationForkOrigin).toHaveBeenCalledWith(
+                mockExec,
+                expect.objectContaining({
+                    forkMetahubId: targetMetahubId,
+                    targetBranch,
+                    sourceMetahubId: 'metahub-1',
+                    publicationId,
+                    publicationVersionId,
+                    publicationVersionNumber: 8,
+                    sourceSnapshotHash: snapshotHash,
+                    sourceGraph: null,
+                    sourceToForkIds: restoreIdMaps,
+                    userId: 'test-user-id'
+                }),
+                undefined
+            )
+            initializeSchema.mockRestore()
         })
 
         it('cleans copied schemas and file trees only after the outer metadata transaction rolls back', async () => {
@@ -2365,9 +2533,21 @@ describe('Metahubs Routes', () => {
                     snapshotHash: 'canonical-snapshot-hash',
                     snapshotJson: expect.objectContaining({
                         metahubId: '018f8a78-7b8f-7c1d-a111-222233334444',
-                        generatedAt: '2026-04-04T00:00:00.000Z'
+                        generatedAt: '2026-04-04T00:00:00.000Z',
+                        sourceGraph: expect.objectContaining({
+                            schemaVersion: 1,
+                            sourceId: '018f8a78-7b8f-7c1d-a111-222233334444',
+                            owner: { kind: 'user', id: 'test-user-id' },
+                            dependencies: []
+                        })
                     })
                 })
+            )
+            expect(mockCaptureMetahubPublicationSourceSnapshot).toHaveBeenCalledWith(
+                expect.anything(),
+                '018f8a78-7b8f-7c1d-a111-222233334444',
+                'test-user-id',
+                expect.objectContaining({ metahubId: '018f8a78-7b8f-7c1d-a111-222233334444' })
             )
             expect(mockReplacePlayCanvasPublicationManifests).toHaveBeenCalledWith(transactionExecutors[1], 'test_schema', {
                 projectIds: [],
@@ -2616,6 +2796,162 @@ describe('Metahubs Routes', () => {
                             workspaceMode: 'required'
                         }
                     })
+                })
+            )
+        })
+
+        it('rebinds a standalone imported source graph to the target metahub and importing owner', async () => {
+            const sourceMetahubId = '018f8a78-7b8f-7c1d-a111-222233334444'
+            const targetMetahubId = '018f8a78-7b8f-7c1d-a111-222233334455'
+            const importingUserId = '018f8a78-7b8f-4c1d-a111-222233334466'
+            const sourceGraph = {
+                schemaVersion: 1,
+                sourceId: sourceMetahubId,
+                namespace: 'metahub.imported-root',
+                owner: { kind: 'user', id: '018f8a78-7b8f-4c1d-a111-222233334477' },
+                dependencies: []
+            }
+            const metahubRow = {
+                id: targetMetahubId,
+                name: createLocalizedContent('en', 'Imported Metahub'),
+                codename: testCodenameVlc('imported-root'),
+                defaultBranchId: 'branch-imported'
+            }
+            const envelope = makeTestEnvelope({ sourceGraph })
+
+            mockExec.query.mockImplementation(async (sql: string) => (sql.includes('uuid_generate_v7') ? [{ id: targetMetahubId }] : []))
+            mockCreateMetahub.mockResolvedValueOnce(metahubRow)
+            mockFindMetahubById.mockResolvedValueOnce(metahubRow)
+            mockFindBranchByIdAndMetahub.mockResolvedValueOnce({
+                id: 'branch-imported',
+                schemaName: 'imported_schema',
+                metahubId: targetMetahubId
+            })
+            mockSerializeMetahub.mockImplementationOnce(async () => ({
+                version: 1,
+                generatedAt: '2026-04-04T00:00:00.000Z',
+                metahubId: targetMetahubId,
+                entities: {}
+            }))
+            mockCreatePublication.mockResolvedValueOnce({ id: 'pub-imported' })
+            mockCreatePublicationVersion.mockResolvedValueOnce({ id: 'version-imported', versionNumber: 1 })
+            mockExec.transaction.mockImplementation(async (callback: any) => {
+                const tx = { query: jest.fn(async () => []), transaction: jest.fn(), isReleased: () => false }
+                return callback(tx)
+            })
+
+            const app = express()
+            app.use(express.json())
+            const authenticateImportUser = (req: Request, _res: Response, next: NextFunction) => {
+                ;(req as any).user = { id: importingUserId }
+                next()
+            }
+            app.use(
+                '/',
+                createMetahubsRoutes(authenticateImportUser, () => mockExec as any, mockRateLimiter, mockRateLimiter, mockRateLimiter)
+            )
+            app.use(errorHandler)
+
+            await request(app).post('/metahubs/import').send(envelope).expect(201)
+
+            expect(mockCreatePublicationVersion).toHaveBeenCalledWith(
+                expect.anything(),
+                expect.objectContaining({
+                    snapshotJson: expect.objectContaining({
+                        sourceGraph: {
+                            ...sourceGraph,
+                            sourceId: targetMetahubId,
+                            owner: { kind: 'user', id: importingUserId }
+                        }
+                    })
+                })
+            )
+        })
+
+        it('requires a suite archive when importing a snapshot with source dependencies', async () => {
+            const envelope = makeTestEnvelope({
+                sourceGraph: {
+                    schemaVersion: 1,
+                    sourceId: '018f8a78-7b8f-7c1d-a111-222233334444',
+                    namespace: 'metahub.imported-root',
+                    owner: { kind: 'user', id: '018f8a78-7b8f-4c1d-a111-222233334477' },
+                    dependencies: [
+                        {
+                            sourceId: '018f8a78-7b8f-7c1d-a111-222233334455',
+                            namespace: 'metahub.shared-core',
+                            sourceMetahubId: '018f8a78-7b8f-7c1d-a111-222233334455',
+                            publicationId: '018f8a78-7b8f-7c1d-a111-222233334466',
+                            publicationVersionId: '018f8a78-7b8f-7c1d-a111-222233334477',
+                            snapshotHash: 'a'.repeat(64),
+                            required: true
+                        }
+                    ]
+                }
+            })
+
+            const app = buildApp()
+            const response = await request(app).post('/metahubs/import').send(envelope).expect(400)
+
+            expect(response.body.code).toBe('METAHUB_SNAPSHOT_DEPENDENCIES_REQUIRE_SUITE_ARCHIVE')
+            expect(mockCreateMetahub).not.toHaveBeenCalled()
+        })
+
+        it('preserves PlayCanvas authoring in the canonical publication created by a suite restore', async () => {
+            const targetMetahubId = '018f8a78-7b8f-7c1d-a111-222233334444'
+            const metahubRow = {
+                id: targetMetahubId,
+                name: createLocalizedContent('en', 'Suite Metahub'),
+                codename: testCodenameVlc('suite-metahub'),
+                defaultBranchId: 'branch-main'
+            }
+            const envelope = makeTestEnvelope()
+            const authoringSnapshot = {
+                schemaVersion: 1,
+                projects: [],
+                scenes: [],
+                assets: [],
+                scriptAssets: [],
+                sceneScriptBindings: []
+            }
+
+            mockCreateMetahub.mockResolvedValueOnce(metahubRow)
+            mockFindMetahubById.mockResolvedValueOnce(metahubRow)
+            mockFindBranchByIdAndMetahub.mockResolvedValueOnce({
+                id: 'branch-main',
+                schemaName: 'test_schema',
+                metahubId: targetMetahubId
+            })
+            mockSerializeMetahub.mockImplementationOnce(async (_metahubId: string, options: Record<string, unknown>) => ({
+                version: 1,
+                generatedAt: '2026-04-04T00:00:00.000Z',
+                metahubId: targetMetahubId,
+                entities: {},
+                playcanvasProjects: options.playCanvasMode === 'snapshot-runtime' ? authoringSnapshot : undefined
+            }))
+            mockCreatePublication.mockResolvedValueOnce({ id: 'pub-suite' })
+            mockCreatePublicationVersion.mockResolvedValueOnce({ id: 'version-suite', versionNumber: 1 })
+            mockExec.transaction.mockImplementation(async (cb: any) => {
+                const tx = { query: jest.fn(async () => []), transaction: jest.fn(), isReleased: () => false }
+                return cb(tx)
+            })
+
+            const controller = createMetahubsController(() => mockExec as any)
+            const req = {
+                body: envelope,
+                headers: { 'content-length': '0' },
+                user: { id: 'test-user-id' }
+            } as any
+
+            await controller.importSnapshotForSuite(req, envelope, targetMetahubId, [])
+
+            expect(mockSerializeMetahub).toHaveBeenCalledWith(
+                targetMetahubId,
+                expect.objectContaining({ playCanvasMode: 'snapshot-runtime' })
+            )
+            expect(mockCreatePublicationVersion).toHaveBeenCalledWith(
+                expect.anything(),
+                expect.objectContaining({
+                    snapshotJson: expect.objectContaining({ playcanvasProjects: authoringSnapshot })
                 })
             )
         })

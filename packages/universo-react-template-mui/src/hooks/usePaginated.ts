@@ -63,6 +63,8 @@ export interface UsePaginatedReturn<TData> {
 
     // State
     isLoading: boolean
+    isFetching: boolean
+    isPending: boolean
     isError: boolean
     error: Error | null
 
@@ -220,6 +222,8 @@ export function usePaginated<TData = unknown, TSortBy extends string = string>(
         },
         meta: (query.data as { meta?: Record<string, unknown> } | undefined)?.meta,
         isLoading: query.isLoading,
+        isFetching: query.isFetching,
+        isPending: query.isPending,
         isError: query.isError,
         error: query.error,
         actions

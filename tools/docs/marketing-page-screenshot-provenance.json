@@ -1,6 +1,6 @@
 {
     "version": 3,
-    "generatedAt": "2026-11-09T16:59:07.569Z",
+    "generatedAt": "2026-12-14T20:46:27.425Z",
     "generator": "tools/testing/e2e/specs/generators/docs-marketing-page-screenshots.spec.ts",
     "generatorSha256": "9e019cf5e8cf08007cc44891fd5fcb29bef3f8de03999ea9546ca83060fb87ab",
     "manifest": "tools/docs/marketing-page-screenshot-manifest.json",
@@ -48,7 +48,7 @@
                 "height": 900
             },
             "path": "docs/en/.gitbook/assets/marketing-page/marketing-page-runtime-en-light.png",
-            "sha256": "8773b3631737c30d36b168b68525a6bc8e16ac5dfb8c270a7a8f70845f2ffcd6",
+            "sha256": "36cd02e44e0aca81579e9f20de29953fc50286e5aa9ec9ea7b96ec6be3b8e9f2",
             "dimensions": {
                 "width": 1440,
                 "height": 5760
@@ -67,7 +67,7 @@
                 "height": 900
             },
             "path": "docs/ru/.gitbook/assets/marketing-page/marketing-page-runtime-ru-light.png",
-            "sha256": "8f1f811e018f58bd4fade87098a8d847517a74430b6b2659a9cf92aa8dfa1f59",
+            "sha256": "ac23c438d12b2d1955bc50c98680f07fa2ce4d670b371305355024cc7cd45eac",
             "dimensions": {
                 "width": 1440,
                 "height": 5696
@@ -79,7 +79,7 @@
             "id": "marketing-page-runtime-en-light",
             "locale": "en",
             "path": "docs/en/.gitbook/assets/marketing-page/marketing-page-runtime-en-light.png",
-            "sha256": "8773b3631737c30d36b168b68525a6bc8e16ac5dfb8c270a7a8f70845f2ffcd6",
+            "sha256": "36cd02e44e0aca81579e9f20de29953fc50286e5aa9ec9ea7b96ec6be3b8e9f2",
             "dimensions": {
                 "width": 1440,
                 "height": 5760
@@ -89,7 +89,7 @@
             "id": "marketing-page-runtime-ru-light",
             "locale": "ru",
             "path": "docs/ru/.gitbook/assets/marketing-page/marketing-page-runtime-ru-light.png",
-            "sha256": "8f1f811e018f58bd4fade87098a8d847517a74430b6b2659a9cf92aa8dfa1f59",
+            "sha256": "ac23c438d12b2d1955bc50c98680f07fa2ce4d670b371305355024cc7cd45eac",
             "dimensions": {
                 "width": 1440,
                 "height": 5696

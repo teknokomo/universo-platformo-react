@@ -21,7 +21,9 @@ export const MMOOMM_SHADOW_PLAN_STEP_TYPES = [
     'seedEconomyRows',
     'createMiningEnumerationAndConstants',
     'createMiningObjects',
+    'createDomainObjects',
     'seedAsteroidRows',
+    'seedDomainRows',
     'authorScripts',
     'bindSceneScripts',
     'createRuntimeModules',
@@ -174,6 +176,7 @@ export type WelcomePageDefinition = {
 export type EconomyComponentDefinition = {
     codename: string
     dataType: 'STRING' | 'NUMBER' | 'DATE' | 'BOOLEAN' | 'REF'
+    precision?: number
     scale?: number
     required?: boolean
     serverOwned?: boolean
@@ -239,6 +242,26 @@ export type MiningObjectDefinition = {
     codename: string
     name: LocalizedText
     components: EconomyComponentDefinition[]
+}
+
+export type DomainObjectDefinition = {
+    codename: string
+    name: LocalizedText
+    components: EconomyComponentDefinition[]
+}
+
+export type DomainSeedValue =
+    | string
+    | number
+    | boolean
+    | null
+    | { $objectRef: { objectCodename: string; key: string } }
+    | EnumerationSeedReference
+
+export type DomainSeedRowDefinition = {
+    objectCodename: string
+    key: string
+    data: Record<string, DomainSeedValue>
 }
 
 export type AsteroidSeedRowDefinition = {
@@ -317,7 +340,9 @@ export type StepParamsByType = {
     seedEconomyRows: { rows: EconomySeedRowDefinition[] }
     createMiningEnumerationAndConstants: { enumeration: EnumerationDefinition; constants: ConstantSetDefinition }
     createMiningObjects: { object: MiningObjectDefinition }
+    createDomainObjects: { objects: DomainObjectDefinition[] }
     seedAsteroidRows: { objectCodename: string; rows: AsteroidSeedRowDefinition[] }
+    seedDomainRows: { rows: DomainSeedRowDefinition[] }
     authorScripts: { projectCodename: string; scripts: ScriptDefinition[] }
     bindSceneScripts: {
         projectCodename: string

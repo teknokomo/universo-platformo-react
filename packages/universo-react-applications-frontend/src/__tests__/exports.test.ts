@@ -82,5 +82,7 @@ describe('applications-frontend entry exports', () => {
         expect(typeof en).toBe('object')
         expect(typeof ru).toBe('object')
         expect(typeof fallback).toBe('object')
+        expect((en.suiteArchiveImport as Record<string, unknown>).title).toBe('Import a clean application suite')
+        expect((ru.suiteArchiveImport as Record<string, unknown>).title).toBe('Импорт чистого комплекса приложений')
     }, 30000)
 })

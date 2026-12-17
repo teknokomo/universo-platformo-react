@@ -12,7 +12,8 @@ import {
     runtimePageBlockSchema,
     reportDefinitionSchema,
     workflowActionSchema,
-    readLocalizedTextValue
+    readLocalizedTextValue,
+    uuidV7Schema
 } from '@universo-react/types'
 import type { PlayCanvasWidgetApiRequest } from '@teknokomo/platformo-react-contracts/playcanvas/host'
 import { runtimePlacementGraphSchema, runtimePlacementSchema, runtimeWidgetDataSchema } from '../dashboard/runtime/widgetPlacementGraph'
@@ -58,10 +59,12 @@ export async function requestPlayCanvasWidgetApi(
     request: PlayCanvasWidgetApiRequest,
     signal?: AbortSignal
 ): Promise<unknown> {
-    const path = request.path
-    if (!/^\/(?:[a-z0-9-]+\/?)*$/i.test(path) || path.startsWith('//') || path.includes('..')) {
+    const requestPath = request.path
+    if (!/^\/(?:[a-z0-9-]+\/?)*$/i.test(requestPath) || requestPath.startsWith('//') || requestPath.includes('..')) {
         throw new Error('Runtime widget API path is invalid.')
     }
+    // The runtime base is part of buildRuntimeApiUrl; accept callers that include it once.
+    const path = requestPath.replace(/^\/runtime(?=\/)/i, '')
     const url = new URL(buildAppApiUrl(apiBaseUrl, applicationId, path))
     for (const [key, value] of Object.entries(request.query ?? {})) {
         url.searchParams.set(key, String(value))
@@ -334,11 +337,37 @@ const runtimeReportRunResponseSchema = z.object({
     definition: reportDefinitionSchema
 })
 
+const runtimePlayCanvasBrowserUiDescriptorSchema = z
+    .object({
+        artifactType: z.literal('mmoomm-browser-ui'),
+        browserUiAbiVersion: z.number().int().positive().safe(),
+        productId: z.string().trim().min(1).max(128),
+        productVersion: z.string().trim().min(1).max(80),
+        hostContractVersion: z.number().int().positive().safe(),
+        moduleFormat: z.literal('esm'),
+        artifactHash: z.string().regex(/^[a-f0-9]{64}$/u)
+    })
+    .strict()
+
+export type RuntimePlayCanvasBrowserUiDescriptor = z.infer<typeof runtimePlayCanvasBrowserUiDescriptorSchema>
+
+const runtimePlayCanvasSourceWidgetSchema = z
+    .object({
+        widgetId: uuidV7Schema,
+        scopeEntityId: uuidV7Schema.nullable(),
+        title: z
+            .union([z.string().trim().min(1).max(160), z.record(z.string().trim().min(2).max(16), z.string().trim().min(1).max(160))])
+            .optional()
+    })
+    .strict()
+
 const runtimePlayCanvasManifestsResponseSchema = z.object({
     manifests: z
         .array(
             playCanvasRuntimeManifestSchema.extend({
-                browserAdapter: playCanvasBrowserAdapterDescriptorSchema.optional()
+                browserAdapter: playCanvasBrowserAdapterDescriptorSchema.optional(),
+                browserUi: runtimePlayCanvasBrowserUiDescriptorSchema.optional(),
+                sourceWidgets: z.array(runtimePlayCanvasSourceWidgetSchema).default([])
             })
         )
         .default([])
@@ -648,13 +677,18 @@ export async function fetchRuntimePlayCanvasManifests(options: {
     apiBaseUrl: string
     applicationId: string
     runtimeAccessMode?: 'member' | 'public'
+    signal?: AbortSignal
 }): Promise<RuntimePlayCanvasManifestResponse> {
-    const { apiBaseUrl, applicationId, runtimeAccessMode = 'member' } = options
+    const { apiBaseUrl, applicationId, runtimeAccessMode = 'member', signal } = options
     const isPublicRuntime = runtimeAccessMode === 'public'
     const url = isPublicRuntime
         ? buildPublicRuntimeApiUrl(apiBaseUrl, applicationId, '/playcanvas-manifests')
         : buildAppApiUrl(apiBaseUrl, applicationId, '/playcanvas-manifests')
-    const res = await fetch(url, { credentials: isPublicRuntime ? 'omit' : 'include', cache: 'no-store' })
+    const res = await fetch(url, {
+        credentials: isPublicRuntime ? 'omit' : 'include',
+        cache: 'no-store',
+        ...(signal ? { signal } : {})
+    })
     if (!res.ok) {
         throw new Error(await extractErrorMessage(res, 'Runtime PlayCanvas manifest API request failed'))
     }
@@ -667,6 +701,7 @@ export async function fetchRuntimePlayCanvasManifests(options: {
 }
 
 const MAX_RUNTIME_BROWSER_ADAPTER_BYTES = 16 * 1024 * 1024
+const MAX_RUNTIME_BROWSER_UI_BYTES = 16 * 1024 * 1024
 
 const readResponseBytesBounded = async (response: Response, maximumBytes: number): Promise<ArrayBuffer> => {
     const declaredLength = response.headers.get('content-length')
@@ -732,6 +767,35 @@ export async function fetchRuntimePlayCanvasBrowserAdapter(options: {
         throw new Error('Runtime PlayCanvas adapter response has an unsupported content type.')
     }
     return readResponseBytesBounded(response, MAX_RUNTIME_BROWSER_ADAPTER_BYTES)
+}
+
+/** Fetches the immutable MMOOMM UI artifact only through the authenticated application runtime. */
+export async function fetchRuntimePlayCanvasBrowserUi(options: {
+    apiBaseUrl: string
+    applicationId: string
+    descriptor: RuntimePlayCanvasBrowserUiDescriptor
+    signal?: AbortSignal
+}): Promise<ArrayBuffer> {
+    const { apiBaseUrl, applicationId, descriptor, signal } = options
+    const parsedDescriptor = runtimePlayCanvasBrowserUiDescriptorSchema.safeParse(descriptor)
+    if (!parsedDescriptor.success) throw new Error('Runtime PlayCanvas UI descriptor is invalid.')
+
+    const url = new URL(buildAppApiUrl(apiBaseUrl, applicationId, '/playcanvas-browser-ui'))
+    for (const [key, value] of Object.entries(parsedDescriptor.data)) {
+        url.searchParams.set(key, String(value))
+    }
+    const response = await fetch(url.toString(), {
+        credentials: 'include',
+        cache: 'no-store',
+        ...(signal ? { signal } : {})
+    })
+    if (!response.ok) {
+        await throwAppsApiError(response, 'Runtime PlayCanvas UI request failed')
+    }
+    if (!response.headers.get('content-type')?.toLowerCase().startsWith('text/javascript')) {
+        throw new Error('Runtime PlayCanvas UI response has an unsupported content type.')
+    }
+    return readResponseBytesBounded(response, MAX_RUNTIME_BROWSER_UI_BYTES)
 }
 
 const runtimeLibraryRelationResponseSchema = z.object({

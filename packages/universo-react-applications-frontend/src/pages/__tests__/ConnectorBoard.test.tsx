@@ -2,7 +2,24 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import type { ApplicationLayoutSyncPolicy } from '@universo-react/types'
+import type { ApplicationLayoutSyncPolicy, ApplicationPublicationCompositionLock } from '@universo-react/types'
+
+const sourceCompositionLock: ApplicationPublicationCompositionLock = {
+    schemaVersion: 1,
+    orderPolicy: 'connector-publication-sort-order-v1',
+    sources: [
+        {
+            connectorId: 'connector-1',
+            linkId: 'link-1',
+            publicationId: 'publication-1',
+            publicationVersionId: 'publication-version-1',
+            snapshotHash: 'a'.repeat(64),
+            connectorSortOrder: 0,
+            publicationSortOrder: 0
+        }
+    ],
+    defaultLayoutSourceLinkId: 'link-1'
+}
 
 const mocks = vi.hoisted(() => ({
     useApplicationDetails: vi.fn(),
@@ -64,14 +81,26 @@ vi.mock('../../components', () => ({
     }: {
         open: boolean
         onClose: () => void
-        onSync: (confirmDestructive: boolean, layoutResolutionPolicy?: ApplicationLayoutSyncPolicy) => Promise<void>
+        onSync: (
+            confirmDestructive: boolean,
+            layoutResolutionPolicy?: ApplicationLayoutSyncPolicy,
+            schemaOptions?: undefined,
+            sourceCompositionLock?: ApplicationPublicationCompositionLock,
+            applicationVersion?: number
+        ) => Promise<void>
     }) =>
         open ? (
             <div data-testid='connector-diff-dialog'>
-                <button type='button' onClick={() => void onSync(false).catch(() => undefined)}>
+                <button
+                    type='button'
+                    onClick={() => void onSync(false, undefined, undefined, sourceCompositionLock, 1).catch(() => undefined)}
+                >
                     Apply Safe Changes Only
                 </button>
-                <button type='button' onClick={() => void onSync(true).catch(() => undefined)}>
+                <button
+                    type='button'
+                    onClick={() => void onSync(true, undefined, undefined, sourceCompositionLock, 1).catch(() => undefined)}
+                >
                     Apply Including Destructive
                 </button>
                 <button type='button' onClick={onClose}>
@@ -161,7 +190,9 @@ describe('ConnectorBoard', () => {
             expect(mocks.mutateAsync).toHaveBeenCalledWith({
                 applicationId: 'app-1',
                 confirmDestructive: true,
-                layoutResolutionPolicy: undefined
+                layoutResolutionPolicy: undefined,
+                sourceCompositionLock,
+                applicationVersion: 1
             })
         })
 
@@ -185,7 +216,9 @@ describe('ConnectorBoard', () => {
             expect(mocks.mutateAsync).toHaveBeenCalledWith({
                 applicationId: 'app-1',
                 confirmDestructive: false,
-                layoutResolutionPolicy: undefined
+                layoutResolutionPolicy: undefined,
+                sourceCompositionLock,
+                applicationVersion: 1
             })
         })
 

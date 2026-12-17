@@ -92,7 +92,7 @@ import {
     normalizeLocale
 } from '../../../../../utils/localizedInput'
 import ComponentFormFields, { PresentationTabFields } from './ComponentFormFields'
-import { shouldForceFirstComponentDefaults, shouldLockDisplayComponentToggle } from './componentDisplayRules'
+import { shouldForceSoleComponentDefaults, shouldLockDisplayComponentToggle } from './componentDisplayRules'
 import SharedEntitySettingsFields from '../../../../shared/ui/SharedEntitySettingsFields'
 import { createModulesTab } from '../../../../modules/ui/EntityModulesTab'
 import { readSharedExcludedTargetIdsField, SHARED_EXCLUDED_TARGET_IDS_FIELD } from '../../../../shared/sharedEntityExclusions'
@@ -105,7 +105,7 @@ const buildInitialValues = (ctx: ActionContext<ComponentDisplay, ComponentLocali
     const componentMap = ctx.componentMap as Map<string, Component> | undefined
     const raw = componentMap?.get(ctx.entity.id)
     const contextExtras = ctx as ActionContext<ComponentDisplay, ComponentLocalizedPayload> & ComponentContextExtras
-    const shouldForceDefaults = shouldForceFirstComponentDefaults(componentMap?.size ?? 0, contextExtras.sharedEntityMode)
+    const shouldForceDefaults = shouldForceSoleComponentDefaults(componentMap?.size ?? 0, contextExtras.sharedEntityMode)
     const uiLocale = normalizeLocale(ctx.uiLocale as string | undefined)
     const nameFallback = ctx.entity?.name || ctx.entity?.codename || ''
 

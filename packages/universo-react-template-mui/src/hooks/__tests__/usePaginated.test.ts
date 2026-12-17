@@ -89,6 +89,25 @@ describe('usePaginated', () => {
             expect(result.current.pagination.currentPage).toBe(2)
             expect(result.current.pagination.pageSize).toBe(10)
         })
+
+        it('should expose pending state for a disabled query that has not loaded data yet', () => {
+            const mockQueryFn = jest.fn().mockResolvedValue(createMockResponse(1, 20, 100))
+
+            const { result } = renderHook(
+                () =>
+                    usePaginated({
+                        queryKeyFn: (params) => ['test-disabled', params],
+                        queryFn: mockQueryFn,
+                        enabled: false
+                    }),
+                { wrapper }
+            )
+
+            expect(result.current.isLoading).toBe(false)
+            expect(result.current.isFetching).toBe(false)
+            expect(result.current.isPending).toBe(true)
+            expect(mockQueryFn).not.toHaveBeenCalled()
+        })
     })
 
     describe('Pagination Actions', () => {

@@ -9,8 +9,18 @@ export { createEntityRecordRoutes } from './domains/entities/metadata/record/rou
 export { createPublicMetahubsRoutes } from './domains/metahubs/routes/publicMetahubsRoutes'
 export { createMetahubMigrationsRoutes } from './domains/metahubs/routes/metahubMigrationsRoutes'
 export { createApplicationMigrationsRoutes } from './domains/applications/routes/applicationMigrationsRoutes'
-export { loadPublishedPublicationRuntimeSource } from './domains/publications/services/loadPublishedPublicationRuntimeSource'
+export {
+    loadPublishedPublicationRuntimeSource,
+    loadSuiteArchiveMetahubAuthoringSnapshot
+} from './domains/publications/services/loadPublishedPublicationRuntimeSource'
 export { initializeRateLimiters, getRateLimiters, createMetahubsServiceRoutes, createPublicMetahubsServiceRoutes } from './domains/router'
+export { createSuiteArchiveMetahubRestoreHost } from './domains/metahubs/services/SuiteArchiveMetahubRestoreHost'
+export type {
+    SuiteArchiveMetahubRestoreIdMap,
+    SuiteArchiveMetahubRestoreResult,
+    SuiteArchiveMetahubSnapshotInput,
+    SuiteArchiveMetahubSourceTarget
+} from './domains/metahubs/services/SuiteArchiveMetahubRestoreHost'
 export type {
     PlayCanvasEditorSceneMetadataProjector,
     PlayCanvasRuntimeManifestMetadataNormalizer

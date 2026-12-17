@@ -48,8 +48,8 @@ export const validateMmoommShadowPlan = (input: unknown): MmoommShadowPlan => {
     const compatibility = plan.platformCompatibility as PlatformCompatibility
     const sourceInventory = assertSourceBundle(plan.sourceBundle, productVersion, compatibility)
     const steps = array(plan.steps, '$.steps')
-    if (steps.length !== MMOOMM_SHADOW_PLAN_STEP_TYPES.length)
-        fail('$.steps', `expected exactly ${MMOOMM_SHADOW_PLAN_STEP_TYPES.length} ordered steps`)
+    const expectedStepTypes = MMOOMM_SHADOW_PLAN_STEP_TYPES
+    if (steps.length !== expectedStepTypes.length) fail('$.steps', `expected exactly ${expectedStepTypes.length} ordered steps`)
     const seen = new Set<string>()
     const normalizedSteps: MmoommShadowPlanStep[] = []
     steps.forEach((entry, index) => {
@@ -57,7 +57,7 @@ export const validateMmoommShadowPlan = (input: unknown): MmoommShadowPlan => {
         const step = record(entry, path)
         if (Object.keys(step).some((key) => !['id', 'type', 'dependsOn', 'params'].includes(key)))
             fail(path, 'unknown step fields are not accepted')
-        const expectedType = MMOOMM_SHADOW_PLAN_STEP_TYPES[index]
+        const expectedType = expectedStepTypes[index]
         const id = text(step.id, `${path}.id`)
         if (id !== expectedType) fail(`${path}.id`, 'step id must equal its canonical type')
         literal(step.type, expectedType, `${path}.type`)
@@ -93,19 +93,39 @@ export const validateMmoommShadowPlan = (input: unknown): MmoommShadowPlan => {
     return normalizedPlan
 }
 
-/** Reads a bounded regular plan file and returns only its validated normalized representation. */
-export const readMmoommShadowPlan = async (planPath: string): Promise<MmoommShadowPlan> => {
+/** Parses and validates the exact bounded bytes that downstream evidence hashes. */
+export const parseMmoommShadowPlanBytes = (bytes: Uint8Array, sourcePath: string): MmoommShadowPlan => {
+    if (bytes.byteLength > SHADOW_PLAN_LIMITS.maxBytes) {
+        throw new ShadowPlanValidationError(sourcePath, 'plan exceeds the 32 MiB local limit')
+    }
+    let parsed: unknown
+    try {
+        parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as unknown
+    } catch (error) {
+        throw new ShadowPlanValidationError(
+            sourcePath,
+            `plan is not valid UTF-8 JSON: ${error instanceof Error ? error.message : String(error)}`
+        )
+    }
+    return validateMmoommShadowPlan(parsed)
+}
+
+export type MmoommShadowPlanArtifact = Readonly<{
+    bytes: Uint8Array
+    plan: MmoommShadowPlan
+}>
+
+/** Reads a bounded regular plan file once and returns its bytes with their validated representation. */
+export const readMmoommShadowPlanArtifact = async (planPath: string): Promise<MmoommShadowPlanArtifact> => {
     const stats = await fs.stat(planPath)
     if (!stats.isFile()) throw new ShadowPlanValidationError(planPath, 'plan path must identify a regular file')
     if (stats.size > SHADOW_PLAN_LIMITS.maxBytes) throw new ShadowPlanValidationError(planPath, 'plan exceeds the 32 MiB local limit')
-    let parsed: unknown
-    try {
-        const bytes = await fs.readFile(planPath)
-        if (bytes.byteLength > SHADOW_PLAN_LIMITS.maxBytes)
-            throw new ShadowPlanValidationError(planPath, 'plan exceeds the 32 MiB local limit')
-        parsed = JSON.parse(bytes.toString('utf8')) as unknown
-    } catch (error) {
-        throw new ShadowPlanValidationError(planPath, `plan is not valid JSON: ${error instanceof Error ? error.message : String(error)}`)
-    }
-    return validateMmoommShadowPlan(parsed)
+    const bytes = await fs.readFile(planPath)
+    const plan = parseMmoommShadowPlanBytes(bytes, planPath)
+    return { bytes, plan }
+}
+
+/** Reads a bounded regular plan file and returns only its validated normalized representation. */
+export const readMmoommShadowPlan = async (planPath: string): Promise<MmoommShadowPlan> => {
+    return (await readMmoommShadowPlanArtifact(planPath)).plan
 }

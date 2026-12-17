@@ -91,7 +91,11 @@ export const expectMmoommGeneratedNavigation = async (
 
 export const openMmoommSpaceSection = async (page: Page, plannedName?: string) => {
     const existingSpaceRuntimeStatus = page.getByTestId('playcanvas-realtime-status')
-    if (await existingSpaceRuntimeStatus.isVisible().catch(() => false)) {
+    const existingSpaceRuntimeCanvas = page.locator('[data-testid="playcanvas-canvas"], [data-playcanvas-runtime] canvas').first()
+    if (
+        (await existingSpaceRuntimeStatus.isVisible().catch(() => false)) ||
+        (await existingSpaceRuntimeCanvas.isVisible().catch(() => false))
+    ) {
         return
     }
     const spaceButton = getMmoommNavigationItem(page, plannedName ?? /^(Space|Космос)$/)
@@ -104,6 +108,13 @@ export const openMmoommSpaceSection = async (page: Page, plannedName?: string) =
             await spaceButton.click()
             return
         } catch (error) {
+            if (
+                (await existingSpaceRuntimeStatus.isVisible().catch(() => false)) ||
+                (await existingSpaceRuntimeCanvas.isVisible().catch(() => false))
+            ) {
+                return
+            }
+
             if (attempt === 1) {
                 throw error
             }

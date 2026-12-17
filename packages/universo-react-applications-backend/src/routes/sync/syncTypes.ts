@@ -6,6 +6,7 @@ import { z } from 'zod'
 import type { EntityDefinition, SchemaSnapshot, SchemaDiff } from '@universo-react/schema-ddl'
 import {
     ComponentDefinitionDataType,
+    applicationLayoutSnapshotSchema,
     type ApplicationLayoutWidget,
     type ApplicationTemplateKey,
     type LayoutNeutralComposition,
@@ -18,6 +19,7 @@ import type {
     ApplicationReleaseBundleExecutablePayload,
     ApplicationReleaseInstallSourceKind
 } from '../../services/applicationReleaseBundle'
+import { publishedApplicationCompositionLockSchema } from './syncPublicationComposition'
 
 // --- Diff marker constants ---
 
@@ -76,25 +78,58 @@ export const releaseBundleExecutablePayloadSchema = z.object({
 
 export const applicationReleaseBundleSchema = z.object({
     kind: z.literal('application_release_bundle'),
-    bundleVersion: z.literal(1),
+    bundleVersion: z.literal(2),
     applicationKey: z.string().min(1),
     releaseVersion: z.string().min(1),
-    manifest: z.object({
-        engineVersion: z.string().min(1),
-        structureVersion: z.string().min(1),
-        sourceKind: z.enum(['publication', 'application']),
-        generatedAt: z.string().min(1),
-        applicationId: z.string().min(1),
-        applicationKey: z.string().min(1),
-        publicationId: z.string().min(1).nullable().optional(),
-        publicationVersionId: z.string().min(1).nullable().optional(),
-        snapshotHash: z.string().min(1)
-    }),
+    manifest: z
+        .object({
+            engineVersion: z.string().min(1),
+            structureVersion: z.string().min(1),
+            sourceKind: z.enum(['publication', 'application']),
+            generatedAt: z.string().min(1),
+            applicationId: z.string().min(1),
+            applicationKey: z.string().min(1),
+            publicationId: z.string().min(1).nullable().optional(),
+            publicationVersionId: z.string().min(1).nullable().optional(),
+            snapshotHash: z.string().min(1),
+            sourceCompositionLock: publishedApplicationCompositionLockSchema.nullable()
+        })
+        .strict()
+        .superRefine((manifest, context) => {
+            const sourceLock = manifest.sourceCompositionLock
+            if (manifest.sourceKind === 'publication' && sourceLock === null) {
+                context.addIssue({
+                    code: 'custom',
+                    path: ['sourceCompositionLock'],
+                    message: 'Publication release bundles require an exact source composition lock'
+                })
+            }
+            if (manifest.sourceKind === 'application' && sourceLock !== null) {
+                context.addIssue({
+                    code: 'custom',
+                    path: ['sourceCompositionLock'],
+                    message: 'Application runtime release bundles cannot claim publication source lineage'
+                })
+            }
+            const primarySource = sourceLock?.sources[0]
+            if (
+                primarySource &&
+                (manifest.publicationId !== primarySource.publicationId ||
+                    manifest.publicationVersionId !== primarySource.publicationVersionId)
+            ) {
+                context.addIssue({
+                    code: 'custom',
+                    path: ['sourceCompositionLock'],
+                    message: 'Primary publication identifiers must match the first ordered source lock entry'
+                })
+            }
+        }),
     snapshot: z
         .object({
             entities: z.record(z.string(), z.unknown())
         })
         .passthrough(),
+    applicationLayoutState: applicationLayoutSnapshotSchema.optional(),
     bootstrap: z.object({
         kind: z.literal('baseline_sql'),
         checksum: z.string().min(1),

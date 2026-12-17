@@ -9,6 +9,8 @@ import {
     addPackageAuthoringSettingsMigration,
     createPlayCanvasEditorDocumentBackupsMigration,
     createThemePresetsMigrationDefinition,
+    createMetahubSourceDependenciesMigrationDefinition,
+    createMetahubPublicationForkOriginsMigrationDefinition,
     prepareMetahubsSchemaSupportMigrationDefinition,
     seedBuiltinPackagesMigration,
     seedBuiltinTemplatesMigration
@@ -674,6 +676,110 @@ const metahubBusinessTables: readonly SystemAppBusinessTableDefinition[] = [
             },
             { codename: 'actor', physicalColumnName: 'actor', dataType: ComponentDefinitionDataType.REF }
         ]
+    },
+    {
+        kind: 'relation',
+        codename: 'metahub_source_dependencies',
+        tableName: 'rel_metahub_source_dependencies',
+        presentation: p('Metahub Source Dependencies', 'Exact published metahub revisions linked as reusable components'),
+        fields: [
+            {
+                codename: 'parent_metahub_id',
+                physicalColumnName: 'parent_metahub_id',
+                dataType: ComponentDefinitionDataType.REF,
+                isRequired: true,
+                targetTableCodename: 'metahubs'
+            },
+            {
+                codename: 'namespace',
+                physicalColumnName: 'namespace',
+                dataType: ComponentDefinitionDataType.STRING,
+                physicalDataType: 'VARCHAR(96)',
+                isRequired: true
+            },
+            {
+                codename: 'source_metahub_id',
+                physicalColumnName: 'source_metahub_id',
+                dataType: ComponentDefinitionDataType.REF,
+                isRequired: true,
+                targetTableCodename: 'metahubs'
+            },
+            {
+                codename: 'publication_id',
+                physicalColumnName: 'publication_id',
+                dataType: ComponentDefinitionDataType.REF,
+                isRequired: true,
+                targetTableCodename: 'publications'
+            },
+            {
+                codename: 'publication_version_id',
+                physicalColumnName: 'publication_version_id',
+                dataType: ComponentDefinitionDataType.REF,
+                isRequired: true,
+                targetTableCodename: 'publication_versions'
+            },
+            {
+                codename: 'snapshot_hash',
+                physicalColumnName: 'snapshot_hash',
+                dataType: ComponentDefinitionDataType.STRING,
+                physicalDataType: 'VARCHAR(64)',
+                isRequired: true
+            },
+            {
+                codename: 'update_policy',
+                physicalColumnName: 'update_policy',
+                dataType: ComponentDefinitionDataType.STRING,
+                physicalDataType: 'VARCHAR(8)',
+                defaultSqlExpression: "'pinned'",
+                isRequired: true
+            },
+            {
+                codename: 'is_required',
+                physicalColumnName: 'is_required',
+                dataType: ComponentDefinitionDataType.BOOLEAN,
+                defaultSqlExpression: 'true',
+                isRequired: true
+            },
+            {
+                codename: 'sort_order',
+                physicalColumnName: 'sort_order',
+                dataType: ComponentDefinitionDataType.NUMBER,
+                physicalDataType: 'INTEGER',
+                defaultSqlExpression: '0',
+                isRequired: true
+            }
+        ]
+    },
+    {
+        kind: 'relation',
+        codename: 'metahub_source_dependency_audits',
+        tableName: 'rel_metahub_source_dependency_audits',
+        presentation: p('Metahub Source Dependency Audits', 'Append-only history of linked publication source changes'),
+        fields: [
+            {
+                codename: 'parent_metahub_id',
+                physicalColumnName: 'parent_metahub_id',
+                dataType: ComponentDefinitionDataType.REF,
+                isRequired: true,
+                targetTableCodename: 'metahubs'
+            },
+            {
+                codename: 'dependency_id',
+                physicalColumnName: 'dependency_id',
+                dataType: ComponentDefinitionDataType.REF,
+                targetTableCodename: 'metahub_source_dependencies'
+            },
+            {
+                codename: 'event_type',
+                physicalColumnName: 'event_type',
+                dataType: ComponentDefinitionDataType.STRING,
+                physicalDataType: 'VARCHAR(32)',
+                isRequired: true
+            },
+            { codename: 'previous_lock', physicalColumnName: 'previous_lock', dataType: ComponentDefinitionDataType.JSON },
+            { codename: 'next_lock', physicalColumnName: 'next_lock', dataType: ComponentDefinitionDataType.JSON },
+            { codename: 'actor', physicalColumnName: 'actor', dataType: ComponentDefinitionDataType.REF }
+        ]
     }
 ]
 
@@ -753,6 +859,16 @@ export const metahubsSystemAppDefinition: SystemAppDefinition = {
         {
             kind: 'sql',
             definition: createThemePresetsMigrationDefinition,
+            bootstrapPhase: 'post_schema_generation'
+        },
+        {
+            kind: 'sql',
+            definition: createMetahubSourceDependenciesMigrationDefinition,
+            bootstrapPhase: 'post_schema_generation'
+        },
+        {
+            kind: 'sql',
+            definition: createMetahubPublicationForkOriginsMigrationDefinition,
             bootstrapPhase: 'post_schema_generation'
         }
     ],

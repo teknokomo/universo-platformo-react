@@ -4,6 +4,7 @@ import { constants, lstat, mkdir, mkdtemp, open, readdir, realpath, rm, writeFil
 import os from 'os'
 import path from 'path'
 import { ProductRuntimeAdapterError } from './productRuntimeAdapterRegistry'
+import { recordVerifiedProductRuntimeArtifactAttestation } from './productRuntimeArtifactAttestation'
 
 export type ProductRuntimeAdapterSource =
     | { kind: 'git'; repositoryUrl: string; revision: string; artifactPath: string; integrity: string }
@@ -310,7 +311,8 @@ export const verifyProductRuntimeArtifact = async (
         // Git runs in a child process, where /proc/self is the child, not this process.
         if (source.kind === 'git') verifyGitProvenance(source, `/proc/${process.pid}/fd/${root.fd}`)
         const files = await readArtifactFiles(root)
-        if (digestArtifactFiles(files) !== source.integrity) throw integrityError()
+        const packageIntegritySha256 = digestArtifactFiles(files)
+        if (packageIntegritySha256 !== source.integrity) throw integrityError()
         // Keep the verified snapshot outside the source dependency scope.
         const createdSnapshotRoot = await mkdtemp(path.join(os.tmpdir(), 'universo-product-adapter-'))
         snapshotRoot = createdSnapshotRoot
@@ -318,7 +320,7 @@ export const verifyProductRuntimeArtifact = async (
 
         snapshot = await open(createdSnapshotRoot, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
         const snapshotIntegrity = digestArtifactFiles(await readArtifactFiles(snapshot))
-        if (snapshotIntegrity !== source.integrity) throw integrityError()
+        if (snapshotIntegrity !== packageIntegritySha256) throw integrityError()
         const snapshotStats = await snapshot.stat()
         if (!snapshotStats.isDirectory()) throw integrityError()
         const assertSnapshotRootIdentity = async (): Promise<void> => {
@@ -400,14 +402,14 @@ export const verifyProductRuntimeArtifact = async (
             if (!bytes) throw integrityError()
             return Buffer.from(bytes)
         }
-        return {
+        const verifiedArtifact: VerifiedProductRuntimeArtifact = {
             source,
             artifactRoot: resolvedRoot,
             snapshotRoot: createdSnapshotRoot,
             snapshotDevice: snapshotStats.dev,
             snapshotInode: snapshotStats.ino,
             entryPath: path.join(createdSnapshotRoot, entryRelativePath),
-            integrity: source.integrity,
+            integrity: packageIntegritySha256,
             sizeBytes: [...files.values()].reduce((total, bytes) => total + bytes.length, 0),
             packageName: manifest.name,
             packageVersion: manifest.version,
@@ -456,6 +458,15 @@ export const verifyProductRuntimeArtifact = async (
                 }
             }
         }
+        recordVerifiedProductRuntimeArtifactAttestation(verifiedArtifact, {
+            sourceKind: source.kind,
+            sourceRevision: source.kind === 'git' ? source.revision : null,
+            sourceRepositoryUrl: source.kind === 'git' ? source.repositoryUrl : null,
+            packageName: manifest.name,
+            packageVersion: manifest.version,
+            packageIntegritySha256
+        })
+        return verifiedArtifact
     } catch (error) {
         let cleanupError: unknown
         try {

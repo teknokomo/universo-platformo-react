@@ -231,13 +231,13 @@ const assertSceneScriptBindings = (
         contracts.map((binding) => binding.id),
         'PlayCanvas scene script binding ids'
     )
-    const seenSceneSortOrders = new Set<string>()
+    const seenEntitySortOrders = new Set<string>()
     for (const binding of contracts) {
-        const key = `${binding.sceneId}:${binding.sortOrder}`
-        if (seenSceneSortOrders.has(key)) {
-            throw new Error(`MMOOMM app fixture scene script binding sort orders must be unique: ${key}`)
+        const key = `${binding.sceneId}:${binding.sceneEntityStableId}:${binding.sortOrder}`
+        if (seenEntitySortOrders.has(key)) {
+            throw new Error(`MMOOMM app fixture scene script binding sort orders must be unique per entity: ${key}`)
         }
-        seenSceneSortOrders.add(key)
+        seenEntitySortOrders.add(key)
     }
     const enabledBindings = contracts.filter((binding) => binding.enabled)
     const enabledByScriptAssetId = new Map<string, SceneScriptBindingContract>()

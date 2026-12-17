@@ -51,10 +51,12 @@ import type { FixedTickSceneRoomOptions } from '../../realtime/fixedTickSceneRoo
 
 const applicationId = '018f8a78-7b8f-7c1d-a111-2222333346aa'
 const userId = '018f8a78-7b8f-7c1d-a111-2222333346ab'
+const worldPartitionId = '018f8a78-7b8f-7c1d-a111-2222333346ac'
+const otherWorldPartitionId = '018f8a78-7b8f-7c1d-a111-2222333346ad'
 const productManifest = {
     productId: 'universo-mmoomm',
     productVersion: '0.1.0',
-    protocolVersion: 1,
+    protocolVersion: 2,
     schemaFingerprint: 'mmoomm-schema-v1'
 }
 const identityKey = productRoomIdentityKey(productManifest)
@@ -81,6 +83,7 @@ interface TestRoom {
     onReconnect(client: TestClient): Promise<void>
     onLeave(client: TestClient, code?: number): Promise<void>
     onDispose(): void
+    applyRuntimeCommandOutboxEvent(scopeId: string, event: unknown): Promise<void>
     getProductRoomPolicy(): PlayCanvasRuntimeRoomPolicy | null
     __emitMessage(client: TestClient, messageType: string | number, payload: unknown): void
     __tick(deltaMs: number): void
@@ -91,6 +94,7 @@ const signRoomOptions = (overrides: Record<string, unknown> = {}): FixedTickScen
         scopeId,
         accessMode: 'member',
         applicationId,
+        roomPartitionId: worldPartitionId,
         publicationId: null,
         workspaceId: null,
         objectCollectionId: null,
@@ -116,6 +120,7 @@ const createClient = (sessionId: string, overrides: Record<string, unknown> = {}
     auth: {
         applicationId,
         scopeId,
+        roomPartitionId: worldPartitionId,
         userId,
         displayName: 'Test pilot',
         clientCanControl: true,
@@ -194,6 +199,7 @@ describe('Platformo realtime room host', () => {
             }),
             expect.objectContaining({ schema: expect.objectContaining({ SchemaBase: TestSchema, MapSchemaBase: TestMapSchema }) })
         )
+        expect(factory.mock.calls[0]?.[0]).not.toHaveProperty('roomPartitionId')
         expect(policy.onCreate).toHaveBeenCalledTimes(1)
         expect(room.state).toEqual({ initialized: true })
         expect(room.metadata).toMatchObject({ productId: productManifest.productId, scopeId })
@@ -207,13 +213,38 @@ describe('Platformo realtime room host', () => {
         }
         const options = signRoomOptions()
 
-        expect(await RoomClass.onAuth('', options)).toMatchObject({ applicationId, scopeId, ...productManifest })
+        expect(await RoomClass.onAuth('', options)).toMatchObject({
+            applicationId,
+            scopeId,
+            roomPartitionId: worldPartitionId,
+            ...productManifest
+        })
         expect(await RoomClass.onAuth('', options)).toBe(false)
         const tamperedOptions = signRoomOptions()
         tamperedOptions.productConfiguration = { opaqueProductData: { changed: true } }
         expect(await RoomClass.onAuth('', tamperedOptions)).toBe(false)
-        const otherApplicationId = '018f8a78-7b8f-7c1d-a111-2222333346ac'
+        const tamperedPartitionOptions = signRoomOptions()
+        tamperedPartitionOptions.roomPartitionId = otherWorldPartitionId
+        expect(await RoomClass.onAuth('', tamperedPartitionOptions)).toBe(false)
+        expect(await RoomClass.onAuth('', signRoomOptions({ roomPartitionId: null }))).toBe(false)
+        const otherApplicationId = '018f8a78-7b8f-7c1d-a111-2222333346af'
         expect(await RoomClass.onAuth('', signRoomOptions({ scopeId: `${otherApplicationId}:member:global:${identityKey}` }))).toBe(false)
+    })
+
+    it('requires the client auth partition to match the host-signed room partition', async () => {
+        const { registry, policy } = createProductRegistry()
+        const room = createRoom(registry)
+        activeRooms.push(room)
+        room.onCreate(signRoomOptions())
+
+        const otherWorldClient = createClient('other-world-client', { roomPartitionId: otherWorldPartitionId })
+        await room.onJoin(otherWorldClient)
+        expect(otherWorldClient.leave).toHaveBeenCalledWith(ACCESS_DENIED_CLOSE_CODE)
+        expect(policy.onJoin).not.toHaveBeenCalled()
+
+        const matchingClient = createClient('matching-world-client')
+        await room.onJoin(matchingClient)
+        expect(policy.onJoin).toHaveBeenCalledWith(expect.objectContaining({ sessionId: matchingClient.sessionId, canControl: true }))
     })
 
     it('fails closed when an adapter is not registered for the signed product identity', async () => {
@@ -297,6 +328,76 @@ describe('Platformo realtime room host', () => {
         expect(policy.onMessage).toHaveBeenCalledWith(expect.objectContaining({ sessionId: client.sessionId }), 'product:command', {
             command: 'interact'
         })
+    })
+
+    it('applies committed host events through the private room RPC and deduplicates operation replay', async () => {
+        const { registry, policy } = createProductRegistry()
+        const onHostEvent = jest.fn()
+        Object.assign(policy, { onHostEvent })
+        const room = createRoom(registry)
+        activeRooms.push(room)
+        room.onCreate(signRoomOptions())
+        const event = {
+            contractVersion: 1,
+            operationId: '018f8a78-7b8f-7c1d-a111-2222333346ad',
+            eventType: 'mmoomm.ship.world.updated',
+            aggregateType: 'ship',
+            aggregateId: 'ship:018f8a78-7b8f-7c1d-a111-2222333346ae',
+            occurredAt: '2026-12-05T00:00:00.000Z',
+            payload: { worldId: 'world-b', stateVersion: 4 }
+        }
+
+        await room.applyRuntimeCommandOutboxEvent(scopeId, event)
+        await room.applyRuntimeCommandOutboxEvent(scopeId, event)
+
+        expect(onHostEvent).toHaveBeenCalledTimes(1)
+        expect(onHostEvent).toHaveBeenCalledWith(event)
+        expect(policy.onMessage).not.toHaveBeenCalled()
+    })
+
+    it('rejects host events with a different scope, extra authority fields, or no product host handler', async () => {
+        const { registry } = createProductRegistry()
+        const room = createRoom(registry)
+        activeRooms.push(room)
+        room.onCreate(signRoomOptions())
+        const event = {
+            contractVersion: 1,
+            operationId: '018f8a78-7b8f-7c1d-a111-2222333346af',
+            eventType: 'mmoomm.ship.world.updated',
+            aggregateType: 'ship',
+            aggregateId: 'ship:018f8a78-7b8f-7c1d-a111-2222333346ae',
+            occurredAt: '2026-12-05T00:00:00.000Z',
+            payload: { worldId: 'world-b', stateVersion: 4 }
+        }
+
+        await expect(room.applyRuntimeCommandOutboxEvent(`${scopeId}:wrong`, event)).rejects.toMatchObject({ code: 'INVALID_EVENT' })
+        await expect(
+            room.applyRuntimeCommandOutboxEvent(scopeId, { ...event, actorUserId: 'must-not-enter-product-event' })
+        ).rejects.toMatchObject({ code: 'INVALID_EVENT' })
+        await expect(room.applyRuntimeCommandOutboxEvent(scopeId, event)).rejects.toMatchObject({
+            code: 'PRODUCT_ADAPTER_POLICY_MISMATCH'
+        })
+    })
+
+    it('does not expose the host-event callback through the browser message channel', async () => {
+        const { registry, policy } = createProductRegistry()
+        const onHostEvent = jest.fn()
+        Object.assign(policy, { onHostEvent })
+        const room = createRoom(registry)
+        activeRooms.push(room)
+        room.onCreate(signRoomOptions())
+        const client = createClient('forged-host-event-client')
+        await room.onJoin(client)
+
+        room.__emitMessage(client, 'runtime.host.event', {
+            contractVersion: 1,
+            operationId: '018f8a78-7b8f-7c1d-a111-2222333346b0',
+            eventType: 'mmoomm.ship.world.updated'
+        })
+        await flushQueuedMessages()
+
+        expect(onHostEvent).not.toHaveBeenCalled()
+        expect(policy.onMessage).not.toHaveBeenCalled()
     })
 
     it('keeps the 30-second product reconnect reservation and delegates tick and final cleanup', async () => {

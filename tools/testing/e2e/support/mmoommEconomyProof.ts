@@ -61,9 +61,32 @@ const SAFE_IDENTIFIER_PATTERN = /^[a-z_][a-z0-9_]*$/i
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 const economyErrorLocator = (page: Page) =>
-    page.locator('[data-testid="trade-result"], [data-testid="summary-error"], [data-testid="economy-summary-status"]')
-const economySummaryErrorLocator = (page: Page) => page.locator('[data-testid="economy-summary-error"], [data-testid="economy-summary"]')
-const economyQuantityInput = (page: Page, kind: EconomyTradeKind) => page.getByTestId(`${kind}-quantity`).getByRole('spinbutton')
+    page.locator(
+        '[data-testid="trade-result"], [data-testid="summary-error"], [data-testid="economy-summary-status"], [data-product-ui="mmoomm"] .mmoomm-browser-ui__dialog-row[data-tone="error"], [data-product-ui="mmoomm"] .mmoomm-browser-ui__alerts [role="alert"]'
+    )
+const economySummaryErrorLocator = (page: Page) =>
+    page.locator(
+        '[data-testid="economy-summary-error"], [data-testid="economy-summary"], [data-product-ui="mmoomm"] .mmoomm-browser-ui__dialog-row[data-tone="error"]'
+    )
+const productEconomyDialog = (page: Page) => page.locator('[data-product-ui="mmoomm"] .mmoomm-browser-ui__dialog')
+const economyDialog = (page: Page) => page.getByTestId('economy-panel').or(productEconomyDialog(page)).first()
+const economyQuantityAccessibleName = (kind: EconomyTradeKind): RegExp =>
+    kind === 'sell' ? /^(?:sell quantity|Количество для продажи)$/i : /^(?:buy quantity|Количество для покупки)$/i
+const economyQuantityInput = (page: Page, kind: EconomyTradeKind) =>
+    page
+        .getByTestId(`${kind}-quantity`)
+        .getByRole('spinbutton')
+        .or(productEconomyDialog(page).getByRole('spinbutton', { name: economyQuantityAccessibleName(kind) }))
+        .first()
+const economyTradeButton = (page: Page, kind: EconomyTradeKind) =>
+    page
+        .getByTestId(`economy-trade-${kind}`)
+        .or(
+            productEconomyDialog(page).getByRole('button', {
+                name: new RegExp(`^(?:${kind}|${kind === 'sell' ? 'Продать' : 'Купить'})$`, 'i')
+            })
+        )
+        .first()
 
 export const readJsonBody = async (response: BodyReadable): Promise<Record<string, unknown> | null> => {
     const text = await response.text()
@@ -126,29 +149,40 @@ export const openEconomyDialog = async (page: Page, label = 'MMOOMM economy pane
     // Key on the dialog surface (not the content testid): while the dialog is
     // open and still loading, no `economy-panel` exists yet and a second helper
     // call must not click the opener behind the modal backdrop.
-    if (await page.getByRole('dialog').isVisible()) return
+    if (await economyDialog(page).isVisible()) return
     const opener = page.getByRole('button', { name: /^(Economy|Экономика)$/i })
     await expect(opener, `${label} toolbar opener must render`).toBeVisible({ timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT })
     await opener.click()
-    await expect(page.getByTestId('economy-panel'), `${label} dialog must open`).toBeVisible({ timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT })
+    await expect(economyDialog(page), `${label} dialog must open`).toBeVisible({ timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT })
 }
 
 /** Closes the economy dialog through its visible Close action when it is open. */
 export const closeEconomyDialog = async (page: Page, label = 'MMOOMM economy panel'): Promise<void> => {
-    if (
-        !(await page
-            .getByTestId('economy-dialog-close')
-            .isVisible()
-            .catch(() => false))
-    )
-        return
-    await page.getByTestId('economy-dialog-close').click()
-    await expect(page.getByTestId('economy-panel'), `${label} dialog must close`).toBeHidden({ timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT })
+    const closeButton = page
+        .getByTestId('economy-dialog-close')
+        .or(economyDialog(page).getByRole('button', { name: /^(Close|Закрыть)$/i }))
+        .first()
+    if (!(await closeButton.isVisible().catch(() => false))) return
+    await closeButton.click()
+    await expect(economyDialog(page), `${label} dialog must close`).toBeHidden({ timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT })
 }
 
 export const expectEconomyPanelVisible = async (page: Page, label = 'MMOOMM economy panel'): Promise<void> => {
     await openEconomyDialog(page, label)
-    await expect(page.getByTestId('economy-panel'), `${label} must render`).toBeVisible({ timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT })
+    const dialog = economyDialog(page)
+    await expect(dialog, `${label} must render`).toBeVisible({ timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT })
+    if (
+        await productEconomyDialog(page)
+            .isVisible()
+            .catch(() => false)
+    ) {
+        await expect(dialog, `${label} wallet must render`).toContainText(/Wallet|Баланс/i)
+        await expect(dialog, `${label} cargo must render`).toContainText(/Cargo|Груз/i)
+        await expect(dialog, `${label} capacity must render`).toContainText(/Capacity|Вместимость/i)
+        await expect(dialog, `${label} market must render`).toContainText(/Market|Рынок/i)
+        await expect(dialog, `${label} posted operations must render`).toContainText(/Recent operations|Последние операции/i)
+        return
+    }
     // Test IDs follow the product dialog model: section IDs, row IDs, field
     // IDs, and action IDs are rendered directly by the generic dialog.
     await expect(page.getByTestId('wallet-balance'), `${label} wallet balance must render`).toBeVisible({
@@ -173,7 +207,15 @@ export const expectEconomyPanelVisible = async (page: Page, label = 'MMOOMM econ
 
 export const readEconomyBalance = async (page: Page, label = 'MMOOMM economy panel'): Promise<number> => {
     await openEconomyDialog(page, label)
-    const balance = page.getByTestId('wallet-balance')
+    const balance = page
+        .getByTestId('wallet-balance')
+        .or(
+            productEconomyDialog(page)
+                .locator('.mmoomm-browser-ui__dialog-row')
+                .filter({ hasText: /Wallet|Баланс/i })
+                .locator('dd')
+        )
+        .first()
     await expect(balance, `${label} wallet balance must render`).toBeVisible({ timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT })
     return parseLocalizedAmount((await balance.innerText()).trim())
 }
@@ -205,10 +247,25 @@ export const expectEconomySummary = async (
     for (const item of expected.cargo ?? []) {
         const quantity = String(item.quantity)
         const quantityPattern = quantity.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-        await expect(
-            page.getByTestId(item.nomenclatureCode),
-            `${label} cargo row ${item.nomenclatureCode} must begin with quantity ${quantity}`
-        ).toHaveText(new RegExp(`^${quantityPattern}(?:\\s|$)`))
+        const productDialog = productEconomyDialog(page)
+        if (await productDialog.isVisible().catch(() => false)) {
+            const cargoSection = productDialog.locator('.mmoomm-browser-ui__dialog-section').filter({ hasText: /Cargo|Груз/i })
+            const nomenclatureLabel =
+                item.nomenclatureCode.toUpperCase() === 'ORE'
+                    ? /(?:Ore|Руда)/i
+                    : item.nomenclatureCode.toUpperCase() === 'FUEL'
+                    ? /(?:Fuel|Топливо)/i
+                    : new RegExp(item.nomenclatureCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')
+            const row = cargoSection.locator('.mmoomm-browser-ui__dialog-row').filter({ hasText: nomenclatureLabel })
+            await expect(row.locator('dd'), `${label} cargo row ${item.nomenclatureCode} must begin with quantity ${quantity}`).toHaveText(
+                new RegExp(`^${quantityPattern}(?:\\s|$)`)
+            )
+        } else {
+            await expect(
+                page.getByTestId(item.nomenclatureCode),
+                `${label} cargo row ${item.nomenclatureCode} must begin with quantity ${quantity}`
+            ).toHaveText(new RegExp(`^${quantityPattern}(?:\\s|$)`))
+        }
     }
 }
 
@@ -216,7 +273,7 @@ export const expectEconomyTradeButtonsDisabled = async (page: Page, options: { d
     const label = options.label ?? 'MMOOMM economy panel'
     await openEconomyDialog(page, label)
     for (const kind of ['sell', 'buy'] as const) {
-        const button = page.getByTestId(`economy-trade-${kind}`)
+        const button = economyTradeButton(page, kind)
         await expect(button, `${label} ${kind} trade button must render`).toBeVisible({ timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT })
         if (options.disabled) {
             await expect(button, `${label} ${kind} trade button must be disabled while out of station`).toBeDisabled()
@@ -256,7 +313,7 @@ export const tradeViaUi = async (
     // `fill` auto-waits for the input to become enabled — it stays disabled
     // until the summary reports `atStation: true`.
     await quantityInput.fill(String(quantity))
-    const tradeButton = page.getByTestId(`economy-trade-${kind}`)
+    const tradeButton = economyTradeButton(page, kind)
     await expect(tradeButton, `${label} ${kind} trade button must be enabled for the trade`).toBeEnabled()
 
     const [response] = await Promise.all([
@@ -324,7 +381,7 @@ export const tradeViaUiKeyboard = async (
     await quantityInput.fill('')
     await quantityInput.pressSequentially(String(quantity))
     await expect(quantityInput, `${label} keyboard typing must fill the ${kind} quantity`).toHaveValue(String(quantity))
-    const tradeButton = page.getByTestId(`economy-trade-${kind}`)
+    const tradeButton = economyTradeButton(page, kind)
     await expect(tradeButton, `${label} ${kind} trade button must be enabled for the keyboard trade`).toBeEnabled()
     const expectedStatus = options.expectedStatus ?? 200
     const [response] = await Promise.all([
@@ -753,12 +810,23 @@ export const collectEconomyScreenshots = async (
     options: EconomyScreenshotOptions
 ): Promise<{ panelPath: string; pagePath: string }> => {
     const label = options.label ?? 'MMOOMM economy panel'
+    await expect(
+        page.locator('[data-playcanvas-runtime]'),
+        `${label} screenshots must capture the full-window PlayCanvas template`
+    ).toBeVisible()
+    await expect(
+        page.locator('[data-product-ui="mmoomm"] .mmoomm-browser-ui'),
+        `${label} screenshots must capture the pinned MMOOMM PCUI artifact`
+    ).toBeVisible()
+    await expect(page.getByTestId('playcanvas-canvas-widget'), `${label} screenshots must not capture the obsolete MUI widget`).toHaveCount(
+        0
+    )
     // The economy UI lives in a canonical strict-modal dialog opened from the
     // canvas toolbar (QA 2026-11-16 UX redesign) — reachable at every viewport,
     // so the old mobile context-panel drawer dance is retired. A single
     // instance exists, so the locator needs no visible filter.
     await openEconomyDialog(page, label)
-    const panel = page.getByTestId('economy-panel')
+    const panel = page.getByTestId('economy-panel').or(productEconomyDialog(page)).first()
     await expect(panel, `${label} must be visible before screenshots`).toBeVisible({ timeout: MMOOMM_ECONOMY_PANEL_TIMEOUT })
     // Capture the whole dialog (title bar + standard insets + Close action), not
     // just the inner content stack — the docs asset must show the canonical

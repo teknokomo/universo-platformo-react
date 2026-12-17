@@ -217,6 +217,7 @@ catalog:
     '@vitejs/plugin-react': ^5.1.4
     vitest: ^4.1.6
     '@vitest/coverage-v8': ^4.1.6
+    '@zip.js/zip.js': 2.25.1
 
     # MUI ecosystem - v9.x (one coordinated Core/X policy)
     # Keep exact versions here so every workspace package resolves one MUI major and patch line.
@@ -264,6 +265,8 @@ catalog:
     json-stable-stringify: ^1.0.0
 
     # Metahub package wrappers
+    '@playcanvas/pcui': 6.1.4
+    '@playcanvas/pcui-graph': 5.2.5
     playcanvas: 2.21.4
     sharedb: 3.3.2
     ws: 8.23.1

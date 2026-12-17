@@ -15,8 +15,28 @@ export { runGuestSessionIdempotencyCleanup, startGuestSessionIdempotencyCleanup 
 export type { GuestSessionIdempotencyCleanupHandle } from './services/guestSessionIdempotencyMaintenance'
 export { runEconomyIdempotencyCleanup, startEconomyIdempotencyCleanup } from './services/economyIdempotencyMaintenance'
 export type { EconomyIdempotencyCleanupHandle } from './services/economyIdempotencyMaintenance'
+export { runRingoMessageRetentionCleanup, startRingoMessageRetentionCleanup } from './services/ringoMessageRetentionMaintenance'
+export type { RingoMessageRetentionCleanupHandle } from './services/ringoMessageRetentionMaintenance'
 export { attachApplicationsRealtimeRuntime } from './realtime/applicationsRealtimeRuntime'
 export type { ApplicationsRealtimeRuntimeHandle, ApplicationsRealtimeRuntimeUpgradeOptions } from './realtime/applicationsRealtimeRuntime'
+export { createRuntimeCommandOutboxStore, RuntimeCommandOutboxStoreError } from './realtime/runtimeCommandOutboxStore'
+export type {
+    ClaimedRuntimeCommandOutboxEvent,
+    EnqueueRuntimeCommandOutboxEventInput,
+    RuntimeCommandOutboxDispatchEvent,
+    RuntimeCommandOutboxEvent,
+    RuntimeCommandOutboxPayload,
+    RuntimeCommandOutboxSafeErrorCode,
+    RuntimeCommandOutboxStatus,
+    RuntimeCommandOutboxStore
+} from './realtime/runtimeCommandOutboxStore'
+export { createRuntimeCommandOutboxDispatcher } from './realtime/runtimeCommandOutboxDispatcher'
+export type {
+    RuntimeCommandOutboxDispatcherOptions,
+    RuntimeCommandOutboxDispatchBatchResult
+} from './realtime/runtimeCommandOutboxDispatcher'
+export { startRuntimeCommandOutboxMaintenance } from './services/runtimeCommandOutboxMaintenance'
+export type { RuntimeCommandOutboxMaintenanceHandle } from './services/runtimeCommandOutboxMaintenance'
 export {
     MAX_MATCHMAKE_BODY_BYTES,
     createSharedServerMatchmakingOriginMiddleware,
@@ -26,7 +46,9 @@ export {
 export { ProductRuntimeAdapterError, ProductRuntimeAdapterRegistry } from './realtime/productRuntimeAdapterRegistry'
 export type {
     ProductRuntimeAdapter,
+    ProductRuntimeAdapterProvenanceAttestation,
     ProductRuntimeAdapterManifest,
+    ProductRuntimeMetahubArchiveSnapshotPreparation,
     ProductRuntimeBrowserAdapterArtifact,
     ResolvedProductRuntimeScene,
     PlayCanvasRuntimeRoomCapabilities,
@@ -64,6 +86,7 @@ export { createLoadPublishedApplicationSyncContext } from './services'
 export type {
     LoadPublishedApplicationSyncContext,
     LoadPublishedPublicationRuntimeSource,
+    LoadSuiteArchiveMetahubAuthoringSnapshot,
     PublishedApplicationSnapshot,
     PublishedApplicationRuntimeSource,
     PublishedApplicationSyncContext

@@ -91,11 +91,12 @@ from the standalone artifact boot (see
 Release frames for the upgraded package set, captured at a fixed 1920×1080
 desktop viewport in both EN and RU through
 `docs:playcanvas-editor-upgrade:release-screenshots`: the metahub Resources
-page with the four connected packages, the published MMOOMM application with a
-painted runtime canvas and realtime connection, the localized terminal state
-shown when WebGL2 is unavailable, and the lazy-loading skeleton frame.
+page with the four connected packages, the published MMOOMM application using
+its full-window PlayCanvas runtime and realtime connection, the localized
+terminal state shown when WebGL2 is unavailable, and the full-window shell
+while its published scene manifest loads.
 
 ![Packages registry with the four connected packages](../.gitbook/assets/playcanvas-editor-upgrade/release/packages-registry.png)
-![Published application runtime canvas ready](../.gitbook/assets/playcanvas-editor-upgrade/release/canvas-runtime.png)
-![Localized terminal state when WebGL2 is unavailable](../.gitbook/assets/playcanvas-editor-upgrade/release/canvas-webgl2-unavailable.png)
-![Lazy-loading skeleton of the runtime canvas widget](../.gitbook/assets/playcanvas-editor-upgrade/release/canvas-loading-skeleton.png)
+![Full-window MMOOMM PlayCanvas runtime ready](../.gitbook/assets/playcanvas-editor-upgrade/release/canvas-runtime.png)
+![Full-window PlayCanvas runtime when WebGL2 is unavailable](../.gitbook/assets/playcanvas-editor-upgrade/release/canvas-webgl2-unavailable.png)
+![Full-window PlayCanvas application shell while the scene manifest loads](../.gitbook/assets/playcanvas-editor-upgrade/release/canvas-loading-skeleton.png)

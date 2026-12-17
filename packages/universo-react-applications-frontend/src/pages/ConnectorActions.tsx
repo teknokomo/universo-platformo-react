@@ -1,4 +1,4 @@
-import { Stack } from '@mui/material'
+import { Stack, TextField } from '@mui/material'
 import EditIcon from '@mui/icons-material/Edit'
 import DeleteIcon from '@mui/icons-material/Delete'
 import type { ActionDescriptor, ActionContext, TabConfig } from '@universo-react/template-mui'
@@ -11,6 +11,7 @@ import { ConnectorPublicationInfoWrapper } from '../components'
 type ConnectorDialogValues = {
     nameVlc?: VersionedLocalizedContent<string> | null
     descriptionVlc?: VersionedLocalizedContent<string> | null
+    sortOrder?: number | string
 }
 
 type ConnectorActionContext = ActionContext<ConnectorDisplay, ConnectorLocalizedPayload> & {
@@ -35,7 +36,8 @@ const buildInitialValues = (ctx: ConnectorActionContext) => {
 
     return {
         nameVlc: ensureLocalizedContent(raw?.name ?? ctx.entity?.name, uiLocale, nameFallback),
-        descriptionVlc: ensureLocalizedContent(raw?.description ?? ctx.entity?.description, uiLocale, descriptionFallback)
+        descriptionVlc: ensureLocalizedContent(raw?.description ?? ctx.entity?.description, uiLocale, descriptionFallback),
+        sortOrder: (raw?.sortOrder ?? ctx.entity?.sortOrder ?? 0) + 1
     }
 }
 
@@ -45,12 +47,17 @@ const validateConnectorForm = (ctx: ConnectorActionContext, values: ConnectorDia
     if (!hasPrimaryContent(nameVlc)) {
         errors.nameVlc = ctx.t('common:crud.nameRequired', 'Name is required')
     }
+    const sortOrder = Number(values.sortOrder)
+    if (!Number.isSafeInteger(sortOrder) || sortOrder < 1) {
+        errors.sortOrder = ctx.t('connectors.validation.sourceOrderRequired', 'Enter a whole number greater than zero')
+    }
     return Object.keys(errors).length > 0 ? errors : null
 }
 
 const canSaveConnectorForm = (values: ConnectorDialogValues) => {
     const nameVlc = values.nameVlc as VersionedLocalizedContent<string> | null | undefined
-    return hasPrimaryContent(nameVlc)
+    const sortOrder = Number(values.sortOrder)
+    return hasPrimaryContent(nameVlc) && Number.isSafeInteger(sortOrder) && sortOrder >= 1
 }
 
 const toPayload = (values: ConnectorDialogValues): ConnectorLocalizedPayload => {
@@ -58,12 +65,14 @@ const toPayload = (values: ConnectorDialogValues): ConnectorLocalizedPayload => 
     const descriptionVlc = values.descriptionVlc as VersionedLocalizedContent<string> | null | undefined
     const { input: nameInput, primaryLocale: namePrimaryLocale } = extractLocalizedInput(nameVlc)
     const { input: descriptionInput, primaryLocale: descriptionPrimaryLocale } = extractLocalizedInput(descriptionVlc)
+    const sortOrder = Number(values.sortOrder)
 
     return {
         name: nameInput ?? {},
         description: descriptionInput,
         namePrimaryLocale,
-        descriptionPrimaryLocale
+        descriptionPrimaryLocale,
+        sortOrder: sortOrder - 1
     }
 }
 
@@ -107,6 +116,17 @@ const ConnectorEditFields = ({
                 uiLocale={uiLocale as string}
                 multiline
                 rows={2}
+            />
+            <TextField
+                type='number'
+                label={t('connectors.sourceOrder.label', 'Source order')}
+                value={values.sortOrder ?? 1}
+                onChange={(event) => setValue('sortOrder', event.target.value)}
+                error={Boolean(fieldErrors.sortOrder)}
+                helperText={fieldErrors.sortOrder || t('connectors.sourceOrder.helper', 'Lower numbers are applied first during sync.')}
+                disabled={isLoading}
+                slotProps={{ htmlInput: { min: 1, step: 1 } }}
+                fullWidth
             />
         </Stack>
     )
@@ -195,7 +215,7 @@ const connectorActions: readonly ActionDescriptor<ConnectorDisplay, ConnectorLoc
                     canSave: canSaveConnectorForm,
                     showDeleteButton: true,
                     deleteButtonText: ctx.t('common:actions.delete'),
-                    deleteButtonDisabled: true,
+                    deleteButtonDisabled: false,
                     onDelete: () => {
                         ctx.helpers?.openDeleteDialog?.(ctx.entity)
                     },
@@ -217,8 +237,7 @@ const connectorActions: readonly ActionDescriptor<ConnectorDisplay, ConnectorLoc
         tone: 'danger',
         order: 100,
         group: 'danger',
-        // Deletion is disabled: connectors cannot be deleted individually, only with the whole application
-        enabled: () => false,
+        enabled: () => true,
         onSelect: (ctx) => {
             ctx.helpers?.openDeleteDialog?.(ctx.entity)
         }

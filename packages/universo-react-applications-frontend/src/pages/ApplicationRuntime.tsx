@@ -1,4 +1,4 @@
-import { useEffect, type ComponentProps } from 'react'
+import { lazy, Suspense, useEffect, type ComponentProps } from 'react'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import CircularProgress from '@mui/material/CircularProgress'
@@ -14,7 +14,7 @@ import {
     MarketingRuntimeContent,
     RuntimeWorkspacesPage
 } from '@universo-react/apps-template-mui'
-import { readLocalizedTextValue } from '@universo-react/types'
+import { readLocalizedTextValue, type ThemeAppearance } from '@universo-react/types'
 import { getApplication, getApplicationEffectiveLayout } from '../api/applications'
 import { applicationsQueryKeys } from '../api/queryKeys'
 import { buildCanonicalApplicationRuntimePath, isPublicApplicationUnavailableError } from '../api/publicApplicationRuntime'
@@ -24,6 +24,19 @@ import { normalizeRuntimeLocale, UUID_PATH_SEGMENT_REGEX } from './application-r
 import { usePublicApplicationRuntimeQuery } from './application-runtime/usePublicApplicationRuntimeQuery'
 import { PublicDashboardApplicationRuntime } from './application-runtime/PublicDashboardApplicationRuntime'
 import { PublicMessengerApplicationRuntime } from './application-runtime/PublicMessengerApplicationRuntime'
+import type { PlayCanvasApplicationHostProps } from './application-runtime/PlayCanvasApplicationHost'
+
+const PlayCanvasApplicationHost = lazy(() =>
+    import('./application-runtime/PlayCanvasApplicationHost').then(({ PlayCanvasApplicationHost: component }) => ({
+        default: component
+    }))
+)
+
+const RingoApplicationRuntime = lazy(() =>
+    import('./application-runtime/RingoApplicationRuntime').then(({ RingoApplicationRuntime: component }) => ({
+        default: component
+    }))
+)
 
 type MarketingRuntimeContentProps = ComponentProps<typeof MarketingRuntimeContent>
 
@@ -225,7 +238,7 @@ const ApplicationRuntime = ({ applicationIdOverride }: ApplicationRuntimeProps =
     const applicationDetailsQuery = useQuery({
         queryKey: applicationsQueryKeys.detail(applicationId ?? ''),
         queryFn: async () => (await getApplication(applicationId as string)).data,
-        enabled: Boolean(applicationId) && effectiveLayoutQuery.data?.layout.templateKey === 'dashboard',
+        enabled: Boolean(applicationId) && ['dashboard', 'playcanvas'].includes(effectiveLayoutQuery.data?.layout.templateKey ?? ''),
         staleTime: 5 * 60_000
     })
     const dashboardSiteName = readLocalizedTextValue(applicationDetailsQuery.data?.name, requestedLocale)?.trim()
@@ -267,6 +280,73 @@ const ApplicationRuntime = ({ applicationIdOverride }: ApplicationRuntimeProps =
         )
     const effectiveLayout = effectiveLayoutQuery.data
     switch (effectiveLayout.layout.templateKey) {
+        case 'playcanvas': {
+            if (applicationDetailsQuery.isLoading) {
+                return (
+                    <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 240 }}>
+                        <CircularProgress aria-label={t('app.runtime.loading', 'Loading application')} />
+                    </Box>
+                )
+            }
+            if (applicationDetailsQuery.isError || !applicationDetailsQuery.data) {
+                return (
+                    <Alert
+                        severity='error'
+                        action={
+                            <Button color='inherit' size='small' onClick={() => void applicationDetailsQuery.refetch()}>
+                                {t('common.retry', 'Retry')}
+                            </Button>
+                        }
+                    >
+                        {t('app.errors.loadFailed', 'Failed to load runtime data')}
+                    </Alert>
+                )
+            }
+
+            const rendererConfig = effectiveLayout.layout.config as {
+                appearance?: ThemeAppearance
+                runtimeManifest?: PlayCanvasApplicationHostProps['runtimeManifest']
+            }
+            const runtimeManifest = rendererConfig.runtimeManifest
+            if (!runtimeManifest || runtimeManifest.failClosed !== true) {
+                return (
+                    <Alert severity='error'>{t('app.errors.playCanvasManifestMissing', 'The published 3D scene is not configured.')}</Alert>
+                )
+            }
+
+            return (
+                <Suspense
+                    fallback={
+                        <Box
+                            component='main'
+                            role='status'
+                            aria-live='polite'
+                            sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100dvh', minHeight: 0 }}
+                        >
+                            <CircularProgress aria-label={t('app.runtime.loading', 'Loading application')} />
+                        </Box>
+                    }
+                >
+                    <PlayCanvasApplicationHost
+                        applicationId={applicationId}
+                        runtimeManifest={runtimeManifest}
+                        locale={requestedLocale}
+                        appearance={rendererConfig.appearance ?? null}
+                        themeVariant={requestedThemeVariant}
+                        currentWorkspaceId={effectiveLayout.target.workspaceId ?? null}
+                        canControlScene={applicationDetailsQuery.data.permissions?.editContent === true}
+                        onApplySettings={({ locale, theme }) => {
+                            if (requestedLocale === locale && requestedThemeVariant === theme) return
+                            const nextParams = new URLSearchParams(runtimeSearchParams)
+                            nextParams.set('locale', locale)
+                            nextParams.set('themeVariant', theme)
+                            navigate({ search: `?${nextParams.toString()}` }, { replace: true })
+                        }}
+                        onReturn={() => navigate('/applications')}
+                    />
+                </Suspense>
+            )
+        }
         case 'marketing-page':
             if (isWorkspacesRoute) {
                 return (
@@ -311,7 +391,26 @@ const ApplicationRuntime = ({ applicationIdOverride }: ApplicationRuntimeProps =
                     }}
                 />
             )
-        case 'messenger-app':
+        case 'messenger-app': {
+            const messengerConfig = effectiveLayout.layout.config as { appearance?: ThemeAppearance }
+            return (
+                <Suspense
+                    fallback={
+                        <Box role='status' aria-live='polite' sx={{ display: 'flex', justifyContent: 'center', minHeight: 240, pt: 4 }}>
+                            <CircularProgress aria-label={t('app.runtime.loading', 'Loading application')} />
+                        </Box>
+                    }
+                >
+                    <RingoApplicationRuntime
+                        key={JSON.stringify([applicationId, effectiveLayout.target.workspaceId ?? null, requestedLocale])}
+                        applicationId={applicationId}
+                        workspaceId={effectiveLayout.target.workspaceId ?? null}
+                        locale={requestedLocale === 'ru' ? 'ru' : 'en'}
+                        appearance={messengerConfig.appearance ?? null}
+                    />
+                </Suspense>
+            )
+        }
         case 'dashboard':
             return (
                 <DashboardWidgetSelectionProvider>

@@ -362,7 +362,7 @@ pnpm run build:e2e
 node tools/testing/e2e/run-playwright-suite.mjs --project chromium --grep "imported MMOOMM app snapshot economy"
 ```
 
-The standard MMOOMM runtime gate `test:e2e:mmoomm-app-runtime:local-supabase` greps `imported MMOOMM app snapshot`, which matches this spec as well, so the gate runs the economy journey alongside the PlayCanvas runtime proof. The journey depends on the product-owned shadow plan; regenerate the canonical fixture through `test:e2e:mmoomm-shadow-generator:local-supabase` (promote with `UPDATE_MMOOMM_APP_FIXTURE=1`) and never hand-edit the fixture.
+The standard MMOOMM runtime command `test:e2e:mmoomm-app-runtime:local-supabase` runs the authenticated full-window PlayCanvas UI proof. The rollback integration also uses this current runtime proof. The full MMOOMM app gate runs the product-driven suite archive journey, economy, PlayCanvas mining, full-window runtime, and Editor round-trip flows. The suite journey builds the 20+ application set from the product catalog, requests a ZIP export, checks its digest, then performs inspect, preview, and explicitly confirmed whole-suite import into a new target; it stores a success screenshot with the run artifact. This journey is implemented in source, but remains unverified until the gate is run. The other UI acceptance flows use the product-owned shadow plan; regenerate the canonical fixture through `test:e2e:mmoomm-shadow-generator:local-supabase` (promote with `UPDATE_MMOOMM_APP_FIXTURE=1`) and never hand-edit the fixture. Retired MUI runtime and parity proofs are excluded from current acceptance gates.
 
 ### Available Generators
 

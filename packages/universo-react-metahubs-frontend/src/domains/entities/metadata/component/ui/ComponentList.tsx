@@ -183,6 +183,8 @@ export const ComponentListContent = ({
         objectResolutionError,
         objectForHubResolution,
         isLoading,
+        isFetching,
+        isPending,
         error,
         components,
         paginationResult,
@@ -1355,6 +1357,7 @@ export const ComponentListContent = ({
     }
 
     const handleAddNew = () => {
+        if (isLoading || isFetching || isPending) return
         openCreate()
     }
 
@@ -1376,7 +1379,7 @@ export const ComponentListContent = ({
         navigate(buildObjectTabPath('records'))
     }
 
-    const handleCreateComponent = (data: GenericFormValues) => {
+    const handleCreateComponent = async (data: GenericFormValues) => {
         // Validation is handled by EntityFormDialog's validate/canSave props.
         const nameVlc = data.nameVlc as VersionedLocalizedContent<string> | null | undefined
         const { input: nameInput, primaryLocale: namePrimaryLocale } = extractLocalizedInput(nameVlc)
@@ -1398,9 +1401,11 @@ export const ComponentListContent = ({
             dataType === 'REF' && targetEntityKind === 'set' ? (data.targetConstantId as string | null) ?? null : undefined
         const normalizedUiConfig = sanitizeComponentUiConfig(dataType, targetEntityKind, uiConfig)
 
-        // Fire-and-forget: optimistic card via onMutate, errors via onError snackbar,
-        // cache invalidation via onSettled. Dialog closes immediately.
-        createComponentMutation.mutate({
+        // Keep the dialog in its submitting state until the mutation lifecycle has
+        // confirmed the created entity in the query cache. This prevents a second
+        // create dialog from reopening with stale first-component defaults while
+        // the list already reflects the component persisted by the previous save.
+        await createComponentMutation.mutateAsync({
             metahubId,
             treeEntityId: effectiveTreeEntityId,
             objectCollectionId,
@@ -1602,7 +1607,7 @@ export const ComponentListContent = ({
                                           label: tc('create'),
                                           onClick: handleAddNew,
                                           startIcon: <AddRoundedIcon />,
-                                          disabled: limitReached
+                                          disabled: isLoading || isFetching || isPending || limitReached
                                       }
                             }
                         />
@@ -1814,28 +1819,30 @@ export const ComponentListContent = ({
                 </Stack>
             )}
 
-            <EntityFormDialog
-                open={dialogs.create.open}
-                title={
-                    isRequisitesRoute
-                        ? isRegisterEntityKind(entityKindKey)
-                            ? t('oneCCompatible.registerFields.createTitle', 'Create register field')
-                            : t('oneCCompatible.requisites.createTitle', 'Create requisite')
-                        : t('components.createDialog.title', 'Create Component')
-                }
-                nameLabel={tc('fields.name', 'Name')}
-                descriptionLabel={tc('fields.description', 'Description')}
-                saveButtonText={tc('actions.create', 'Create')}
-                savingButtonText={tc('actions.creating', 'Creating...')}
-                cancelButtonText={tc('actions.cancel', 'Cancel')}
-                onClose={handleDialogClose}
-                onSave={handleCreateComponent}
-                hideDefaultFields
-                initialExtraValues={localizedFormDefaults}
-                tabs={renderTabs}
-                validate={validateComponentForm}
-                canSave={canSaveComponentForm}
-            />
+            {dialogs.create.open ? (
+                <EntityFormDialog
+                    open
+                    title={
+                        isRequisitesRoute
+                            ? isRegisterEntityKind(entityKindKey)
+                                ? t('oneCCompatible.registerFields.createTitle', 'Create register field')
+                                : t('oneCCompatible.requisites.createTitle', 'Create requisite')
+                            : t('components.createDialog.title', 'Create Component')
+                    }
+                    nameLabel={tc('fields.name', 'Name')}
+                    descriptionLabel={tc('fields.description', 'Description')}
+                    saveButtonText={tc('actions.create', 'Create')}
+                    savingButtonText={tc('actions.creating', 'Creating...')}
+                    cancelButtonText={tc('actions.cancel', 'Cancel')}
+                    onClose={handleDialogClose}
+                    onSave={handleCreateComponent}
+                    hideDefaultFields
+                    initialExtraValues={localizedFormDefaults}
+                    tabs={renderTabs}
+                    validate={validateComponentForm}
+                    canSave={canSaveComponentForm}
+                />
+            ) : null}
 
             <ConfirmDeleteDialog
                 open={dialogs.delete.open}

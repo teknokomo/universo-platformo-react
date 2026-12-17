@@ -13,7 +13,10 @@
         },
         "./package.json": "./package.json"
     },
-    "sideEffects": false,
+    "sideEffects": [
+        "./dist/index.js",
+        "./dist/index.mjs"
+    ],
     "scripts": {
         "clean": "rimraf dist",
         "build": "tsdown",

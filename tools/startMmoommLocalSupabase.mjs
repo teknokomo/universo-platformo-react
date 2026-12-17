@@ -93,8 +93,8 @@ export const runMmoommLocalSupabase = async ({
     onStep('Building the extracted MMOOMM product')
     await runCommand(packageManager, ['run', 'build'], { cwd: productRoot, environment })
 
-    onStep('Verifying and allowing the local MMOOMM product artifact')
-    const adapterEnvironment = await loadAdapterEnvironment({ repoRoot, productRoot })
+    onStep('Verifying immutable Git provenance and allowing the local MMOOMM product artifact')
+    const adapterEnvironment = await loadAdapterEnvironment({ repoRoot, productRoot, requireGitProvenance: true })
     const startEnvironment = createMmoommStartEnvironment({ environment, adapterEnvironment, resetDatabase })
 
     onStep('Starting the minimal local Supabase stack')

@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { buildMmoommAppGateSteps, parseMmoommAppGateSupabaseStatus, runMmoommAppGate } from './runMmoommAppGateLocalSupabase.mjs'
 
-test('MMOOMM app gate builds once and runs the extraction browser acceptance journeys', () => {
-    const steps = buildMmoommAppGateSteps()
+test('MMOOMM app gate builds once and generates then imports the suite across clean database runs', () => {
+    const suiteRunId = 'mmoomm-suite-fixture-20261207'
+    const steps = buildMmoommAppGateSteps(suiteRunId)
+    assert.throws(() => buildMmoommAppGateSteps('../outside-e2e'), /safe artifact path segment/u)
     assert.equal(steps.filter((step) => step.command === 'pnpm' && step.args[0] === 'build:e2e').length, 1)
     assert.equal(steps.filter((step) => step.command === 'pnpm' && step.args.includes('editor:build')).length, 1)
     // This retired command must stay absent; the gate now drives its product-owned shadow generator.
@@ -15,6 +17,13 @@ test('MMOOMM app gate builds once and runs the extraction browser acceptance jou
         steps.some((step) => step.args.includes('test:e2e:mmoomm-app-runtime:local-supabase')),
         false
     )
+    for (const obsoleteSpec of ['snapshot-import-mmoomm-app-runtime.spec.ts', 'snapshot-import-mmoomm-app-parity.spec.ts']) {
+        assert.equal(
+            steps.some((step) => step.args.some((argument) => argument.endsWith(obsoleteSpec))),
+            false,
+            `${obsoleteSpec} uses the retired MUI MMOOMM surface and must not produce current acceptance evidence`
+        )
+    }
     const generatorIndex = steps.findIndex(
         (step) => step.args.includes('generators') && step.args.some((argument) => argument.includes('executes the product CLI plan'))
     )
@@ -40,12 +49,22 @@ test('MMOOMM app gate builds once and runs the extraction browser acceptance jou
     const journeyIndices = [
         'snapshot-import-mmoomm-app-economy.spec.ts',
         'snapshot-import-mmoomm-app-mining.spec.ts',
-        'snapshot-import-mmoomm-app-runtime.spec.ts',
-        'snapshot-import-mmoomm-app-parity.spec.ts',
+        'mmoomm-full-window-runtime.spec.ts',
         'snapshot-import-mmoomm-app-editor-roundtrip.spec.ts'
     ].map((filename) => steps.findIndex((step) => step.args.some((argument) => argument.endsWith(filename))))
     assert.ok(generatorIndex > 0)
     assert.ok(journeyIndices.every((index) => index > generatorIndex))
+    const firefoxFullWindowIndex = steps.findIndex(
+        (step) =>
+            step.args.some((argument) => argument.endsWith('mmoomm-full-window-runtime.spec.ts')) &&
+            step.args[step.args.indexOf('--project') + 1] === 'firefox'
+    )
+    assert.ok(firefoxFullWindowIndex > generatorIndex, 'the imported MMOOMM full-window surface must run in Firefox')
+    assert.equal(steps[firefoxFullWindowIndex].env.UNIVERSO_ENV_FILE, '.env.e2e.local-supabase')
+    assert.equal(
+        steps[firefoxFullWindowIndex].env.MMOOMM_ROLLBACK_FIXTURE_PATH,
+        'tools/testing/e2e/.artifacts/generated-mmoomm-shadow-snapshot.json'
+    )
     const conflictIndex = steps.findIndex(
         (step) =>
             step.args.some((argument) => argument.endsWith('playcanvas-editor-scene-save-conflict.spec.ts')) &&
@@ -59,14 +78,43 @@ test('MMOOMM app gate builds once and runs the extraction browser acceptance jou
     // is reset between specs instead of leaking the previous fixture state.
     assert.equal(new Set(journeyIndices).size, journeyIndices.length)
     const generatedFixturePath = 'tools/testing/e2e/.artifacts/generated-mmoomm-shadow-snapshot.json'
+    const generatedPlanPath = 'tools/testing/e2e/.artifacts/mmoomm-shadow-plan.json'
     const planPreparationIndex = steps.findIndex((step) => step.args.includes('prepare:mmoomm-shadow-plan'))
     const generatorStepIndex = steps.findIndex((step) => step.args.some((argument) => argument.includes('executes the product CLI plan')))
     const fixtureDriftIndex = steps.findIndex((step) => step.args.includes('check:mmoomm-app-fixture-drift'))
+    const suiteGeneratorIndex = steps.findIndex((step) =>
+        step.args.some((argument) => argument.endsWith('mmoomm-mvp-plus-suite-generator.spec.ts'))
+    )
+    const suiteImportIndex = steps.findIndex((step) =>
+        step.args.some((argument) => argument.endsWith('mmoomm-mvp-plus-suite-import.spec.ts'))
+    )
     const generatorStep = steps[generatorStepIndex]
     assert.ok(planPreparationIndex > 0 && planPreparationIndex < generatorStepIndex)
     assert.equal(generatorStep.env.MMOOMM_SHADOW_GENERATED_FIXTURE_PATH, generatedFixturePath)
     assert.ok(fixtureDriftIndex > generatorStepIndex)
     assert.ok(steps[fixtureDriftIndex].args.includes(generatedFixturePath))
+    assert.ok(suiteGeneratorIndex > planPreparationIndex, 'suite source authoring requires the prepared product plan')
+    assert.ok(suiteGeneratorIndex < suiteImportIndex, 'the ZIP source run must complete before the clean target import run')
+    assert.ok(suiteImportIndex < generatorStepIndex, 'both suite runs must finish before canonical fixture generation')
+    assert.equal(steps[suiteGeneratorIndex].command, process.execPath)
+    assert.equal(steps[suiteGeneratorIndex].args[steps[suiteGeneratorIndex].args.indexOf('--project') + 1], 'generators')
+    assert.equal(steps[suiteGeneratorIndex].env.MMOOMM_SHADOW_PLAN_PATH, generatedPlanPath)
+    assert.equal(steps[suiteGeneratorIndex].env.MMOOMM_MVP_PLUS_SUITE_RUN_ID, suiteRunId)
+    assert.equal(
+        steps[suiteGeneratorIndex].env.MMOOMM_SHADOW_GENERATED_FIXTURE_PATH,
+        undefined,
+        'suite source authoring must not overwrite the canonical generated fixture'
+    )
+    assert.equal(steps[suiteImportIndex].command, process.execPath)
+    assert.equal(steps[suiteImportIndex].args[steps[suiteImportIndex].args.indexOf('--project') + 1], 'generators')
+    assert.equal(steps[suiteImportIndex].env.MMOOMM_MVP_PLUS_SUITE_RUN_ID, suiteRunId)
+    assert.equal(steps[suiteImportIndex].env.MMOOMM_SHADOW_PLAN_PATH, undefined)
+    assert.equal(steps[suiteImportIndex].env.MMOOMM_SHADOW_GENERATED_FIXTURE_PATH, undefined)
+    assert.ok(
+        steps[suiteGeneratorIndex].args.some((argument) => argument.endsWith('run-playwright-suite.mjs')) &&
+            steps[suiteImportIndex].args.some((argument) => argument.endsWith('run-playwright-suite.mjs')),
+        'suite authoring and import must run in separate wrappers, each with its own guarded database reset'
+    )
 
     const editorAssetSteps = steps.filter((step) => step.args.some((argument) => argument.endsWith('playcanvas-editor-assets.spec.ts')))
     assert.equal(editorAssetSteps.length, 2)

@@ -1,9 +1,13 @@
 export { expectMmoommCanvasPainted } from './mmoommRuntimeProof.canvas'
 export type { MmoommRuntimeProofOptions } from './mmoommRuntimeProof.runtime'
 export {
+    ensureMmoommShipControlLease,
+    expectMmoommShipControlLeaseActive,
+    expectMmoommShipControlLeaseRevoked,
     expectMmoommConnectedRuntimeLocale,
     expectMmoommRuntimeReady,
     expectMmoommUnauthorizedRuntime,
+    releaseMmoommShipControlLease,
     expectMmoommVisualLinkupLabRuntimeReady
 } from './mmoommRuntimeProof.runtime'
 export {

@@ -96,31 +96,119 @@ export const authorMmoommNativeSceneScriptBindingsThroughEditorAndExpectReload =
 
 export interface MmoommScriptAssetAuthoringInput {
     filename: string
+    scriptName: string
     source: string
 }
 
-const readEditorScriptAssetParseState = async (page: Page, assetId: number) =>
+interface EditorScriptParseDiagnostic {
+    assetName: string
+    filename: string
+    fileUrlPresent: boolean
+    scriptNames: string[]
+    scriptsInvalid: string[]
+    attributesInvalid: string[]
+    statusErrors: string[]
+}
+
+const installEditorScriptParseDiagnostics = async (page: Page): Promise<void> =>
+    page
+        .frameLocator('iframe[data-testid="playcanvas-editor-frame"]')
+        .locator('body')
+        .evaluate(() => {
+            type ParseIssue = string | { message?: unknown }
+            type ParseDiagnostic = Omit<EditorScriptParseDiagnostic, 'statusErrors'>
+            type DiagnosticWindow = Window & {
+                __universoScriptParseDiagnostics__?: Record<string, ParseDiagnostic>
+                __universoEditorStatusErrors__?: string[]
+                editor?: { call: (method: string, ...args: unknown[]) => unknown }
+            }
+            const diagnosticWindow = window as DiagnosticWindow
+            const editor = diagnosticWindow.editor
+            if (typeof editor?.call !== 'function') throw new Error('PlayCanvas Editor API is unavailable')
+            if (diagnosticWindow.__universoScriptParseDiagnostics__) return
+
+            diagnosticWindow.__universoScriptParseDiagnostics__ = {}
+            diagnosticWindow.__universoEditorStatusErrors__ = []
+            const originalCall = editor.call.bind(editor)
+            editor.call = (method, ...args) => {
+                if (method === 'scripts:parse' && typeof args[1] === 'function') {
+                    const observer = args[0] as { get?: (field: string) => unknown } | null
+                    const assetId = observer?.get?.('id')
+                    const callback = args[1] as (...callbackArgs: unknown[]) => unknown
+                    args[1] = (error: unknown, result: unknown) => {
+                        const parsed = result as {
+                            scripts?: Record<string, { attributesInvalid?: ParseIssue[] }>
+                            scriptsInvalid?: ParseIssue[]
+                        } | null
+                        const toMessage = (issue: ParseIssue): string =>
+                            typeof issue === 'string'
+                                ? issue
+                                : typeof issue.message === 'string'
+                                ? issue.message
+                                : String(issue.message ?? 'Unknown parser error')
+                        if (typeof assetId === 'number') {
+                            const scriptEntries = Object.values(parsed?.scripts ?? {})
+                            diagnosticWindow.__universoScriptParseDiagnostics__![String(assetId)] = {
+                                assetName: String(observer?.get?.('name') ?? ''),
+                                filename: String(observer?.get?.('file.filename') ?? ''),
+                                fileUrlPresent: Boolean(observer?.get?.('file.url')),
+                                scriptNames: Object.keys(parsed?.scripts ?? {}),
+                                scriptsInvalid: (parsed?.scriptsInvalid ?? []).map(toMessage),
+                                attributesInvalid: scriptEntries.flatMap((script) => (script.attributesInvalid ?? []).map(toMessage))
+                            }
+                        }
+                        if (error) {
+                            diagnosticWindow.__universoEditorStatusErrors__!.push(error instanceof Error ? error.message : String(error))
+                        }
+                        return callback(error, result)
+                    }
+                }
+                if (method === 'status:error') {
+                    diagnosticWindow.__universoEditorStatusErrors__!.push(String(args[0] ?? ''))
+                }
+                return originalCall(method, ...args)
+            }
+        })
+
+const readEditorScriptParseDiagnostic = async (page: Page, assetId: number) =>
     page
         .frameLocator('iframe[data-testid="playcanvas-editor-frame"]')
         .locator('body')
         .evaluate((_element, id) => {
-            const assets = (
-                window as unknown as {
-                    editor?: {
-                        api?: {
-                            globals?: {
-                                assets?: { get?: (assetId: number) => { get?: (field: string) => unknown } | null } | null
-                            }
-                        }
-                    }
-                }
-            ).editor?.api?.globals?.assets
-            const data = assets?.get?.(id)?.get?.('data') as { scripts?: Record<string, unknown>; loading?: boolean } | null | undefined
-            return {
-                loaded: Boolean(data?.scripts && Object.keys(data.scripts).length > 0),
-                loading: data?.loading ?? true
+            const diagnosticWindow = window as Window & {
+                __universoScriptParseDiagnostics__?: Record<string, Omit<EditorScriptParseDiagnostic, 'statusErrors'>>
+                __universoEditorStatusErrors__?: string[]
             }
+            const parse = diagnosticWindow.__universoScriptParseDiagnostics__?.[String(id)]
+            return parse ? { ...parse, statusErrors: [...(diagnosticWindow.__universoEditorStatusErrors__ ?? [])] } : null
         }, assetId)
+
+const assertEditorScriptParseHookReady = async (page: Page): Promise<void> => {
+    await expect
+        .poll(
+            () =>
+                page
+                    .frameLocator('iframe[data-testid="playcanvas-editor-frame"]')
+                    .locator('body')
+                    .evaluate(() => {
+                        const assets = (
+                            window as unknown as {
+                                editor?: {
+                                    api?: {
+                                        globals?: { assets?: { parseScriptCallback?: unknown } | null }
+                                    }
+                                }
+                            }
+                        ).editor?.api?.globals?.assets
+                        return typeof assets?.parseScriptCallback === 'function'
+                    }),
+            {
+                timeout: 30_000,
+                message: 'PlayCanvas Editor script parse callback must be ready before authoring assets'
+            }
+        )
+        .toBe(true)
+}
 
 const captureEditorAssetNetworkEvidence = async <T>(page: Page, work: () => Promise<T>): Promise<T> => {
     const events: string[] = []
@@ -184,13 +272,16 @@ const captureEditorAssetNetworkEvidence = async <T>(page: Page, work: () => Prom
  * Authors PlayCanvas script assets through the integrated Editor exactly like a
  * user pressing "+" → Script: the Editor command uploads the source, the
  * editor parses it through the ESM worker, and the compatibility backend mirrors
- * the parse result into durable script-asset rows. The poll proves the whole
- * create → upload → parse → ShareDB loop completed for every script.
+ * the parse result into durable script-asset rows. The Editor API waits for the
+ * parsed script metadata before its create callback resolves; the caller then
+ * verifies the durable mirrored script-asset row.
  */
 export const authorMmoommScriptAssetsThroughEditor = async (
     page: Page,
     scripts: ReadonlyArray<MmoommScriptAssetAuthoringInput>
 ): Promise<void> => {
+    await assertEditorScriptParseHookReady(page)
+    await installEditorScriptParseDiagnostics(page)
     const editorFrame = page.frameLocator('iframe[data-testid="playcanvas-editor-frame"]')
     for (const script of scripts) {
         const assetId = await captureEditorAssetNetworkEvidence(page, () =>
@@ -257,8 +348,30 @@ export const authorMmoommScriptAssetsThroughEditor = async (
                 { filename: script.filename, source: script.source }
             )
         )
-        await expect
-            .poll(() => readEditorScriptAssetParseState(page, assetId), { timeout: 30_000 })
-            .toEqual({ loaded: true, loading: false })
+        const diagnostic = await readEditorScriptParseDiagnostic(page, assetId)
+        if (!diagnostic) {
+            throw new Error(
+                `PlayCanvas Editor returned no parse diagnostics for ${script.filename} (parse callback was ready before asset creation)`
+            )
+        }
+        if (
+            diagnostic.scriptNames.length !== 1 ||
+            diagnostic.scriptNames[0] !== script.scriptName ||
+            diagnostic.scriptsInvalid.length > 0 ||
+            diagnostic.attributesInvalid.length > 0
+        ) {
+            throw new Error(
+                [
+                    `PlayCanvas Editor did not parse ${script.filename} as ${script.scriptName}`,
+                    `Asset: ${diagnostic.assetName || '(unnamed)'}`,
+                    `Filename: ${diagnostic.filename || '(unknown)'}`,
+                    `File URL available during parse: ${diagnostic.fileUrlPresent}`,
+                    `Parsed scripts: ${diagnostic.scriptNames.join(', ') || '(none)'}`,
+                    `Script errors: ${diagnostic.scriptsInvalid.join(' | ') || '(none)'}`,
+                    `Attribute errors: ${diagnostic.attributesInvalid.join(' | ') || '(none)'}`,
+                    `Editor status errors: ${diagnostic.statusErrors.join(' | ') || '(none)'}`
+                ].join('\n')
+            )
+        }
     }
 }

@@ -12,6 +12,11 @@
             "import": "./src/index.ts",
             "require": "./src/index.ts"
         },
+        "./api/playcanvas-runtime": {
+            "types": "./src/api/playcanvas-runtime.ts",
+            "import": "./src/api/playcanvas-runtime.ts",
+            "require": "./src/api/playcanvas-runtime.ts"
+        },
         "./package.json": "./package.json"
     },
     "files": [
@@ -42,7 +47,8 @@
         "@mui/x-tree-view": "catalog:",
         "@react-spring/web": "catalog:",
         "@tanstack/react-query": "catalog:",
-        "@teknokomo/platformo-react-contracts": "git+https://github.com/teknokomo/universo-platformo-react-contracts.git#934f2bfcb661d569fb7c27b282bda83f317a3e9f",
+        "@universo-react/apps-template-playcanvas": "workspace:*",
+        "@teknokomo/platformo-react-contracts": "git+https://github.com/teknokomo/universo-platformo-react-contracts.git#6bd33b10a2717ce5e5193296ed2f0b815de20116",
         "@universo-react/block-editor": "workspace:*",
         "@universo-react/colyseus-client": "workspace:*",
         "@universo-react/i18n": "workspace:*",

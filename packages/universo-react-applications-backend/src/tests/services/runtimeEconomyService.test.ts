@@ -27,7 +27,8 @@ import {
     createRuntimeEconomyService,
     fingerprintEconomyTradeBody,
     hashEconomyIdempotencyKey,
-    parseEconomyIdempotencyKey
+    parseEconomyIdempotencyKey,
+    type RuntimeEconomyServiceDeps
 } from '../../services/runtimeEconomyService'
 import { logEconomyEvent, REQUIRED_CONSTANT_CODES, throwEconomyFailure, toFiniteNumber } from '../../services/runtimeEconomySupport'
 
@@ -45,6 +46,7 @@ const STATION_OBJECT_ID = '019a0000-0000-7000-8000-0000000000c5'
 const OPERATION_TYPE_ENUM_ID = '019a0000-0000-7000-8000-0000000000c6'
 const STATUS_ENUM_ID = '019a0000-0000-7000-8000-0000000000c7'
 const STARTER_TYPE_VALUE_ID = '019a0000-0000-7000-8000-0000000000d1'
+const MISSION_REWARD_TYPE_VALUE_ID = '019a0000-0000-7000-8000-0000000000d8'
 const SELL_TYPE_VALUE_ID = '019a0000-0000-7000-8000-0000000000d2'
 const BUY_TYPE_VALUE_ID = '019a0000-0000-7000-8000-0000000000d3'
 const ACTIVE_STATUS_VALUE_ID = '019a0000-0000-7000-8000-0000000000d4'
@@ -167,7 +169,6 @@ const OPERATION_ATTRS = [
         codename: 'Station',
         column_name: 'station_id',
         data_type: 'REF',
-        is_required: true,
         target_object_id: STATION_OBJECT_ID,
         target_object_kind: 'object'
     }),
@@ -176,7 +177,6 @@ const OPERATION_ATTRS = [
         codename: 'Nomenclature',
         column_name: 'nomenclature_id',
         data_type: 'REF',
-        is_required: true,
         target_object_id: NOMENCLATURE_OBJECT_ID,
         target_object_kind: 'object'
     }),
@@ -276,7 +276,8 @@ const ENUM_VALUES_BY_OBJECT_ID: Record<string, Array<Record<string, unknown>>> =
         { id: STARTER_TYPE_VALUE_ID, codename: 'StarterGrant' },
         { id: SELL_TYPE_VALUE_ID, codename: 'Sell' },
         { id: BUY_TYPE_VALUE_ID, codename: 'Buy' },
-        { id: MINE_TYPE_VALUE_ID, codename: 'Mine' }
+        { id: MINE_TYPE_VALUE_ID, codename: 'Mine' },
+        { id: MISSION_REWARD_TYPE_VALUE_ID, codename: 'MissionReward' }
     ],
     [STATUS_ENUM_ID]: [
         { id: ACTIVE_STATUS_VALUE_ID, codename: 'Active' },
@@ -698,7 +699,11 @@ const routeEconomyQueries = (state: EconomyStubState) => {
     }
 }
 
-const buildService = (state: EconomyStubState, economyPolicy = createRuntimeEconomyPolicyFixture()) => {
+const buildService = (
+    state: EconomyStubState,
+    economyPolicy = createRuntimeEconomyPolicyFixture(),
+    shouldBootstrapStarterGrant: RuntimeEconomyServiceDeps['shouldBootstrapStarterGrant'] = async () => true
+) => {
     const { executor } = createMockDbExecutor()
     executor.query.mockImplementation(routeEconomyQueries(state))
     const ctx = buildCtx(executor)
@@ -723,7 +728,8 @@ const buildService = (state: EconomyStubState, economyPolicy = createRuntimeEcon
     const service = createRuntimeEconomyService({
         getDbExecutor: () => executor,
         query: async (_req, sql, parameters) => executor.query(sql, parameters),
-        economyPolicy
+        economyPolicy,
+        shouldBootstrapStarterGrant
     })
     return { executor, ctx, service }
 }
@@ -1038,6 +1044,39 @@ describe('runtimeEconomyService', () => {
     })
 
     describe('wallet ensure and StarterGrant bootstrap (D6/D11)', () => {
+        it('does not issue the StarterGrant while the trusted onboarding gate is closed', async () => {
+            const state = buildStubState({ walletRows: [], grantRows: [] })
+            const harness = buildService(state, createRuntimeEconomyPolicyFixture(), async () => false)
+
+            await harness.service.getEconomySummary(harness.ctx, APPLICATION_ID)
+
+            const operationInserts = harness.executor.query.mock.calls.filter(([sql]) =>
+                String(sql).includes(`INSERT INTO ${SCHEMA_IDENT}."operation"`)
+            )
+            const walletInserts = harness.executor.query.mock.calls.filter(([sql]) =>
+                String(sql).includes(`INSERT INTO ${SCHEMA_IDENT}."wallet"`)
+            )
+            expect(operationInserts).toHaveLength(0)
+            expect(walletInserts).toHaveLength(1)
+        })
+
+        it('does not bypass the onboarding gate when the first economy request is a trade', async () => {
+            const state = buildStubState({
+                grantRows: [],
+                postSourceRow: { id: CREATED_OPERATION_ID, _app_record_state: 'draft', _upl_locked: false, _upl_version: 1 },
+                postUpdatedRow: { id: CREATED_OPERATION_ID, _app_record_state: 'posted', _upl_version: 1 }
+            })
+            const harness = buildService(state, createRuntimeEconomyPolicyFixture(), async () => false)
+
+            await harness.service.executeTrade(harness.ctx, APPLICATION_ID, 'sell', { nomenclatureCode: 'ORE', quantity: 1 })
+
+            const operationInserts = harness.executor.query.mock.calls.filter(([sql]) =>
+                String(sql).includes(`INSERT INTO ${SCHEMA_IDENT}."operation"`)
+            )
+            expect(operationInserts).toHaveLength(1)
+            expect(operationInserts[0]?.[1]).not.toContain(STARTER_TYPE_VALUE_ID)
+        })
+
         it('creates the wallet and the once-only StarterGrant inside the same advisory-locked flow', async () => {
             const state = buildStubState({
                 walletRows: [],
@@ -1198,6 +1237,79 @@ describe('runtimeEconomyService', () => {
                 statusCode: 404,
                 body: { code: 'ECONOMY_UNKNOWN_NOMENCLATURE' }
             })
+        })
+    })
+
+    describe('mission reward posting', () => {
+        it('posts a server-owned reward to WalletLedger only through the shared posting core', async () => {
+            const state = buildStubState({
+                postSourceRow: { id: CREATED_OPERATION_ID, _app_record_state: 'draft', _upl_locked: false, _upl_version: 1 },
+                postUpdatedRow: { id: CREATED_OPERATION_ID, _app_record_state: 'posted', _upl_version: 1 }
+            })
+            const harness = buildService(state)
+            dispatchLifecycleEventSpy.mockImplementation(async (params) =>
+                params.payload.eventName === 'beforePost'
+                    ? [
+                          {
+                              movements: [
+                                  {
+                                      ledgerCodename: 'WalletLedger',
+                                      facts: [{ data: { WalletKey: USER_A, Currency: 'CR', Amount: 150 } }]
+                                  }
+                              ]
+                          }
+                      ]
+                    : []
+            )
+            appendMovementsSpy.mockResolvedValue([
+                { ledgerCodename: 'WalletLedger', facts: [{ id: '019a0000-0000-7000-8000-0000000000fc' }] }
+            ])
+
+            const result = await harness.service.grantMissionRewardInTransaction({
+                executor: harness.executor,
+                ctx: harness.ctx,
+                applicationId: APPLICATION_ID,
+                credits: 150,
+                nowMs: 1_800_000_000_000
+            })
+
+            expect(result.operationId).toBe(CREATED_OPERATION_ID)
+            expect(appendMovementsSpy).toHaveBeenCalledTimes(1)
+            expect(appendMovementsSpy.mock.calls[0]?.[0]).toMatchObject({
+                results: [
+                    {
+                        movements: [
+                            {
+                                ledgerCodename: 'WalletLedger',
+                                facts: [expect.objectContaining({ data: expect.objectContaining({ Amount: 150 }) })]
+                            }
+                        ]
+                    }
+                ]
+            })
+            expect(appendMovementsSpy.mock.calls[0]?.[0].results[0]?.movements).toHaveLength(1)
+            const operationInsert = harness.executor.query.mock.calls.find(([sql]) =>
+                String(sql).includes(`INSERT INTO ${SCHEMA_IDENT}."operation"`)
+            )
+            expect(operationInsert?.[1] as unknown[]).toEqual(expect.arrayContaining([MISSION_REWARD_TYPE_VALUE_ID, 0, 150]))
+        })
+
+        it('rejects zero, fractional, and over-limit reward amounts before creating an operation', async () => {
+            const state = buildStubState()
+            const harness = buildService(state)
+
+            for (const credits of [0, 1.5, 1_000_001]) {
+                await expect(
+                    harness.service.grantMissionRewardInTransaction({
+                        executor: harness.executor,
+                        ctx: harness.ctx,
+                        applicationId: APPLICATION_ID,
+                        credits,
+                        nowMs: 1_800_000_000_000
+                    })
+                ).rejects.toMatchObject({ statusCode: 500, body: { code: 'ECONOMY_POSTING_FAILED' } })
+            }
+            expect(harness.executor.query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO'))).toBe(false)
         })
     })
 

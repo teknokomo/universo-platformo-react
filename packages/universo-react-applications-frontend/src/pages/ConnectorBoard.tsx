@@ -26,7 +26,7 @@ import { ConnectorDiffDialog } from '../components'
 import { useApplicationDetails } from '../api/useApplicationDetails'
 import { getVLCString } from '../types'
 import type { SchemaStatus } from '../types'
-import type { ApplicationLayoutSyncPolicy } from '@universo-react/types'
+import type { ApplicationLayoutSyncPolicy, ApplicationPublicationCompositionLock } from '@universo-react/types'
 
 // ============================================================================
 // Status Chip Component
@@ -178,11 +178,15 @@ const ConnectorBoard = () => {
 
     const handleSyncConfirm = async (
         confirmDestructive: boolean,
-        layoutResolutionPolicy?: ApplicationLayoutSyncPolicy,
-        schemaOptions?: {
-            workspaceModeRequested?: 'enabled' | 'not_requested' | null
-            acknowledgeIrreversibleWorkspaceEnablement?: boolean
-        }
+        layoutResolutionPolicy: ApplicationLayoutSyncPolicy | undefined,
+        schemaOptions:
+            | {
+                  workspaceModeRequested?: 'enabled' | 'not_requested' | null
+                  acknowledgeIrreversibleWorkspaceEnablement?: boolean
+              }
+            | undefined,
+        sourceCompositionLock: ApplicationPublicationCompositionLock,
+        applicationVersion: number
     ) => {
         if (!applicationId) {
             return
@@ -192,7 +196,9 @@ const ConnectorBoard = () => {
                 applicationId,
                 confirmDestructive,
                 layoutResolutionPolicy,
-                schemaOptions
+                schemaOptions,
+                sourceCompositionLock,
+                applicationVersion
             })
             setDiffDialogOpen(false)
         } catch (error) {

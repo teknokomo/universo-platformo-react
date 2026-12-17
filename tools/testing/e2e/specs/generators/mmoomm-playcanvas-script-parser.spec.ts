@@ -31,7 +31,7 @@ test('product CLI plan parses MMOOMM ESM scripts and reports invalid source', as
                 packageName: '@universo-react/playcanvas-editor-frontend',
                 version: '0.1.0',
                 target: null,
-                upstreamVersion: 'v2.30.4-vendor'
+                upstreamVersion: '2.30.4'
             },
             {
                 label: 'PlayCanvas Engine',
@@ -127,12 +127,13 @@ test('product CLI plan parses MMOOMM ESM scripts and reports invalid source', as
             'follow-camera.mjs': 'followCamera',
             'remote-ships.mjs': 'remoteShips'
         }
+        const configuredMmoommProductRoot = process.env.MMOOMM_PRODUCT_REPO_PATH?.trim()
+        const mmoommProductRoot = configuredMmoommProductRoot
+            ? path.resolve(repoRoot, configuredMmoommProductRoot)
+            : path.resolve(repoRoot, '..', 'universo-mmoomm-playcanvas')
         const scripts = scriptNames.map((filename) => ({
             filename,
-            source: fs.readFileSync(
-                path.join(repoRoot, '..', 'universo-mmoomm-playcanvas/packages/authoring/projects/mmoomm-authoring/scripts', filename),
-                'utf8'
-            )
+            source: fs.readFileSync(path.join(mmoommProductRoot, 'packages/authoring/projects/mmoomm-authoring/scripts', filename), 'utf8')
         }))
         const states: Array<{
             filename: string

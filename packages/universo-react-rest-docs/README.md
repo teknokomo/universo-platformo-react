@@ -28,7 +28,7 @@ The generated specification is organized around the route groups that currently 
 -   public metahub, metahubs, branches, publications, migrations, entity types, entities, entity actions, event bindings, field definitions, fixed values, records, layouts, modules, shared entity overrides, settings, and templates
 
 The package intentionally documents the current route inventory first.
-Payload schemas remain generic unless they are stabilized and promoted into explicit contract-level schemas later.
+Most payload schemas remain generic. Metahub source-dependency operations have explicit schemas derived from their controller validators and effective route requirements.
 
 ## Development Commands
 

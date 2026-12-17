@@ -168,7 +168,7 @@ const parseInstalledMaterialization = (
     if (!isRecord(application.installedReleaseMetadata)) return failEffectiveLayout('LAYOUT_PERSISTED_INVALID')
 
     const metadata = application.installedReleaseMetadata
-    if (metadata.kind !== 'application_release_installation' || metadata.bundleVersion !== 1) {
+    if (metadata.kind !== 'application_release_installation' || (metadata.bundleVersion !== 1 && metadata.bundleVersion !== 2)) {
         return failEffectiveLayout('LAYOUT_PERSISTED_INVALID')
     }
     if (metadata.sourceKind !== 'publication' && metadata.sourceKind !== 'release_bundle') {
@@ -649,6 +649,9 @@ const buildResult = async (
             case 'messenger-app':
                 // Public Messenger uses its dedicated allowlisted projector.
                 return runtimeReadScope.currentUserId !== null && runtimeReadScope.currentUserId !== undefined
+            case 'playcanvas':
+                // Full-window PlayCanvas applications have no MUI widget projection.
+                return false
             default:
                 return failEffectiveLayout('LAYOUT_PERSISTED_INVALID')
         }

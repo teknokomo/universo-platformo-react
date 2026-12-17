@@ -63,7 +63,9 @@ const TARGETS = [
             'errors',
             'migrationGuard',
             'underDevelopment',
-            'maintenance'
+            'maintenance',
+            'suiteArchiveImport',
+            'playcanvasApplication'
         ]
     },
     {

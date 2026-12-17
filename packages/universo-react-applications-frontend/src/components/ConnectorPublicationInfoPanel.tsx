@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { Box, Typography, Stack, Alert, FormControlLabel, Switch, Tooltip, Chip, List, ListItem, ListItemText } from '@mui/material'
+import { Box, Typography, Stack, Alert, FormControlLabel, Switch, Tooltip, List, ListItem, ListItemText } from '@mui/material'
 import LockIcon from '@mui/icons-material/Lock'
 import InfoIcon from '@mui/icons-material/Info'
 import type { ConnectorPublication, PublicationSummary } from '../types'
@@ -24,7 +24,7 @@ export interface ConnectorPublicationInfoPanelProps {
 
 /**
  * Panel for displaying locked Metahub info in Connector edit dialog.
- * Shows the linked Metahub(s) with locked constraint switches.
+ * Shows linked metahub and publication names with locked constraint switches.
  *
  * Internally this works with publications, but UI shows Metahub names.
  * Constraints are temporarily locked:
@@ -43,25 +43,32 @@ export const ConnectorPublicationInfoPanel = ({
 }: ConnectorPublicationInfoPanelProps) => {
     const { t } = useTranslation('applications')
 
-    // Get metahub display name for a publication
+    const getPublication = (publicationId: string): PublicationSummary | undefined =>
+        availablePublications.find((publication) => publication.id === publicationId)
+
     const getMetahubName = (publicationId: string): string => {
-        const publication = availablePublications.find((p) => p.id === publicationId)
-        if (!publication) return publicationId.substring(0, 8) + '...'
-        // Show metahub name, not publication name
-        if (publication.metahub) {
+        const publication = getPublication(publicationId)
+        if (publication?.metahub) {
             return (
                 getVLCString(publication.metahub.name, uiLocale) ||
                 getVLCString(publication.metahub.name, 'en') ||
-                publication.metahub.codename
+                t('connectors.metahubs.unnamed', 'Linked metahub')
             )
         }
-        // Fallback to publication name
-        return getVLCString(publication.name, uiLocale) || getVLCString(publication.name, 'en') || publication.codename
+        return (
+            getVLCString(publication?.name, uiLocale) ||
+            getVLCString(publication?.name, 'en') ||
+            t('connectors.metahubs.unnamed', 'Linked metahub')
+        )
     }
 
-    const getMetahubCodename = (publicationId: string): string => {
-        const publication = availablePublications.find((p) => p.id === publicationId)
-        return publication?.metahub?.codename || publication?.codename || ''
+    const getPublicationName = (publicationId: string): string => {
+        const publication = getPublication(publicationId)
+        return (
+            getVLCString(publication?.name, uiLocale) ||
+            getVLCString(publication?.name, 'en') ||
+            t('connectors.publications.unnamed', 'Publication')
+        )
     }
 
     if (isLoading) {
@@ -142,14 +149,7 @@ export const ConnectorPublicationInfoPanel = ({
                             >
                                 <ListItemText
                                     primary={getMetahubName(link.publicationId)}
-                                    secondary={
-                                        <Chip
-                                            label={getMetahubCodename(link.publicationId)}
-                                            size='small'
-                                            variant='outlined'
-                                            sx={{ mt: 0.5 }}
-                                        />
-                                    }
+                                    secondary={getPublicationName(link.publicationId)}
                                 />
                             </ListItem>
                         ))}

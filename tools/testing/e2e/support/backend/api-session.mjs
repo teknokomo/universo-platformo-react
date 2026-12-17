@@ -1262,7 +1262,38 @@ export async function createPublicationLinkedApplication(api, metahubId, publica
 }
 
 export async function syncApplicationSchema(api, applicationId, payload = {}) {
-    const response = await sendWithCsrf(api, 'POST', `/api/v1/application/${applicationId}/sync`, payload)
+    let syncPayload = payload
+    if (!Object.hasOwn(payload, 'expectedSourceCompositionLock') || !Object.hasOwn(payload, 'expectedApplicationVersion')) {
+        const previewResponse = await fetchFromApi(api, `/api/v1/application/${applicationId}/diff`, { method: 'GET' })
+        if (!previewResponse.ok) {
+            throw await buildError(previewResponse, `Fetching application schema preview for ${applicationId}`)
+        }
+
+        const preview = await previewResponse.json()
+        const expectedSourceCompositionLock = Object.hasOwn(payload, 'expectedSourceCompositionLock')
+            ? payload.expectedSourceCompositionLock
+            : preview?.sourceCompositionLock
+        const expectedApplicationVersion = Object.hasOwn(payload, 'expectedApplicationVersion')
+            ? payload.expectedApplicationVersion
+            : preview?.applicationVersion
+
+        if (
+            !expectedSourceCompositionLock ||
+            typeof expectedSourceCompositionLock !== 'object' ||
+            Array.isArray(expectedSourceCompositionLock) ||
+            !Number.isSafeInteger(expectedApplicationVersion)
+        ) {
+            throw new Error(`Application ${applicationId} schema preview did not include its source lock and version`)
+        }
+
+        syncPayload = {
+            ...payload,
+            expectedSourceCompositionLock,
+            expectedApplicationVersion
+        }
+    }
+
+    const response = await sendWithCsrf(api, 'POST', `/api/v1/application/${applicationId}/sync`, syncPayload)
     if (!response.ok) {
         throw await buildError(response, `Syncing application schema for ${applicationId}`)
     }

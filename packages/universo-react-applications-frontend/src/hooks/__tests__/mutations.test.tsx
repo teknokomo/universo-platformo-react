@@ -1,11 +1,29 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, render } from '@testing-library/react'
+import type { ApplicationPublicationCompositionLock } from '@universo-react/types'
 
 beforeEach(() => {
     vi.clearAllMocks()
     vi.resetModules()
 })
+
+const testSourceCompositionLock: ApplicationPublicationCompositionLock = {
+    schemaVersion: 1,
+    orderPolicy: 'connector-publication-sort-order-v1',
+    sources: [
+        {
+            connectorId: 'connector-1',
+            linkId: 'link-1',
+            publicationId: 'publication-1',
+            publicationVersionId: 'publication-version-1',
+            snapshotHash: 'a'.repeat(64),
+            connectorSortOrder: 0,
+            publicationSortOrder: 0
+        }
+    ],
+    defaultLayoutSourceLinkId: null
+}
 
 const createTestQueryClient = () =>
     new QueryClient({
@@ -20,6 +38,55 @@ const createTestQueryClient = () =>
     })
 
 describe('applications mutation hooks', () => {
+    it('shows a localized message when the server rejects a concurrent publication source over the limit', async () => {
+        const enqueueSnackbar = vi.fn()
+        const requestError = Object.assign(new Error('request failed'), {
+            isAxiosError: true,
+            response: { status: 413, data: { code: 'APPLICATION_PUBLICATION_SOURCE_LIMIT_EXCEEDED' } }
+        })
+
+        vi.doMock('notistack', () => ({ useSnackbar: () => ({ enqueueSnackbar }) }))
+        vi.doMock('react-i18next', () => ({
+            initReactI18next: { type: '3rdParty', init: () => {} },
+            useTranslation: () => ({
+                t: (key: string, fallback?: string) =>
+                    key === 'connectors.create.sourceLimitReached' ? 'Localized source limit message' : fallback ?? key,
+                i18n: { language: 'en' }
+            })
+        }))
+        vi.doMock('@universo-react/template-mui', () => ({
+            applyOptimisticCreate: vi.fn().mockResolvedValue({ previousSnapshots: [], optimisticId: 'optimistic-connector' }),
+            rollbackOptimisticSnapshots: vi.fn(),
+            generateOptimisticId: vi.fn(() => 'optimistic-connector'),
+            getNextOptimisticSortOrderFromQueries: vi.fn(() => 0),
+            makePendingMarkers: vi.fn(() => ({})),
+            safeInvalidateQueriesInactive: vi.fn()
+        }))
+        vi.doMock('../../api/connectors', () => ({ createConnector: vi.fn().mockRejectedValue(requestError) }))
+
+        const { useCreateConnector } = await import('../mutations')
+        const queryClient = createTestQueryClient()
+        let createConnector: ReturnType<typeof useCreateConnector> | undefined
+        function Probe() {
+            createConnector = useCreateConnector()
+            return null
+        }
+
+        render(
+            <QueryClientProvider client={queryClient}>
+                <Probe />
+            </QueryClientProvider>
+        )
+
+        await act(async () => {
+            await createConnector!
+                .mutateAsync({ applicationId: 'app-1', data: { name: { en: 'Source' }, publicationId: 'publication-id' } })
+                .catch(() => undefined)
+        })
+
+        expect(enqueueSnackbar).toHaveBeenCalledWith('Localized source limit message', { variant: 'error' })
+    })
+
     it('runs success flows: calls APIs, invalidates queries, and enqueues success snackbars', async () => {
         const enqueueSnackbar = vi.fn()
         const templateMuiMock = {
@@ -85,6 +152,7 @@ describe('applications mutation hooks', () => {
             createConnector: vi.fn().mockResolvedValue({ data: { id: 'h1' } }),
             updateConnector: vi.fn().mockResolvedValue({ data: { id: 'h1' } }),
             deleteConnector: vi.fn().mockResolvedValue({ data: {} }),
+            getApplicationDiff: vi.fn().mockResolvedValue({ sourceCompositionLock: testSourceCompositionLock, applicationVersion: 1 }),
             syncApplication: vi.fn().mockResolvedValue({ status: 'created' })
         }
 
@@ -179,7 +247,12 @@ describe('applications mutation hooks', () => {
         })
         expect(applicationsApi.joinApplication).toHaveBeenCalledWith('m3')
         expect(applicationsApi.leaveApplication).toHaveBeenCalledWith('m3')
-        expect(connectorsApi.syncApplication).toHaveBeenCalledWith('m2', false)
+        expect(connectorsApi.getApplicationDiff).toHaveBeenCalledWith('m2')
+        expect(connectorsApi.syncApplication).toHaveBeenCalledWith('m2', {
+            confirmDestructive: false,
+            applicationVersion: 1,
+            sourceCompositionLock: testSourceCompositionLock
+        })
 
         expect(applicationsApi.inviteApplicationMember).toHaveBeenCalledWith('m1', { email: 'a@b.c', role: 'viewer' })
         expect(applicationsApi.updateApplicationMemberRole).toHaveBeenCalledWith('m1', 'u1', { role: 'admin' })
@@ -366,6 +439,7 @@ describe('applications mutation hooks', () => {
         }
 
         const connectorsApi = {
+            getApplicationDiff: vi.fn().mockResolvedValue({ sourceCompositionLock: testSourceCompositionLock, applicationVersion: 1 }),
             syncApplication: vi.fn().mockRejectedValue(new Error('sync failed'))
         }
 
@@ -404,7 +478,12 @@ describe('applications mutation hooks', () => {
             createSchema: true,
             copyAccess: false
         })
-        expect(connectorsApi.syncApplication).toHaveBeenCalledWith('copied-app-id', false)
+        expect(connectorsApi.getApplicationDiff).toHaveBeenCalledWith('copied-app-id')
+        expect(connectorsApi.syncApplication).toHaveBeenCalledWith('copied-app-id', {
+            confirmDestructive: false,
+            applicationVersion: 1,
+            sourceCompositionLock: testSourceCompositionLock
+        })
         expect(invalidateSpy).toHaveBeenCalled()
 
         const partialFailureCall = enqueueSnackbar.mock.calls.find((call) =>
@@ -475,10 +554,21 @@ describe('applications mutation hooks', () => {
         )
 
         await act(async () => {
-            await syncConnector!.mutateAsync({ applicationId: 'app-1', confirmDestructive: false })
+            await syncConnector!.mutateAsync({
+                applicationId: 'app-1',
+                confirmDestructive: false,
+                applicationVersion: 1,
+                sourceCompositionLock: testSourceCompositionLock
+            })
         })
 
-        expect(connectorsApi.syncApplication).toHaveBeenCalledWith('app-1', false, undefined, undefined)
+        expect(connectorsApi.syncApplication).toHaveBeenCalledWith('app-1', {
+            confirmDestructive: false,
+            applicationVersion: 1,
+            layoutResolutionPolicy: undefined,
+            schemaOptions: undefined,
+            sourceCompositionLock: testSourceCompositionLock
+        })
         expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['applications', 'detail', 'app-1'] })
         expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['applications', 'detail', 'app-1', 'diff'] })
         expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['applications', 'detail', 'app-1', 'connectors'] })
@@ -544,10 +634,21 @@ describe('applications mutation hooks', () => {
         )
 
         await act(async () => {
-            await syncConnector!.mutateAsync({ applicationId: 'app-2', confirmDestructive: true })
+            await syncConnector!.mutateAsync({
+                applicationId: 'app-2',
+                confirmDestructive: true,
+                applicationVersion: 1,
+                sourceCompositionLock: testSourceCompositionLock
+            })
         })
 
-        expect(connectorsApi.syncApplication).toHaveBeenCalledWith('app-2', true, undefined, undefined)
+        expect(connectorsApi.syncApplication).toHaveBeenCalledWith('app-2', {
+            confirmDestructive: true,
+            applicationVersion: 1,
+            layoutResolutionPolicy: undefined,
+            schemaOptions: undefined,
+            sourceCompositionLock: testSourceCompositionLock
+        })
         expect(enqueueSnackbar).toHaveBeenCalledWith('Schema synchronized successfully', { variant: 'success' })
     })
 
@@ -610,7 +711,13 @@ describe('applications mutation hooks', () => {
         )
 
         await act(async () => {
-            await expect(syncConnector!.mutateAsync({ applicationId: 'app-3' })).rejects.toThrow('sync failed')
+            await expect(
+                syncConnector!.mutateAsync({
+                    applicationId: 'app-3',
+                    applicationVersion: 1,
+                    sourceCompositionLock: testSourceCompositionLock
+                })
+            ).rejects.toThrow('sync failed')
         })
 
         expect(enqueueSnackbar).toHaveBeenCalledWith('sync failed', { variant: 'error' })

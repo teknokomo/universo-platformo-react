@@ -47,6 +47,7 @@
     -   [Шаблон метахаба «PlayCanvas»](platform/playcanvas-template.md)
     -   [Рабочее пространство ресурсов](platform/metahubs/common-section.md)
     -   [Пакеты метахаба](platform/metahubs/packages.md)
+    -   [Зависимости от опубликованных метахабов](platform/metahubs/source-dependencies.md)
     -   [Общие компоненты](platform/metahubs/shared-components.md)
     -   [Общие константы](platform/metahubs/shared-fixed-values.md)
     -   [Общие значения](platform/metahubs/shared-option-values.md)
@@ -59,6 +60,9 @@
 -   [Публичные приложения и адреса](platform/public-applications-and-aliases.md)
 -   [Шаблон маркетинговой страницы](platform/marketing-page-template.md)
 -   [Шаблон Messenger App](platform/messenger-app-template.md)
+-   [Общий сервис Ringo для приложений](platform/ringo-provider-applications.md)
+-   [Импорт архива комплекта](platform/suite-archive-import.md)
+-   [PlayCanvas runtime-приложение MMOOMM](platform/mmoomm-playcanvas-application-runtime.md)
 -   [Пресеты оформления](platform/theme-presets.md)
 -   [Пакет PlayCanvas Editor](platform/playcanvas-editor.md)
 -   [Ассеты PlayCanvas Editor](platform/playcanvas-editor-assets.md)
@@ -71,6 +75,10 @@
 -   [Обзор качества кода Thermos (Thermos Review)](platform/thermos-review.md)
 -   [Администрирование](platform/admin.md)
 -   [Публикации](platform/publications.md)
+
+## Продукт
+
+-   [Universo MMOOMM MVP Plus](product/mmoomm-mvp-plus.md)
 
 ## Архитектура
 
@@ -92,6 +100,8 @@
 -   [Стандарт доступа к базе данных](architecture/database-access-standard.md)
 -   [Аутентификация и авторизация](architecture/auth.md)
 -   [Жизненный цикл миграций системных приложений](architecture/system-app-migration-lifecycle.md)
+-   [Решения по интеграции MMOOMM MVP Plus](architecture/mmoomm-mvp-plus-integration-decisions.md)
+-   [Полноэкранный PlayCanvas runtime MMOOMM](architecture/mmoomm-full-window-playcanvas-runtime.md)
 
 ## Справочник API
 

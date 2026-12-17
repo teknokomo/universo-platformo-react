@@ -750,6 +750,29 @@
         "tablistLabel": "Details sections",
         "emptySection": "This section is empty."
     },
+    "playcanvasApplication": {
+        "toolbar": "Application toolbar",
+        "navigation": "Application navigation",
+        "panel": "Application panel",
+        "overlay": "Application overlay",
+        "status": "Application status",
+        "viewport": "3D scene",
+        "canvas": "Interactive 3D scene",
+        "fullscreen": "Toggle fullscreen",
+        "returnToPlatform": "Return to Platformo",
+        "loading": "Loading the 3D application…",
+        "loadingProduct": "Loading the trusted product runtime…",
+        "loadingInterface": "Loading the MMOOMM interface…",
+        "interfaceUnavailable": "The trusted MMOOMM interface could not be loaded.",
+        "starting": "Starting the 3D application…",
+        "ready": "Connected to the 3D application.",
+        "runtimeUnavailable": "The trusted 3D runtime is unavailable.",
+        "manifestUnavailable": "The selected published 3D scene is unavailable.",
+        "sceneUnavailable": "The published 3D scene is unavailable.",
+        "webglUnavailable": "3D rendering is unavailable in this browser.",
+        "scriptLoadFailed": "A published scene script could not be loaded.",
+        "loadFailed": "The 3D application could not be loaded."
+    },
     "playcanvasCanvas": {
         "title": "3D scene",
         "loading": "Loading 3D scene...",
@@ -979,7 +1002,109 @@
         "back": "Back",
         "close": "Close",
         "empty": "No application content is available yet.",
-        "error": "Messenger application is unavailable."
+        "error": "Messenger application is unavailable.",
+        "ringo": {
+            "title": "Ringo",
+            "subtitle": "Connect a Ringo provider, start a conversation, and invite workspace members.",
+            "loading": "Loading…",
+            "retry": "Retry",
+            "notices": {
+                "providerConnected": "Provider connected.",
+                "conversationCreated": "Conversation started.",
+                "participantAdded": "Participant added."
+            },
+            "errors": {
+                "runtimeUnavailable": "Ringo is unavailable because the application context could not be verified.",
+                "providerAccessDenied": "You do not have access to connect this provider.",
+                "resourceUnavailable": "This Ringo resource is no longer available. Reload the application and try again.",
+                "messageConflict": "This message could not be safely retried. Reload the conversation before sending it again.",
+                "messageExpired": "This message is outside the configured retention period. Start a new message.",
+                "rateLimited": "Messages are being sent too quickly. Wait a moment and try again.",
+                "readRateLimited": "Conversation history is being opened too quickly. Wait a moment and try again.",
+                "dailyQuotaExceeded": "The rolling 24-hour message quota has been reached. Try again after it resets.",
+                "conversationQuotaExceeded": "This conversation has reached its active message limit.",
+                "messageTooLong": "The message exceeds this provider's character limit.",
+                "workspaceRequired": "Choose an accessible workspace to continue.",
+                "invalidRequest": "Some information is invalid. Review your choices and try again.",
+                "invalidResponse": "Ringo returned data that could not be safely displayed.",
+                "attachmentDownloadFailed": "The attachment could not be verified or downloaded. Try again.",
+                "requestFailed": "The request could not be completed. Try again."
+            },
+            "policy": {
+                "title": "Ringo policy",
+                "description": "Set retention, message limits, and history read limits for this application and the selected workspace.",
+                "formLabel": "Ringo message policy",
+                "retentionDays": "Message retention (days)",
+                "retentionHelp": "Message text is erased after this period; message order is preserved.",
+                "messagesPerMinute": "Messages per user per minute",
+                "messagesPerMinuteHelp": "Maximum messages one participant can send within a rolling minute.",
+                "messagesPerDay": "Messages per user per day",
+                "messagesPerDayHelp": "Maximum messages one participant can send within a rolling 24-hour period.",
+                "messagesPerConversation": "Active messages per conversation",
+                "messagesPerConversationHelp": "New messages pause when this conversation reaches the limit.",
+                "messageCharacters": "Maximum characters per message",
+                "messageCharactersHelp": "Choose a value from 1 to 20,000 characters.",
+                "readsPerMinute": "History reads per user per minute",
+                "readsPerMinuteHelp": "Limits message-history pages, participant pages, and read acknowledgements per calendar minute.",
+                "save": "Save policy",
+                "saving": "Saving…",
+                "saved": "Policy saved."
+            },
+            "providers": {
+                "title": "Connect a provider",
+                "searchLabel": "Search providers",
+                "providerLabel": "Provider",
+                "workspaceLabel": "Provider workspace",
+                "workspaceHelp": "Choose the workspace this connection should use.",
+                "noWorkspaceRequired": "This provider does not require a workspace choice.",
+                "empty": "No providers are available.",
+                "connect": "Connect provider",
+                "connecting": "Connecting…",
+                "connected": "Connected",
+                "managerRequired": "An application manager can connect providers.",
+                "connectedTitle": "Connected providers",
+                "noConnected": "No providers are connected yet."
+            },
+            "conversations": {
+                "title": "Conversations",
+                "create": "New conversation",
+                "loadMore": "Load more",
+                "empty": "No conversations yet. Start one from a connected provider.",
+                "selectPrompt": "Choose a conversation or start one from a connected provider.",
+                "systemEvents": "Private system events · read-only"
+            },
+            "messages": {
+                "loadOlder": "Load older messages",
+                "empty": "No messages yet. Send the first message.",
+                "historyLabel": "Message history",
+                "composeLabel": "Message",
+                "keyboardHint": "Press Ctrl+Enter or Command+Enter to send. Maximum {{max}} characters.",
+                "sending": "Sending…",
+                "send": "Send",
+                "attachFile": "Attach file",
+                "attachmentInputLabel": "Choose one attachment",
+                "attachmentHelp": "JPEG, PNG, WebP, PDF, or plain text. Maximum 5 MiB.",
+                "removeAttachment": "Remove attachment",
+                "downloadAttachment": "Download",
+                "downloadAttachmentNamed": "Download {{fileName}}",
+                "downloadingAttachment": "Downloading…",
+                "events": {
+                    "missionCompleted": "Mission completed: {{missionName}}",
+                    "missionCompletedWithReward": "Mission completed: {{missionName}}. Reward: {{rewardLabel}}",
+                    "organizationMemberJoined": "{{memberName}} joined {{organizationName}}"
+                }
+            },
+            "participants": {
+                "title": "Participants",
+                "loadMore": "Load more",
+                "empty": "No participants are listed.",
+                "searchLabel": "Find someone to invite",
+                "searchHelp": "Enter at least two characters to find eligible members.",
+                "noMatches": "No eligible members match this search.",
+                "add": "Add",
+                "addNamed": "Add {{name}} to this conversation"
+            }
+        }
     },
     "colorMode": {
         "label": "Color mode"

@@ -10,7 +10,9 @@ import { createEnsureAuthWithRls, createPermissionService, ensureAuth as ensureP
 import {
     createMetahubsServiceRoutes,
     createPublicMetahubsServiceRoutes,
-    loadPublishedPublicationRuntimeSource
+    loadPublishedPublicationRuntimeSource,
+    loadSuiteArchiveMetahubAuthoringSnapshot,
+    createSuiteArchiveMetahubRestoreHost
 } from '@universo-react/metahubs-backend'
 import type { PlayCanvasEditorSceneMetadataProjector, PlayCanvasRuntimeManifestMetadataNormalizer } from '@universo-react/metahubs-backend'
 // Universo Platformo | Applications
@@ -141,7 +143,12 @@ router.use((req: Request, res: Response, next: NextFunction) => {
     if (!applicationsRouter) {
         applicationsRouter = createApplicationsServiceRoutes(ensureAuthWithRls, getPoolExecutor, loadPublishedPublicationRuntimeSource, {
             syncEnsureAuth: ensurePlainAuth,
-            getRequestDbExecutor: getRequiredRequestDbExecutor
+            getRequestDbExecutor: getRequiredRequestDbExecutor,
+            suiteArchiveMetahubRestoreHost: createSuiteArchiveMetahubRestoreHost(
+                getPoolExecutor,
+                apiRouteRuntimeManifestMetadataNormalizer
+            ),
+            loadSuiteArchiveMetahubAuthoringSnapshot
         })
     }
     if (applicationsRouter) {

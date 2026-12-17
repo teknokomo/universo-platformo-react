@@ -250,6 +250,14 @@ export const getMetahubMenuItems = (
             requiredPermission: 'manageMetahub'
         },
         {
+            id: 'metahub-sources',
+            titleKey: 'sources',
+            url: '/metahub/' + metahubId + '/sources',
+            icon: IconHierarchy3,
+            type: 'item',
+            requiredPermission: 'manageMetahub'
+        },
+        {
             id: 'metahub-migrations',
             titleKey: 'migrations',
             url: `/metahub/${metahubId}/migrations`,

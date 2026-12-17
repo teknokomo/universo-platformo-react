@@ -34,7 +34,7 @@ export const readShadowPrimitiveContract = (root = repoRoot): ShadowPrimitiveCon
             editor: 'v2.30.4',
             editorBuildLockHash: computeEditorBuildLockHash(root),
             runtimeEngine,
-            colyseusProtocol: 1
+            colyseusProtocol: 2
         }
     }
 }

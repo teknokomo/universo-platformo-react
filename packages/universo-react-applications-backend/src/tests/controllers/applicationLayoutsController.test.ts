@@ -149,7 +149,12 @@ describe('applicationLayoutsController', () => {
         expect(res.json).toHaveBeenCalledTimes(1)
         const metadata = res.json.mock.calls[0]?.[0]
         expect(layoutWidgetMetadataResponseSchema.safeParse(metadata).success).toBe(true)
-        expect(metadata.templates.map(({ key }: { key: string }) => key)).toEqual(['dashboard', 'marketing-page', 'messenger-app'])
+        expect(metadata.templates.map(({ key }: { key: string }) => key)).toEqual([
+            'dashboard',
+            'marketing-page',
+            'messenger-app',
+            'playcanvas'
+        ])
         expect(mockListApplicationLayoutWidgetObject).not.toHaveBeenCalled()
     })
 
@@ -294,7 +299,7 @@ describe('applicationLayoutsController', () => {
             executor,
             'app_runtime_schema',
             '018f8a78-7b8f-7c1d-a111-2222333344a2',
-            { ...body, config: {}, description: {} },
+            { ...body, description: {} },
             'user-1'
         )
         expect(res.status).toHaveBeenCalledWith(409)

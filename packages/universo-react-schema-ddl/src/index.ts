@@ -49,7 +49,7 @@ export {
 } from './builtinEntityKinds'
 
 // Locking utilities
-export { uuidToLockKey, acquireAdvisoryLock, releaseAdvisoryLock } from './locking'
+export { uuidToLockKey, acquireAdvisoryLock, acquireAdvisoryLocks, releaseAdvisoryLock, releaseAdvisoryLocks } from './locking'
 
 // Type definitions
 export type {

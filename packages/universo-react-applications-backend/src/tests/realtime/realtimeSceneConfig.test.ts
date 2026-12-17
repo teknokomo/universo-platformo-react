@@ -61,7 +61,7 @@ const createProductRuntimeAdapterRegistry = (): ProductRuntimeAdapterRegistry =>
         manifest: {
             productId: 'universo-mmoomm',
             productVersion: '0.1.0',
-            protocolVersion: 1,
+            protocolVersion: 2,
             schemaFingerprint: 'mmoomm:schema-v1'
         },
         createSchemaClasses: () => ({}),

@@ -8,6 +8,7 @@ import {
     readFileSync,
     readdirSync,
     renameSync,
+    rmdirSync,
     rmSync,
     symlinkSync,
     unlinkSync,
@@ -16,12 +17,16 @@ import {
 import { createRequire } from 'module'
 import { tmpdir } from 'os'
 import path from 'path'
-import { BROWSER_ADAPTER_ABI_VERSION } from '@teknokomo/platformo-react-contracts/playcanvas/host'
+import { BROWSER_ADAPTER_ABI_VERSION, PLAYCANVAS_HOST_CONTRACT_VERSION } from '@teknokomo/platformo-react-contracts/playcanvas/host'
 import {
     computeProductRuntimeArtifactIntegrity,
     MAX_ARTIFACT_TOTAL_BYTES,
     type ProductRuntimeAdapterSource
 } from '../../realtime/productRuntimeArtifactIntegrity'
+import {
+    MAX_PRODUCT_RUNTIME_BROWSER_UI_ARTIFACT_BYTES,
+    type ProductRuntimeBrowserUiArtifactDescriptor
+} from '../../realtime/productRuntimeAdapterTypes'
 import {
     disposeProductRuntimeAdapterArtifacts,
     loadProductRuntimeAdapter as loadVerifiedProductRuntimeAdapter,
@@ -51,7 +56,7 @@ afterAll(async () => {
 const manifest = {
     productId: 'universo-mmoomm',
     productVersion: '0.1.0',
-    protocolVersion: 1,
+    protocolVersion: 2,
     schemaFingerprint: 'schema-v1'
 }
 
@@ -133,6 +138,13 @@ const createPolicyInputs = (selectedManifest = manifest) => {
 }
 
 describe('ProductRuntimeAdapterRegistry', () => {
+    it('does not attest an adapter registered outside the verified loader path', () => {
+        const registry = new ProductRuntimeAdapterRegistry()
+        registry.register(adapter)
+
+        expect(registry.resolveVerifiedArtifactProvenance(registry.list()[0]!)).toBeUndefined()
+    })
+
     it('resolves a product scene projection with its exact adapter identity', () => {
         const scene = {
             objects: [{ id: 'player', position: { x: 0, y: 0, z: 0 }, scale: { x: 1, y: 1, z: 1 } }]
@@ -216,16 +228,16 @@ describe('ProductRuntimeAdapterRegistry', () => {
     it('resolves an exact product, version and schema fingerprint', () => {
         const registry = new ProductRuntimeAdapterRegistry()
         registry.register(adapter)
-        expect(registry.resolve('universo-mmoomm', '0.1.0', 1, 'schema-v1')).toEqual(adapter)
+        expect(registry.resolve('universo-mmoomm', '0.1.0', 2, 'schema-v1')).toEqual(adapter)
     })
 
     it('fails closed for unknown products, versions and schemas', () => {
         const registry = new ProductRuntimeAdapterRegistry()
         registry.register(adapter)
-        expect(() => registry.resolve('missing', '0.1.0', 1, 'schema-v1')).toThrow(ProductRuntimeAdapterError)
-        expect(() => registry.resolve('universo-mmoomm', '0.2.0', 1, 'schema-v1')).toThrow(ProductRuntimeAdapterError)
-        expect(() => registry.resolve('universo-mmoomm', '0.1.0', 1, 'schema-v2')).toThrow(ProductRuntimeAdapterError)
-        expect(() => registry.resolve('universo-mmoomm', '0.1.0', 2, 'schema-v1')).toThrow(ProductRuntimeAdapterError)
+        expect(() => registry.resolve('missing', '0.1.0', 2, 'schema-v1')).toThrow(ProductRuntimeAdapterError)
+        expect(() => registry.resolve('universo-mmoomm', '0.2.0', 2, 'schema-v1')).toThrow(ProductRuntimeAdapterError)
+        expect(() => registry.resolve('universo-mmoomm', '0.1.0', 2, 'schema-v2')).toThrow(ProductRuntimeAdapterError)
+        expect(() => registry.resolve('universo-mmoomm', '0.1.0', 1, 'schema-v1')).toThrow(ProductRuntimeAdapterError)
     })
 
     it('rejects ambiguous versions, protocols and schema fingerprints of one product', () => {
@@ -234,7 +246,7 @@ describe('ProductRuntimeAdapterRegistry', () => {
         expect(() => registry.register({ ...adapter, manifest: { ...adapter.manifest, productVersion: '0.2.0' } })).toThrow(
             ProductRuntimeAdapterError
         )
-        expect(() => registry.register({ ...adapter, manifest: { ...adapter.manifest, protocolVersion: 2 } })).toThrow(
+        expect(() => registry.register({ ...adapter, manifest: { ...adapter.manifest, protocolVersion: 1 } })).toThrow(
             ProductRuntimeAdapterError
         )
         expect(() => registry.register({ ...adapter, manifest: { ...adapter.manifest, schemaFingerprint: 'schema-v2' } })).toThrow(
@@ -355,6 +367,75 @@ describe('ProductRuntimeAdapterRegistry', () => {
         expect(registry.list()).toEqual([])
     })
 
+    it('registers and resolves only the independently hashed product browser UI artifact', () => {
+        const bytes = Buffer.from('export const mount = () => undefined')
+        const descriptor: ProductRuntimeBrowserUiArtifactDescriptor = {
+            artifactType: 'mmoomm-browser-ui',
+            browserUiAbiVersion: 1,
+            productId: manifest.productId,
+            productVersion: manifest.productVersion,
+            hostContractVersion: PLAYCANVAS_HOST_CONTRACT_VERSION,
+            moduleFormat: 'esm',
+            artifactHash: createHash('sha256').update(bytes).digest('hex')
+        }
+        const productAdapter = {
+            ...adapter,
+            manifest: {
+                ...manifest,
+                browserUi: { artifactPath: 'dist/browser-ui.mjs', descriptor }
+            },
+            normalizePlayCanvasRuntimeManifestMetadata: (metadata: unknown) =>
+                metadata && typeof metadata === 'object' && 'productId' in metadata && metadata.productId === manifest.productId
+                    ? { productId: manifest.productId, mmoomm: true }
+                    : undefined
+        }
+        const registry = new ProductRuntimeAdapterRegistry()
+
+        registry.register(productAdapter, undefined, { descriptor, bytes })
+
+        expect(registry.resolveBrowserUiDescriptorForManifestMetadata({ productId: manifest.productId, mmoomm: {} })).toEqual(descriptor)
+        const exposed = registry.resolveBrowserUiArtifact(descriptor)
+        expect(exposed.bytes).toEqual(bytes)
+        exposed.bytes.fill(0)
+        expect(registry.resolveBrowserUiArtifact(descriptor).bytes).toEqual(bytes)
+        expect(() => registry.resolveBrowserUiArtifact({ ...descriptor, artifactHash: '0'.repeat(64) })).toThrow(
+            'PRODUCT_ADAPTER_INTEGRITY_MISMATCH'
+        )
+        expect(() => registry.register(productAdapter, undefined, { descriptor, bytes: Buffer.from('tampered') })).toThrow(
+            'PRODUCT_ADAPTER_INTEGRITY_MISMATCH'
+        )
+        expect(() =>
+            registry.register(productAdapter, undefined, {
+                descriptor,
+                bytes: Buffer.alloc(MAX_PRODUCT_RUNTIME_BROWSER_UI_ARTIFACT_BYTES + 1)
+            })
+        ).toThrow('PRODUCT_ADAPTER_INTEGRITY_MISMATCH')
+    })
+
+    it('requires the product manifest browser UI descriptor to match the registered artifact exactly', () => {
+        const bytes = Buffer.from('export const mount = () => undefined')
+        const descriptor: ProductRuntimeBrowserUiArtifactDescriptor = {
+            artifactType: 'mmoomm-browser-ui',
+            browserUiAbiVersion: 1,
+            productId: manifest.productId,
+            productVersion: manifest.productVersion,
+            hostContractVersion: PLAYCANVAS_HOST_CONTRACT_VERSION,
+            moduleFormat: 'esm',
+            artifactHash: createHash('sha256').update(bytes).digest('hex')
+        }
+        const productAdapter = {
+            ...adapter,
+            manifest: {
+                ...manifest,
+                browserUi: { artifactPath: 'dist/browser-ui.mjs', descriptor: { ...descriptor, moduleFormat: 'commonjs' } }
+            }
+        }
+        const registry = new ProductRuntimeAdapterRegistry()
+
+        expect(() => registry.register(productAdapter, undefined, { descriptor, bytes })).toThrow('PRODUCT_ADAPTER_INTEGRITY_MISMATCH')
+        expect(registry.list()).toEqual([])
+    })
+
     it('accepts only a function for the optional generic scene metadata projector', () => {
         const registry = new ProductRuntimeAdapterRegistry()
         const projectEditorSceneMetadata = jest.fn(() => ({ projected: true }))
@@ -392,11 +473,28 @@ describe('trusted product runtime artifact loader', () => {
         if (parentDependencyRoot) rmSync(parentDependencyRoot, { recursive: true, force: true })
         const parentNodeModules = path.join(tmpdir(), 'node_modules')
         if (createdParentNodeModules && existsSync(parentNodeModules) && readdirSync(parentNodeModules).length === 0) {
-            rmSync(parentNodeModules)
+            rmdirSync(parentNodeModules)
         }
         expect(readdirSync(tmpdir()).filter((name) => name.startsWith('universo-product-adapter-'))).toEqual(
             [...snapshotDirectoriesBefore].sort()
         )
+    })
+
+    it('does not carry verifier provenance across a manual replacement', async () => {
+        const source: ProductRuntimeAdapterSource = {
+            kind: 'file',
+            artifactPath: artifactRoot,
+            integrity: await computeProductRuntimeArtifactIntegrity(artifactRoot)
+        }
+        const registry = new ProductRuntimeAdapterRegistry()
+        const loaded = await loadProductRuntimeAdapter(registry, await loadOptions(source))
+        expect(registry.resolveVerifiedArtifactProvenance(loaded)).toBeDefined()
+
+        registry.register({ ...loaded })
+
+        const replaced = registry.list()[0]!
+        expect(replaced).not.toBe(loaded)
+        expect(registry.resolveVerifiedArtifactProvenance(replaced)).toBeUndefined()
     })
 
     const writeUnhashedParentDependency = (): string => {
@@ -419,6 +517,41 @@ describe('trusted product runtime artifact loader', () => {
         return dependencyName
     }
 
+    const createBrowserUiSource = async (reportedHashMatchesBytes = true, browserUiBytesOverride?: Buffer) => {
+        const browserUiBytes = browserUiBytesOverride ?? Buffer.from('export const mount = () => undefined')
+        const actualHash = createHash('sha256').update(browserUiBytes).digest('hex')
+        const descriptor: ProductRuntimeBrowserUiArtifactDescriptor = {
+            artifactType: 'mmoomm-browser-ui',
+            browserUiAbiVersion: 1,
+            productId: manifest.productId,
+            productVersion: manifest.productVersion,
+            hostContractVersion: PLAYCANVAS_HOST_CONTRACT_VERSION,
+            moduleFormat: 'esm',
+            artifactHash: reportedHashMatchesBytes ? actualHash : '0'.repeat(64)
+        }
+        const browserUiManifest = { artifactPath: 'dist/browser-ui.mjs', descriptor }
+        mkdirSync(path.join(artifactRoot, 'dist'), { recursive: true })
+        writeFileSync(path.join(artifactRoot, 'dist', 'browser-ui.mjs'), browserUiBytes)
+        writeArtifact(
+            artifactRoot,
+            `exports.createProductRuntimeAdapter = () => ({
+                policyVersion: 1,
+                manifest: ${JSON.stringify({ ...manifest, browserUi: browserUiManifest })},
+                createRoomPolicy: () => ({
+                    policyVersion: 1, onCreate() {}, onJoin() { return true }, onDrop() {},
+                    onReconnect() { return true }, onLeave() {}, onMessage() {}, onTick() {},
+                    resolveParticipantContext() { return null }, onDispose() {}
+                })
+            })`
+        )
+        const source: ProductRuntimeAdapterSource = {
+            kind: 'file',
+            artifactPath: artifactRoot,
+            integrity: await computeProductRuntimeArtifactIntegrity(artifactRoot)
+        }
+        return { source, descriptor, browserUiBytes }
+    }
+
     it('loads an exact file artifact and binds package.json plus every built file', async () => {
         const source: ProductRuntimeAdapterSource = {
             kind: 'file',
@@ -428,7 +561,17 @@ describe('trusted product runtime artifact loader', () => {
         const registry = new ProductRuntimeAdapterRegistry()
         const loaded = await loadProductRuntimeAdapter(registry, await loadOptions(source))
         expect(loaded.manifest).toEqual(manifest)
-        expect(registry.resolve('universo-mmoomm', '0.1.0', 1, 'schema-v1')).toEqual(loaded)
+        expect(registry.resolve('universo-mmoomm', '0.1.0', 2, 'schema-v1')).toEqual(loaded)
+        expect(registry.resolveVerifiedArtifactProvenance(loaded)).toMatchObject({
+            sourceKind: 'file',
+            sourceRevision: null,
+            sourceRepositoryUrl: null,
+            packageName: '@teknokomo/mmoomm-playcanvas',
+            packageVersion: '0.1.0',
+            packageIntegritySha256: source.integrity,
+            adapterArtifactSha256: null
+        })
+        expect(registry.resolveVerifiedArtifactProvenance({ ...loaded })).toBeUndefined()
         const { context, capabilities, setState } = createPolicyInputs()
         const policy = loaded.createRoomPolicy(context, capabilities)
         expect(policy.policyVersion).toBe(1)
@@ -486,7 +629,44 @@ describe('trusted product runtime artifact loader', () => {
             artifactHash: createHash('sha256').update(browserBytes).digest('hex')
         }
         expect(registry.resolveBrowserArtifact(descriptor)).toEqual({ descriptor, bytes: browserBytes })
+        const loaded = registry.resolveVersion(manifest.productId, manifest.productVersion)
+        expect(registry.resolveVerifiedArtifactProvenance(loaded)).toMatchObject({
+            packageIntegritySha256: source.integrity,
+            adapterArtifactSha256: browserDescriptor.artifactHash
+        })
+        expect(registry.resolveVerifiedArtifactProvenance(loaded)?.packageIntegritySha256).not.toBe(
+            registry.resolveVerifiedArtifactProvenance(loaded)?.adapterArtifactSha256
+        )
         expect(readdirSync(artifactRoot).filter((name) => name.startsWith('.product-adapter-snapshot-'))).toEqual([])
+    })
+
+    it('hash-verifies the browser UI artifact bytes from the trusted snapshot before registry exposure', async () => {
+        const { source, descriptor, browserUiBytes } = await createBrowserUiSource()
+        const registry = new ProductRuntimeAdapterRegistry()
+
+        await loadProductRuntimeAdapter(registry, await loadOptions(source))
+
+        expect(registry.resolveBrowserUiArtifact(descriptor)).toEqual({ descriptor, bytes: browserUiBytes })
+    })
+
+    it('rejects a browser UI artifact whose declared hash does not match the trusted snapshot bytes', async () => {
+        const { source } = await createBrowserUiSource(false)
+        const registry = new ProductRuntimeAdapterRegistry()
+
+        await expect(loadProductRuntimeAdapter(registry, await loadOptions(source))).rejects.toMatchObject({
+            code: 'PRODUCT_ADAPTER_INTEGRITY_MISMATCH'
+        })
+        expect(registry.list()).toEqual([])
+    })
+
+    it('rejects an oversized browser UI artifact before registering the product adapter', async () => {
+        const { source } = await createBrowserUiSource(true, Buffer.alloc(MAX_PRODUCT_RUNTIME_BROWSER_UI_ARTIFACT_BYTES + 1))
+        const registry = new ProductRuntimeAdapterRegistry()
+
+        await expect(loadProductRuntimeAdapter(registry, await loadOptions(source))).rejects.toMatchObject({
+            code: 'PRODUCT_ADAPTER_INTEGRITY_MISMATCH'
+        })
+        expect(registry.list()).toEqual([])
     })
 
     it('rejects a product-reported browser hash that differs from the verified bundle bytes', async () => {
@@ -588,7 +768,7 @@ describe('trusted product runtime artifact loader', () => {
             artifactRoot,
             `exports.createProductRuntimeAdapter = () => ({
                 policyVersion: 1,
-                manifest: ${JSON.stringify({ ...manifest, protocolVersion: 2 })},
+                manifest: ${JSON.stringify({ ...manifest, protocolVersion: 1 })},
                 createRoomPolicy: () => ({})
             })`
         )
@@ -1201,8 +1381,14 @@ describe('trusted product runtime artifact loader', () => {
             artifactPath: artifactRoot,
             integrity: await computeProductRuntimeArtifactIntegrity(artifactRoot)
         }
-        await expect(loadProductRuntimeAdapter(new ProductRuntimeAdapterRegistry(), await loadOptions(source))).resolves.toMatchObject({
-            manifest
+        const registry = new ProductRuntimeAdapterRegistry()
+        const loaded = await loadProductRuntimeAdapter(registry, await loadOptions(source))
+        expect(loaded.manifest).toEqual(manifest)
+        expect(registry.resolveVerifiedArtifactProvenance(loaded)).toMatchObject({
+            sourceKind: 'git',
+            sourceRevision: revision,
+            sourceRepositoryUrl: source.repositoryUrl,
+            packageIntegritySha256: source.integrity
         })
         await expect(
             loadProductRuntimeAdapter(
@@ -1234,7 +1420,7 @@ describe('trusted product runtime artifact loader', () => {
                 PRODUCT_RUNTIME_ADAPTER_PACKAGE: '@teknokomo/mmoomm-playcanvas',
                 PRODUCT_RUNTIME_ADAPTER_PRODUCT_ID: manifest.productId,
                 PRODUCT_RUNTIME_ADAPTER_VERSION: manifest.productVersion,
-                PRODUCT_RUNTIME_ADAPTER_PROTOCOL_VERSION: '1',
+                PRODUCT_RUNTIME_ADAPTER_PROTOCOL_VERSION: '2',
                 PRODUCT_RUNTIME_ADAPTER_SCHEMA_FINGERPRINT: manifest.schemaFingerprint,
                 PRODUCT_RUNTIME_ADAPTER_ALLOWLIST: JSON.stringify(source)
             })
@@ -1244,7 +1430,7 @@ describe('trusted product runtime artifact loader', () => {
                 PRODUCT_RUNTIME_ADAPTER_PACKAGE: '@teknokomo/mmoomm-playcanvas',
                 PRODUCT_RUNTIME_ADAPTER_PRODUCT_ID: manifest.productId,
                 PRODUCT_RUNTIME_ADAPTER_VERSION: manifest.productVersion,
-                PRODUCT_RUNTIME_ADAPTER_PROTOCOL_VERSION: '1',
+                PRODUCT_RUNTIME_ADAPTER_PROTOCOL_VERSION: '2',
                 PRODUCT_RUNTIME_ADAPTER_SCHEMA_FINGERPRINT: manifest.schemaFingerprint,
                 PRODUCT_RUNTIME_ADAPTER_ALLOWLIST: JSON.stringify({ ...source, kind: 'registry' })
             })
@@ -1258,7 +1444,7 @@ if (realArtifactPath) {
         const expectedProduct = {
             productId: process.env.PRODUCT_RUNTIME_ADAPTER_PRODUCT_ID ?? 'universo-mmoomm',
             productVersion: process.env.PRODUCT_RUNTIME_ADAPTER_VERSION ?? '0.1.0',
-            protocolVersion: Number(process.env.PRODUCT_RUNTIME_ADAPTER_PROTOCOL_VERSION ?? 1),
+            protocolVersion: Number(process.env.PRODUCT_RUNTIME_ADAPTER_PROTOCOL_VERSION ?? 2),
             schemaFingerprint: process.env.PRODUCT_RUNTIME_ADAPTER_SCHEMA_FINGERPRINT
         }
 

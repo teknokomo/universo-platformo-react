@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { isSuperuser, getGlobalRoleCodename } from '@universo-react/admin-backend'
 import { applyRlsContext } from '@universo-react/auth-backend'
 import { createKnexExecutor, getPoolExecutor } from '@universo-react/database'
+import { uuidV7Schema } from '@universo-react/types'
 import type { PackageAttachmentConfig, PackageSourceDescriptor, PlayCanvasProjectSnapshotSection } from '@universo-react/types'
 import {
     activeAppRowCondition,
@@ -38,6 +39,8 @@ import {
     softDelete,
     createPublication,
     createPublicationVersion,
+    createMetahubSourceDependency,
+    insertMetahubSourceDependencyAudit,
     copyMetahubPackages,
     prepareMetahubPackagesFromSnapshot,
     type SqlQueryable,
@@ -81,6 +84,7 @@ import { ModuleSourceFileService } from '../../modules/services/ModuleSourceFile
 import { MetahubPackagesService } from '../../packages/services/MetahubPackagesService'
 import { PlayCanvasProjectFileService } from '../../playcanvas-projects/services/PlayCanvasProjectFileService'
 import { PlayCanvasProjectSnapshotService } from '../../playcanvas-projects/services/PlayCanvasProjectSnapshotService'
+import { PlayCanvasProjectsService } from '../../playcanvas-projects/services/PlayCanvasProjectsService'
 import type { PlayCanvasRuntimeManifestMetadataNormalizer } from '../../playcanvas-projects/services/playCanvasRuntimeManifestMetadata'
 import { replacePlayCanvasPublicationManifests } from '../../playcanvas-projects/services/playCanvasProjectsStore'
 import type { RestoredPlayCanvasProjectFileBackup } from '../../playcanvas-projects/services/PlayCanvasProjectSnapshotService'
@@ -88,7 +92,20 @@ import { MetahubSettingsService } from '../../settings/services/MetahubSettingsS
 import { EntityTypeService } from '../../entities/services/EntityTypeService'
 import { ActionService } from '../../entities/services/ActionService'
 import { EventBindingService } from '../../entities/services/EventBindingService'
-import { SnapshotSerializer } from '../../publications/services/SnapshotSerializer'
+import { SnapshotSerializer, type MetahubSnapshot } from '../../publications/services/SnapshotSerializer'
+import type { SnapshotRestoreIdMaps } from '../services/SnapshotRestoreService'
+
+interface SuiteArchiveSourceRuntimeManifestIdentity {
+    readonly projectId: string
+    readonly sceneId: string | null
+    readonly checksum: string
+}
+import {
+    captureMetahubPublicationSourceSnapshot,
+    metahubPublicationSourceSnapshotSchema
+} from '../../publications/services/metahubPublicationSourceSnapshot'
+import { isMetahubPublicationForkError, loadExactMetahubPublicationForkSnapshot } from '../services/MetahubPublicationForkService'
+import { persistMetahubPublicationForkOrigin } from '../services/MetahubPublicationForkUpdateService'
 import { validateInterpretationNetworkSnapshotMetadata } from '../../publications/services/interpretationNetworkSnapshotValidation'
 import { SharedContainerService } from '../../shared/services/SharedContainerService'
 import { SharedEntityOverridesService } from '../../shared/services/SharedEntityOverridesService'
@@ -115,6 +132,7 @@ import { DEFAULT_TEMPLATE_CODENAME } from '../../templates/data'
 import { createLogger } from '../../../utils/logger'
 
 const log = createLogger('metahubs')
+const METAHUB_FORK_PROVENANCE_SETTING_KEY = '_platformo.forkProvenance'
 
 // ---------------------------------------------------------------------------
 // Codename defaults
@@ -381,16 +399,29 @@ const cleanupMetahubFileTrees = async (
     sourceFileService: ModuleSourceFileService,
     playCanvasFileService: PlayCanvasProjectFileService
 ): Promise<void> => {
-    const results = await Promise.allSettled([
-        sourceFileService.deleteMetahubTree(metahubId),
-        playCanvasFileService.deleteMetahubTree(metahubId)
-    ])
-    const failures = results.filter((result) => result.status === 'rejected')
+    const cleanupOperations = [
+        { service: 'module-source', run: () => sourceFileService.deleteMetahubTree(metahubId) },
+        { service: 'playcanvas-project-files', run: () => playCanvasFileService.deleteMetahubTree(metahubId) }
+    ]
+    const results = await Promise.allSettled(cleanupOperations.map(({ run }) => run()))
+    const failures = results.flatMap((result, index) => {
+        if (result.status !== 'rejected') return []
+        const reason = result.reason
+        const record = reason && typeof reason === 'object' ? (reason as Record<string, unknown>) : null
+        const candidate = typeof record?.code === 'string' ? record.code : reason instanceof Error ? reason.message : null
+        const errorCode = candidate && (/^[A-Z][A-Z0-9_.:-]{2,120}$/u.test(candidate) || /^\d{5}$/u.test(candidate)) ? candidate : null
+        return [
+            {
+                service: cleanupOperations[index]?.service ?? 'unknown',
+                errorName: reason instanceof Error ? reason.name : typeof reason,
+                errorCode
+            }
+        ]
+    })
     if (failures.length > 0) {
         log.error('Metahub file tree cleanup did not complete', {
             metahubId,
-            failureCount: failures.length,
-            errorTypes: failures.map((result) => (result.reason instanceof Error ? 'Error' : typeof result.reason))
+            failures
         })
         throw new Error('Metahub file tree cleanup did not complete')
     }
@@ -537,7 +568,12 @@ const remapCopiedPlayCanvasPackagePointers = async (
 
 const cleanupImportedMetahubInTx = async (tx: DbExecutor, metahubId: string, userId: string): Promise<void> => {
     const lockedMetahub = await findMetahubForUpdate(tx, metahubId)
-    if (!lockedMetahub) return
+    if (!lockedMetahub) {
+        const schemaName = buildDynamicSchemaName({ prefix: 'mhb', ownerId: metahubId, branchNumber: 1 })
+        assertMetahubSchemaName(schemaName)
+        await tx.query(`DROP SCHEMA IF EXISTS ${quoteIdentifier(schemaName)} CASCADE`)
+        return
+    }
 
     const lockedBranches = await tx.query<{ schemaName: string | null }>(
         `SELECT schema_name AS "schemaName"
@@ -559,6 +595,20 @@ const cleanupImportedMetahubInTx = async (tx: DbExecutor, metahubId: string, use
         const schemaIdent = quoteIdentifier(schemaName)
         await tx.query(`DROP SCHEMA IF EXISTS ${schemaIdent} CASCADE`)
     }
+
+    await tx.query(
+        `UPDATE metahubs.rel_metahub_source_dependencies
+         SET _upl_deleted = true,
+             _upl_deleted_at = NOW(),
+             _upl_deleted_by = $2,
+             _upl_updated_by = $2,
+             _upl_updated_at = NOW(),
+             _upl_version = _upl_version + 1
+         WHERE parent_metahub_id = $1
+           AND _upl_deleted = false
+           AND _upl_archived = false`,
+        [metahubId, userId]
+    )
 
     await tx.query(
         `UPDATE metahubs.doc_publication_versions
@@ -1422,7 +1472,15 @@ export function createMetahubsController(
                 .optional(),
             isPublic: z.boolean().optional(),
             copyDefaultBranchOnly: z.boolean().optional().default(true),
-            copyAccess: z.boolean().optional().default(false)
+            copyAccess: z.boolean().optional().default(false),
+            forkFromPublication: z
+                .object({
+                    publicationId: uuidV7Schema,
+                    publicationVersionId: uuidV7Schema,
+                    snapshotHash: z.string().regex(/^[a-f0-9]{64}$/u)
+                })
+                .strict()
+                .optional()
         })
 
         const parsed = schema.safeParse(req.body ?? {})
@@ -1442,8 +1500,28 @@ export function createMetahubsController(
         }
 
         const defaultSourceBranch = sourceBranches.find((branch) => branch.id === sourceMetahub.defaultBranchId) ?? sourceBranches[0]
-
-        const selectedSourceBranches = parsed.data.copyDefaultBranchOnly ? [defaultSourceBranch] : sourceBranches
+        let publicationFork: Awaited<ReturnType<typeof loadExactMetahubPublicationForkSnapshot>> | null = null
+        if (parsed.data.forkFromPublication) {
+            if (!parsed.data.copyDefaultBranchOnly) {
+                return res.status(400).json({ error: 'METAHUB_FORK_REQUIRES_SINGLE_PUBLICATION_BRANCH' })
+            }
+            try {
+                publicationFork = await loadExactMetahubPublicationForkSnapshot(exec, userId, metahubId, parsed.data.forkFromPublication)
+            } catch (error) {
+                if (isMetahubPublicationForkError(error)) {
+                    return res.status(error.statusCode).json({ error: error.code })
+                }
+                throw error
+            }
+        }
+        const forkSourceBranch = publicationFork?.sourceBranchId
+            ? sourceBranches.find((branch) => branch.id === publicationFork?.sourceBranchId) ?? defaultSourceBranch
+            : defaultSourceBranch
+        const selectedSourceBranches = publicationFork
+            ? [forkSourceBranch]
+            : parsed.data.copyDefaultBranchOnly
+            ? [defaultSourceBranch]
+            : sourceBranches
 
         const requestedName = parsed.data.name ? sanitizeLocalizedInput(parsed.data.name) : buildDefaultCopyNameInput(sourceMetahub.name)
         if (Object.keys(requestedName).length === 0) {
@@ -1536,6 +1614,7 @@ export function createMetahubsController(
         let copySideEffectsStarted = false
         let fileCopyStarted = false
         let copyMetadataCreated = false
+        let publicationForkRestoreIdMaps: SnapshotRestoreIdMaps | null = null
 
         registerTransactionOutcomeHook(
             exec,
@@ -1626,57 +1705,72 @@ export function createMetahubsController(
                 }
                 throw error
             }
-            await cloner.clone({
-                sourceSchema: planItem.sourceBranch.schemaName,
-                targetSchema: planItem.schemaName,
-                dropTargetSchemaIfExists: false,
-                createTargetSchema: false,
-                copyData: true
-            })
+            if (publicationFork) {
+                await new MetahubSchemaService(exec).initializeSchema(planItem.schemaName, undefined, {
+                    presetToggles: {
+                        hub: false,
+                        page: false,
+                        object: false,
+                        set: false,
+                        enumeration: false,
+                        ledger: false
+                    }
+                })
+            } else {
+                await cloner.clone({
+                    sourceSchema: planItem.sourceBranch.schemaName,
+                    targetSchema: planItem.schemaName,
+                    dropTargetSchemaIfExists: false,
+                    createTargetSchema: false,
+                    copyData: true
+                })
+            }
         }
 
         try {
-            for (const planItem of branchClonePlan) {
-                fileCopyStarted = true
-                await sourceFileService.copyTree(
-                    { metahubId, branchSlug: planItem.sourceBranch.schemaName },
-                    { metahubId: newMetahubId, branchSlug: planItem.schemaName }
-                )
-                const snapshot = await new PlayCanvasProjectSnapshotService(
-                    exec,
-                    { ensureSchema: async () => planItem.sourceBranch.schemaName } as never,
-                    playCanvasProjectFileService,
-                    normalizeRuntimeManifestMetadata
-                ).exportSnapshotFromSchema(metahubId, planItem.sourceBranch.schemaName)
-                const { moduleIdMap, entityIdMap } = collectPlayCanvasSnapshotIdentityMaps(snapshot)
-                const restoredPlayCanvasFileBackups: RestoredPlayCanvasProjectFileBackup[] = []
-                const branchPlayCanvasRestoreResult = await poolKnexTransaction(async (trx) =>
-                    new PlayCanvasProjectSnapshotService(
-                        createKnexExecutor(trx),
-                        { ensureSchema: async () => planItem.schemaName } as never,
+            if (!publicationFork) {
+                for (const planItem of branchClonePlan) {
+                    fileCopyStarted = true
+                    await sourceFileService.copyTree(
+                        { metahubId, branchSlug: planItem.sourceBranch.schemaName },
+                        { metahubId: newMetahubId, branchSlug: planItem.schemaName }
+                    )
+                    const snapshot = await new PlayCanvasProjectSnapshotService(
+                        exec,
+                        { ensureSchema: async () => planItem.sourceBranch.schemaName } as never,
                         playCanvasProjectFileService,
                         normalizeRuntimeManifestMetadata
-                    ).restoreSnapshot({
-                        trx,
-                        metahubId: newMetahubId,
-                        schemaName: planItem.schemaName,
-                        snapshot,
-                        moduleIdMap,
-                        entityIdMap,
-                        userId,
-                        restoredFileBackups: restoredPlayCanvasFileBackups
+                    ).exportSnapshotFromSchema(metahubId, planItem.sourceBranch.schemaName)
+                    const { moduleIdMap, entityIdMap } = collectPlayCanvasSnapshotIdentityMaps(snapshot)
+                    const restoredPlayCanvasFileBackups: RestoredPlayCanvasProjectFileBackup[] = []
+                    const branchPlayCanvasRestoreResult = await poolKnexTransaction(async (trx) =>
+                        new PlayCanvasProjectSnapshotService(
+                            createKnexExecutor(trx),
+                            { ensureSchema: async () => planItem.schemaName } as never,
+                            playCanvasProjectFileService,
+                            normalizeRuntimeManifestMetadata
+                        ).restoreSnapshot({
+                            trx,
+                            metahubId: newMetahubId,
+                            schemaName: planItem.schemaName,
+                            snapshot,
+                            moduleIdMap,
+                            entityIdMap,
+                            userId,
+                            restoredFileBackups: restoredPlayCanvasFileBackups
+                        })
+                    ).catch(async (error) => {
+                        await rollbackCopiedPlayCanvasProjectFiles(
+                            playCanvasProjectFileService,
+                            { metahubId: newMetahubId, branchSlug: planItem.schemaName },
+                            restoredPlayCanvasFileBackups
+                        )
+                        throw error
                     })
-                ).catch(async (error) => {
-                    await rollbackCopiedPlayCanvasProjectFiles(
-                        playCanvasProjectFileService,
-                        { metahubId: newMetahubId, branchSlug: planItem.schemaName },
-                        restoredPlayCanvasFileBackups
-                    )
-                    throw error
-                })
-                if (planItem.sourceBranch.id === defaultSourceBranch.id) {
-                    for (const [sourceProjectId, targetProjectId] of branchPlayCanvasRestoreResult.projectIdMap) {
-                        defaultBranchPlayCanvasProjectIdMap.set(sourceProjectId, targetProjectId)
+                    if (planItem.sourceBranch.id === defaultSourceBranch.id) {
+                        for (const [sourceProjectId, targetProjectId] of branchPlayCanvasRestoreResult.projectIdMap) {
+                            defaultBranchPlayCanvasProjectIdMap.set(sourceProjectId, targetProjectId)
+                        }
                     }
                 }
             }
@@ -1730,7 +1824,7 @@ export function createMetahubsController(
                     ])
                 }
 
-                const copiedDefaultBranchId = branchIdMap.get(defaultSourceBranch.id) ?? null
+                const copiedDefaultBranchId = branchIdMap.get((publicationFork ? forkSourceBranch : defaultSourceBranch).id) ?? null
                 await updateMetahubStore(tx, copiedMetahub.id, {
                     defaultBranchId: copiedDefaultBranchId,
                     lastBranchNumber: branchClonePlan.length,
@@ -1745,12 +1839,14 @@ export function createMetahubsController(
                     createdBy: userId
                 })
 
-                await copyMetahubPackages(tx, {
-                    sourceMetahubId: metahubId,
-                    targetMetahubId: copiedMetahub.id,
-                    userId
-                })
-                await remapCopiedPlayCanvasPackagePointers(tx, copiedMetahub.id, defaultBranchPlayCanvasProjectIdMap, userId)
+                if (!publicationFork) {
+                    await copyMetahubPackages(tx, {
+                        sourceMetahubId: metahubId,
+                        targetMetahubId: copiedMetahub.id,
+                        userId
+                    })
+                    await remapCopiedPlayCanvasPackagePointers(tx, copiedMetahub.id, defaultBranchPlayCanvasProjectIdMap, userId)
+                }
 
                 if (parsed.data.copyAccess) {
                     const sourceMembers = await tx.query<{
@@ -1788,6 +1884,111 @@ export function createMetahubsController(
             })
             copyMetadataCreated = true
 
+            if (publicationFork) {
+                fileCopyStarted = true
+                const forkedAt = new Date().toISOString()
+                const forkSnapshot: MetahubSnapshot = {
+                    ...publicationFork.snapshot,
+                    settings: [
+                        ...(publicationFork.snapshot.settings ?? []).filter(
+                            (setting) => setting.key !== METAHUB_FORK_PROVENANCE_SETTING_KEY
+                        ),
+                        {
+                            key: METAHUB_FORK_PROVENANCE_SETTING_KEY,
+                            value: {
+                                schemaVersion: 1,
+                                sourceMetahubId: publicationFork.sourceMetahubId,
+                                publicationId: publicationFork.publicationId,
+                                publicationVersionId: publicationFork.publicationVersionId,
+                                publicationVersionNumber: publicationFork.publicationVersionNumber,
+                                snapshotHash: publicationFork.snapshotHash,
+                                forkedAt
+                            }
+                        }
+                    ]
+                }
+
+                try {
+                    const targetBranch = branchClonePlan[0]
+                    if (!targetBranch) throw new Error('Metahub fork target branch is missing')
+                    publicationForkRestoreIdMaps = await createPoolSnapshotRestoreService(
+                        targetBranch.schemaName,
+                        normalizeRuntimeManifestMetadata
+                    ).restoreFromSnapshotWithMappings(newMetahubId, forkSnapshot, userId)
+
+                    const dependencies = publicationFork.sourceGraph?.dependencies ?? []
+                    if (dependencies.length > 0) {
+                        await exec.transaction(async (tx) => {
+                            for (const [sortOrder, dependency] of dependencies
+                                .slice()
+                                .sort((left, right) => left.namespace.localeCompare(right.namespace))
+                                .entries()) {
+                                const sourceLock = {
+                                    parentMetahubId: newMetahubId,
+                                    namespace: dependency.namespace,
+                                    sourceMetahubId: dependency.sourceMetahubId,
+                                    publicationId: dependency.publicationId,
+                                    publicationVersionId: dependency.publicationVersionId,
+                                    snapshotHash: dependency.snapshotHash,
+                                    updatePolicy: 'pinned' as const,
+                                    isRequired: dependency.required,
+                                    sortOrder
+                                }
+                                const createdDependency = await createMetahubSourceDependency(tx, { ...sourceLock, userId })
+                                await insertMetahubSourceDependencyAudit(tx, {
+                                    parentMetahubId: newMetahubId,
+                                    dependencyId: createdDependency.id,
+                                    eventType: 'linked',
+                                    previousLock: null,
+                                    nextLock: sourceLock,
+                                    actor: userId
+                                })
+                            }
+                        })
+                    }
+
+                    if (!publicationForkRestoreIdMaps) throw new Error('METAHUB_FORK_RESTORE_MAPPING_MISSING')
+                    if (!copied.defaultBranchId) throw new Error('METAHUB_FORK_TARGET_BRANCH_MISSING')
+                    const targetForkBranch = await findBranchByIdAndMetahub(exec, copied.defaultBranchId, copied.id)
+                    if (!targetForkBranch) throw new Error('METAHUB_FORK_TARGET_BRANCH_MISSING')
+                    await persistMetahubPublicationForkOrigin(
+                        exec,
+                        {
+                            forkMetahubId: copied.id,
+                            targetBranch: targetForkBranch,
+                            sourceMetahubId: publicationFork.sourceMetahubId,
+                            publicationId: publicationFork.publicationId,
+                            publicationVersionId: publicationFork.publicationVersionId,
+                            publicationVersionNumber: publicationFork.publicationVersionNumber,
+                            sourceSnapshotHash: publicationFork.snapshotHash,
+                            sourceGraph: publicationFork.sourceGraph,
+                            sourceToForkIds: publicationForkRestoreIdMaps,
+                            userId
+                        },
+                        normalizeRuntimeManifestMetadata
+                    )
+                } catch (error) {
+                    try {
+                        await exec.transaction((tx) => cleanupImportedMetahubInTx(tx, newMetahubId, userId))
+                        await cleanupMetahubFileTrees(newMetahubId, sourceFileService, playCanvasProjectFileService)
+                        MetahubSchemaService.clearCache(newMetahubId)
+                    } catch (cleanupError) {
+                        log.error('Snapshot-based metahub fork cleanup did not complete', {
+                            metahubId: newMetahubId,
+                            errorCode: cleanupError instanceof Error && cleanupError.name ? cleanupError.name : 'UNKNOWN_ERROR'
+                        })
+                        const cleanupFailure = new Error('Snapshot-based metahub fork failed and cleanup did not complete') as Error & {
+                            statusCode?: number
+                            code?: string
+                        }
+                        cleanupFailure.statusCode = 500
+                        cleanupFailure.code = 'METAHUB_FORK_CLEANUP_FAILED'
+                        throw cleanupFailure
+                    }
+                    throw error
+                }
+            }
+
             return res.status(201).json({
                 id: copied.id,
                 name: copied.name,
@@ -1800,7 +2001,16 @@ export function createMetahubsController(
                 updatedAt: copied._uplUpdatedAt,
                 role: 'owner',
                 accessType: 'member',
-                permissions: ROLE_PERMISSIONS.owner
+                permissions: ROLE_PERMISSIONS.owner,
+                ...(publicationFork
+                    ? {
+                          forkedFrom: {
+                              publicationId: publicationFork.publicationId,
+                              publicationVersionId: publicationFork.publicationVersionId,
+                              snapshotHash: publicationFork.snapshotHash
+                          }
+                      }
+                    : {})
             })
         } catch (error) {
             const conflictMessage = resolveMetahubCopyConflictError(error)
@@ -2308,7 +2518,17 @@ export function createMetahubsController(
     }
 
     // ---- importFromSnapshot ----
-    const importFromSnapshot = async (req: Request, res: Response) => {
+    const importFromSnapshotInternal = async (
+        req: Request,
+        res: Response,
+        suiteRestore?: {
+            targetMetahubId: string
+            includePlayCanvasAuthoringSnapshot: boolean
+            sourceRuntimeManifests: readonly SuiteArchiveSourceRuntimeManifestIdentity[]
+            executor?: DbExecutor
+            onSnapshotRestored: (mappings: SnapshotRestoreIdMaps) => void
+        }
+    ) => {
         const userId = resolveUserId(req)
         if (!userId) return res.status(401).json({ error: 'Unauthorized' })
 
@@ -2328,6 +2548,7 @@ export function createMetahubsController(
         }
 
         let importedSnapshot = envelope.snapshot
+        let suiteRestoreMappings: SnapshotRestoreIdMaps | null = null
         try {
             const validation = validateInterpretationNetworkSnapshotMetadata(envelope.snapshot)
             importedSnapshot = validation.normalizedSnapshot
@@ -2351,6 +2572,24 @@ export function createMetahubsController(
             validateSnapshotWidgetPlacements(snapshot)
         } catch {
             return res.status(400).json({ error: 'Invalid snapshot layout', code: 'INVALID_LAYOUT_WIDGET_PLACEMENTS' })
+        }
+
+        const importedSourceGraph = (importedSnapshot as Record<string, unknown>).sourceGraph
+        const parsedSourceGraph =
+            importedSourceGraph === undefined ? null : metahubPublicationSourceSnapshotSchema.safeParse(importedSourceGraph)
+        if (parsedSourceGraph && !parsedSourceGraph.success) {
+            return res.status(400).json({ error: 'Invalid snapshot source graph', code: 'INVALID_METAHUB_SOURCE_GRAPH' })
+        }
+        if (parsedSourceGraph?.success) {
+            if (parsedSourceGraph.data.sourceId !== importedSnapshot.metahubId) {
+                return res.status(400).json({ error: 'Invalid snapshot source graph', code: 'INVALID_METAHUB_SOURCE_GRAPH' })
+            }
+            if (!suiteRestore && parsedSourceGraph.data.dependencies.length > 0) {
+                return res.status(400).json({
+                    error: 'Snapshot dependencies require importing the complete suite archive',
+                    code: 'METAHUB_SNAPSHOT_DEPENDENCIES_REQUIRE_SUITE_ARCHIVE'
+                })
+            }
         }
 
         let importedRuntimePolicy: MetahubRuntimePolicySnapshot | undefined
@@ -2378,7 +2617,8 @@ export function createMetahubsController(
             }
         }
 
-        const { exec } = getServices(req)
+        const requestExec = getServices(req).exec
+        const exec = suiteRestore?.executor ?? requestExec
         assertTransactionOutcomeHooksAvailable(exec)
         const accessToken = resolveBearerAccessToken(req)
         const rootExec = getPoolExecutor()
@@ -2438,7 +2678,11 @@ export function createMetahubsController(
         const branchDescription = buildLocalizedContent({ en: 'Imported branch', ru: 'Импортированная ветка' }, 'en', 'en')
 
         // 4. Create metahub + owner membership + initial branch (empty, no template entities)
-        const [{ id: importTargetMetahubId }] = await exec.query<{ id: string }>(`SELECT public.uuid_generate_v7() AS id`)
+        const importTargetMetahubId =
+            suiteRestore?.targetMetahubId ?? (await exec.query<{ id: string }>(`SELECT public.uuid_generate_v7() AS id`))[0]?.id
+        if (!importTargetMetahubId || !uuidV7Schema.safeParse(importTargetMetahubId).success) {
+            throw new Error('METAHUB_SNAPSHOT_IMPORT_TARGET_ID_INVALID')
+        }
         const importTargetSchemaName = buildDynamicSchemaName({ prefix: 'mhb', ownerId: importTargetMetahubId, branchNumber: 1 })
         let metahub: MetahubRow
         let importFailed = false
@@ -2533,11 +2777,12 @@ export function createMetahubsController(
             }
 
             const restoreService = createPoolSnapshotRestoreService(branch.schemaName, normalizeRuntimeManifestMetadata)
-            await restoreService.restoreFromSnapshot(
-                metahub.id,
-                importedSnapshot as unknown as import('../../publications/services/SnapshotSerializer').MetahubSnapshot,
-                userId
-            )
+            const restoreSnapshot = importedSnapshot as unknown as import('../../publications/services/SnapshotSerializer').MetahubSnapshot
+            if (suiteRestore) {
+                suiteRestoreMappings = await restoreService.restoreFromSnapshotWithMappings(metahub.id, restoreSnapshot, userId)
+            } else {
+                await restoreService.restoreFromSnapshot(metahub.id, restoreSnapshot, userId)
+            }
 
             const importedVersionEnvelope = (importedSnapshot as MetahubSnapshotTransportEnvelope['snapshot']).versionEnvelope
             const schemaService = new MetahubSchemaService(exec, freshMetahub.defaultBranchId)
@@ -2553,6 +2798,17 @@ export function createMetahubsController(
             const entityTypeService = new EntityTypeService(exec, schemaService)
             const actionService = new ActionService(exec, schemaService, entityTypeService)
             const eventBindingService = new EventBindingService(exec, schemaService, entityTypeService)
+            if (importedSnapshot.playcanvasProjects) {
+                const playCanvasProjectsService = new PlayCanvasProjectsService(
+                    exec,
+                    schemaService,
+                    undefined,
+                    normalizeRuntimeManifestMetadata
+                )
+                for (const project of await playCanvasProjectsService.listProjects(metahub.id, userId)) {
+                    await playCanvasProjectsService.ensureGeneratedScriptArtifacts(metahub.id, project.id, userId)
+                }
+            }
             const serializer = new SnapshotSerializer(
                 objectsService,
                 componentsService,
@@ -2574,8 +2830,23 @@ export function createMetahubsController(
                 structureVersion: importedVersionEnvelope.structureVersion,
                 templateVersion: importedVersionEnvelope.templateVersion,
                 ...(importedRuntimePolicy ? { runtimePolicy: importedRuntimePolicy } : {}),
-                playCanvasMode: 'runtime'
+                playCanvasMode: suiteRestore?.includePlayCanvasAuthoringSnapshot ? 'snapshot-runtime' : 'runtime'
             })
+            if (parsedSourceGraph?.success) {
+                canonicalPublicationSnapshot.sourceGraph = metahubPublicationSourceSnapshotSchema.parse({
+                    ...parsedSourceGraph.data,
+                    sourceId: metahub.id,
+                    owner: { kind: 'user', id: userId }
+                })
+            } else {
+                const snapshotWithSourceGraph = await captureMetahubPublicationSourceSnapshot(
+                    exec,
+                    metahub.id,
+                    userId,
+                    canonicalPublicationSnapshot
+                )
+                canonicalPublicationSnapshot.sourceGraph = snapshotWithSourceGraph.sourceGraph
+            }
             await attachLayoutsToSnapshot({
                 schemaService,
                 snapshot: canonicalPublicationSnapshot,
@@ -2589,6 +2860,29 @@ export function createMetahubsController(
                 'runtime'
             )
             alignPlayCanvasRuntimeManifestBindings(canonicalPublicationSnapshot)
+            if (suiteRestore) {
+                if (!suiteRestoreMappings) throw new Error('METAHUB_ARCHIVE_RESTORE_MAPPING_MISSING')
+                const runtimeManifestChecksums: Record<string, string> = { ...suiteRestoreMappings.runtimeManifestChecksums }
+                for (const sourceManifest of suiteRestore.sourceRuntimeManifests) {
+                    const targetProjectId = suiteRestoreMappings.playCanvasProjectIds[sourceManifest.projectId]
+                    const targetSceneId = sourceManifest.sceneId ? suiteRestoreMappings.playCanvasSceneIds[sourceManifest.sceneId] : null
+                    if (!targetProjectId || (sourceManifest.sceneId && !targetSceneId)) {
+                        throw new Error('METAHUB_ARCHIVE_RUNTIME_MANIFEST_MAPPING_INCOMPLETE')
+                    }
+                    const matches = (canonicalPublicationSnapshot.playcanvasRuntimeManifests ?? []).filter(
+                        (manifest) => manifest.projectId === targetProjectId && (manifest.sceneId ?? null) === (targetSceneId ?? null)
+                    )
+                    if (matches.length !== 1 || !matches[0]?.checksum) {
+                        throw new Error('METAHUB_ARCHIVE_RUNTIME_MANIFEST_TARGET_AMBIGUOUS')
+                    }
+                    const mappedChecksum = runtimeManifestChecksums[sourceManifest.checksum]
+                    if (mappedChecksum && mappedChecksum !== matches[0].checksum) {
+                        throw new Error('METAHUB_ARCHIVE_RUNTIME_MANIFEST_CHECKSUM_MAPPING_CONFLICT')
+                    }
+                    runtimeManifestChecksums[sourceManifest.checksum] = matches[0].checksum
+                }
+                suiteRestore.onSnapshotRestored({ ...suiteRestoreMappings, runtimeManifestChecksums })
+            }
             const canonicalPublicationSnapshotHash = serializer.calculateHash(canonicalPublicationSnapshot)
 
             // 6. Create publication + first version from the restored live snapshot
@@ -2651,6 +2945,7 @@ export function createMetahubsController(
             })
         } catch (error) {
             importFailed = true
+            if (suiteRestore?.executor) throw error
             try {
                 const cleanup = (tx: DbExecutor) => cleanupImportedMetahubInTx(tx, metahub.id, userId)
                 if (accessToken) {
@@ -2686,6 +2981,121 @@ export function createMetahubsController(
                     importError: safeErrorMessage(error)
                 }
             })
+        }
+    }
+
+    const importFromSnapshot = async (req: Request, res: Response) => importFromSnapshotInternal(req, res)
+
+    const importSnapshotForSuite = async (
+        req: Request,
+        envelope: MetahubSnapshotTransportEnvelope,
+        targetMetahubId: string,
+        sourceRuntimeManifests: readonly SuiteArchiveSourceRuntimeManifestIdentity[]
+    ): Promise<{ metahubId: string; publicationId: string; publicationVersionId: string; restoreMappings: SnapshotRestoreIdMaps }> => {
+        if (!uuidV7Schema.safeParse(targetMetahubId).success) throw new Error('METAHUB_ARCHIVE_TARGET_UUID_INVALID')
+        const previousBody = req.body
+        const previousContentLength = req.headers['content-length']
+        let statusCode = 200
+        let responseBody: unknown
+        let restoreMappings: SnapshotRestoreIdMaps | null = null
+        const captureResponse = {
+            status(code: number) {
+                statusCode = code
+                return this
+            },
+            json(body: unknown) {
+                responseBody = body
+                return this
+            }
+        } as unknown as Response
+
+        const runImport = async (executor?: DbExecutor): Promise<void> => {
+            req.body = envelope
+            req.headers['content-length'] = '0'
+            try {
+                await importFromSnapshotInternal(req, captureResponse, {
+                    targetMetahubId,
+                    includePlayCanvasAuthoringSnapshot: true,
+                    sourceRuntimeManifests,
+                    onSnapshotRestored: (mappings) => {
+                        restoreMappings = mappings
+                    },
+                    ...(executor ? { executor } : {})
+                })
+            } finally {
+                req.body = previousBody
+                if (previousContentLength === undefined) delete req.headers['content-length']
+                else req.headers['content-length'] = previousContentLength
+            }
+        }
+
+        const accessToken = resolveBearerAccessToken(req)
+        if (accessToken) {
+            await runCommittedRlsTransaction(getPoolExecutor(), accessToken, (tx) => runImport(tx))
+        } else {
+            await runImport()
+        }
+
+        const result = responseBody as
+            | {
+                  metahub?: { id?: unknown }
+                  publication?: { id?: unknown; activeVersionId?: unknown }
+                  version?: { id?: unknown }
+                  details?: { metahubId?: unknown }
+                  error?: unknown
+                  code?: unknown
+              }
+            | undefined
+        if (
+            statusCode !== 201 ||
+            typeof result?.metahub?.id !== 'string' ||
+            typeof result.publication?.id !== 'string' ||
+            typeof result.version?.id !== 'string'
+        ) {
+            const error = new Error(typeof result?.code === 'string' ? result.code : 'METAHUB_SNAPSHOT_IMPORT_FAILED') as Error & {
+                statusCode?: number
+                responseCode?: string
+                createdMetahubId?: string
+            }
+            error.statusCode = statusCode
+            error.responseCode = typeof result?.code === 'string' ? result.code : undefined
+            if (typeof result?.details?.metahubId === 'string') error.createdMetahubId = result.details.metahubId
+            throw error
+        }
+
+        return {
+            metahubId: result.metahub.id,
+            publicationId: result.publication.id,
+            publicationVersionId: result.version.id,
+            restoreMappings:
+                restoreMappings ??
+                (() => {
+                    throw new Error('METAHUB_ARCHIVE_RESTORE_MAPPING_MISSING')
+                })()
+        }
+    }
+
+    const cleanupSuiteImportedMetahubs = async (req: Request, userId: string, metahubIds: readonly string[]): Promise<void> => {
+        const accessToken = resolveBearerAccessToken(req)
+        const rootExec = getPoolExecutor()
+        const requestExec = getServices(req).exec
+        const moduleSourceFileService = new ModuleSourceFileService()
+        const playCanvasProjectFileService = new PlayCanvasProjectFileService()
+
+        for (const metahubId of [...metahubIds].reverse()) {
+            if (!uuidV7Schema.safeParse(metahubId).success) throw new Error('METAHUB_SUITE_IMPORT_CLEANUP_TARGET_INVALID')
+            const cleanup = (tx: DbExecutor) => cleanupImportedMetahubInTx(tx, metahubId, userId)
+            if (accessToken) await runCommittedRlsTransaction(rootExec, accessToken, cleanup)
+            else await requestExec.transaction(cleanup)
+
+            await cleanupMetahubFileTrees(metahubId, moduleSourceFileService, playCanvasProjectFileService)
+            MetahubSchemaService.clearCache(metahubId)
+
+            const state = await getMetahubRecoveryState(rootExec, metahubId)
+            if (state !== 'deleted' && state !== 'missing') throw new Error('METAHUB_SUITE_IMPORT_CLEANUP_UNVERIFIED')
+            const schemaName = buildDynamicSchemaName({ prefix: 'mhb', ownerId: metahubId, branchNumber: 1 })
+            const schemaState = await rootExec.query<{ missing: boolean }>('SELECT to_regnamespace($1) IS NULL AS missing', [schemaName])
+            if (schemaState[0]?.missing !== true) throw new Error('METAHUB_SUITE_IMPORT_CLEANUP_UNVERIFIED')
         }
     }
 
@@ -2835,6 +3245,8 @@ export function createMetahubsController(
         remove,
         exportMetahub,
         importFromSnapshot,
+        importSnapshotForSuite,
+        cleanupSuiteImportedMetahubs,
         listMembers,
         addMember,
         updateMember,

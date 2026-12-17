@@ -5,22 +5,66 @@ import type {
     PlayCanvasRuntimeSceneResolver
 } from '@teknokomo/platformo-react-contracts/playcanvas/host'
 import type { EconomyAsteroidState, EconomyMarketEntry, EconomyMiningChunk, EconomyTradeRequest } from '@universo-react/types'
+import { PLAYCANVAS_HOST_CONTRACT_VERSION } from '@teknokomo/platformo-react-contracts/playcanvas/host'
+import { z } from 'zod'
+
+export const PRODUCT_RUNTIME_BROWSER_UI_ABI_VERSION = 1 as const
+export const MAX_PRODUCT_RUNTIME_BROWSER_UI_ARTIFACT_BYTES = 4 * 1024 * 1024
+
+export const productRuntimeBrowserUiArtifactDescriptorSchema = z
+    .object({
+        artifactType: z.literal('mmoomm-browser-ui'),
+        browserUiAbiVersion: z.literal(PRODUCT_RUNTIME_BROWSER_UI_ABI_VERSION),
+        productId: z
+            .string()
+            .min(1)
+            .max(128)
+            .refine((value) => value === value.trim()),
+        productVersion: z
+            .string()
+            .min(1)
+            .max(80)
+            .refine((value) => value === value.trim()),
+        hostContractVersion: z.literal(PLAYCANVAS_HOST_CONTRACT_VERSION),
+        moduleFormat: z.literal('esm'),
+        artifactHash: z.string().regex(/^[a-f0-9]{64}$/u)
+    })
+    .strict()
+
+export type ProductRuntimeBrowserUiArtifactDescriptor = Readonly<z.infer<typeof productRuntimeBrowserUiArtifactDescriptorSchema>>
+
+export interface ProductRuntimeBrowserUiArtifact {
+    descriptor: ProductRuntimeBrowserUiArtifactDescriptor
+    bytes: Buffer
+}
 
 export interface ProductRuntimeAdapterManifest {
     productId: string
     productVersion: string
     protocolVersion: number
     schemaFingerprint: string
+    /** Metahub source namespaces that must be present exactly once in a trusted suite archive. */
+    suiteArchiveSources?: readonly Readonly<{ namespace: string }>[]
     artifactHash?: string
     browserAdapter?: {
         artifactPath: string
         adapterAbiVersion: number
+    }
+    browserUi?: {
+        artifactPath: string
+        descriptor: ProductRuntimeBrowserUiArtifactDescriptor
     }
 }
 
 export interface ProductRuntimeBrowserAdapterArtifact {
     descriptor: PlayCanvasBrowserAdapterDescriptor
     bytes: Buffer
+}
+
+export interface ProductRuntimeMetahubArchiveSnapshotPreparation {
+    snapshot: Readonly<Record<string, unknown>>
+    trustedRootSections: readonly string[]
+    trustedContentPaths: readonly (readonly (string | number)[])[]
 }
 
 export interface ProductRuntimeSceneMetadataProjectionInput {
@@ -149,6 +193,10 @@ export interface ProductRuntimeAdapter {
     createEconomyPolicy?: () => ProductRuntimeEconomyPolicy
     /** Projects product-owned scene metadata into a neutral host DTO. */
     resolveRuntimeSceneConfig?: PlayCanvasRuntimeSceneResolver['resolveRuntimeSceneConfig']
+    /** Verifies exact product-owned authoring sources and removes derived archive artifacts before restore. */
+    prepareSuiteArchiveMetahubSnapshot?: (
+        snapshot: Readonly<Record<string, unknown>>
+    ) => ProductRuntimeMetahubArchiveSnapshotPreparation | undefined
 }
 
 export interface ResolvedProductRuntimeScene {

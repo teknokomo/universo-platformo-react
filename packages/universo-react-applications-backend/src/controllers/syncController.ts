@@ -1,19 +1,22 @@
 import type { Request, Response } from 'express'
+import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { generateSchemaName, uuidToLockKey, type SchemaChange, type SchemaSnapshot } from '@universo-react/schema-ddl'
 import type { ApplicationLayoutChange, ApplicationLayoutSyncPolicy, ApplicationLayoutSyncResolution } from '@universo-react/types'
 import { parseWorkspaceModePolicy, resolveWorkspaceModeDecision, WorkspacePolicyError, type DbExecutor } from '@universo-react/utils'
 import { ensureApplicationAccess, type ApplicationRole } from '../routes/guards'
+import { connectorSchemaOptionsSchema } from '../schemas/connectorSchemaOptions'
 import { findApplicationCopySource } from '../persistence/applicationsStore'
 import { acquireApplicationCopyMutationLock } from '../persistence/applicationCopyLocking'
 import { APPLICATION_LAYOUT_ENTITY_BACKED_WIDGET_COPY_CONFLICT } from '../persistence/applicationLayoutSyncStore'
-import {
-    findFirstConnectorByApplicationId,
-    findFirstConnectorPublicationLinkByConnectorId,
-    updateConnectorPublicationSchemaOptions
-} from '../persistence/connectorsStore'
+import { updateConnectorPublicationSchemaOptions } from '../persistence/connectorsStore'
+import type { ApplicationConnectorPublicationLink } from '../persistence/connectorsStore'
 import type { LoadPublishedApplicationSyncContext } from '../services/applicationSyncContracts'
-import { extractInstalledReleaseVersion, type ApplicationReleaseBundle } from '../services/applicationReleaseBundle'
+import {
+    extractInstalledReleaseVersion,
+    resolveApplicationReleaseSnapshotHash,
+    type ApplicationReleaseBundle
+} from '../services/applicationReleaseBundle'
 import { acquireApplicationSyncAdvisoryLock, getApplicationSyncDdlServices, releaseApplicationSyncAdvisoryLock } from '../ddl'
 import { resolveUserId } from '../shared/runtimeHelpers'
 import {
@@ -43,6 +46,8 @@ import {
     hasPublishedLayoutsChanges,
     hasPublishedWidgetsChanges
 } from '../routes/sync/syncLayoutPersistence'
+import { loadApplicationPublicationComposition, PublicationCompositionLoadError } from '../routes/sync/syncPublicationCompositionLoader'
+import { publishedApplicationCompositionLockSchema } from '../routes/sync/syncPublicationComposition'
 
 const ADMIN_ROLES: ApplicationRole[] = ['owner', 'admin']
 const SAFE_BULK_LAYOUT_RESOLUTIONS = new Set<ApplicationLayoutSyncResolution>(['keep_local', 'copy_source_as_application', 'skip_source'])
@@ -79,15 +84,9 @@ const buildStaleLayoutDiffResponse = (layoutChanges: ApplicationLayoutChange[]) 
     }
 })
 
-const connectorSchemaOptionsSchema = z
-    .object({
-        workspaceModeRequested: z.enum(['enabled', 'not_requested']).nullable().optional(),
-        acknowledgedIrreversibleWorkspaceEnablementAt: z.string().datetime().optional(),
-        acknowledgeIrreversibleWorkspaceEnablement: z.boolean().optional()
-    })
-    .strict()
-
 const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value))
+const resolveApplicationVersion = (value: unknown): number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 1
 
 const normalizeConnectorSchemaOptions = (
     storedOptions: unknown,
@@ -114,6 +113,36 @@ const normalizeConnectorSchemaOptions = (
     const acknowledgementReceived = typeof merged.acknowledgedIrreversibleWorkspaceEnablementAt === 'string'
 
     return { options: merged, workspaceModeRequested, acknowledgementReceived }
+}
+
+const normalizeApplicationConnectorSchemaOptions = (
+    links: ApplicationConnectorPublicationLink[],
+    requestedOptions: unknown
+): {
+    byLink: Array<{ link: ApplicationConnectorPublicationLink; options: ReturnType<typeof normalizeConnectorSchemaOptions> }>
+    options: ReturnType<typeof normalizeConnectorSchemaOptions>
+} => {
+    const byLink = links.map((link) => ({
+        link,
+        options: normalizeConnectorSchemaOptions(link.schemaOptions, requestedOptions)
+    }))
+    const requestedModes = new Set(byLink.map(({ options }) => options.workspaceModeRequested))
+    if (requestedModes.size > 1) {
+        throw new PublicationCompositionLoadError(
+            409,
+            'APPLICATION_PUBLICATION_SCHEMA_OPTIONS_CONFLICT',
+            'All linked publications must use the same workspace-mode setting before this application can be synchronized.'
+        )
+    }
+
+    const first = byLink[0]?.options ?? normalizeConnectorSchemaOptions(null, requestedOptions)
+    return {
+        byLink,
+        options: {
+            ...first,
+            acknowledgementReceived: byLink.length > 0 && byLink.every(({ options }) => options.acknowledgementReceived)
+        }
+    }
 }
 
 const resolveWorkspaceRequestedLabel = (requested: boolean | null): 'enabled' | 'not_requested' | null =>
@@ -180,6 +209,8 @@ export function createSyncController(
             const syncSchema = z
                 .object({
                     confirmDestructive: z.boolean().optional().default(false),
+                    expectedSourceCompositionLock: publishedApplicationCompositionLockSchema.optional(),
+                    expectedApplicationVersion: z.number().int().safe().nonnegative().optional(),
                     layoutResolutionPolicy: z
                         .object({
                             default: z.enum(['overwrite_local', 'keep_local', 'copy_source_as_application', 'skip_source']).optional(),
@@ -192,6 +223,10 @@ export function createSyncController(
                     schemaOptions: connectorSchemaOptionsSchema.optional()
                 })
                 .strict()
+                .refine((body) => (body.expectedApplicationVersion === undefined) === (body.expectedSourceCompositionLock === undefined), {
+                    path: ['expectedApplicationVersion'],
+                    message: 'Application version and source composition lock must be provided together.'
+                })
             const parsed = syncSchema.safeParse(req.body)
             if (!parsed.success) {
                 return res.status(400).json({ error: 'Validation failed', details: parsed.error.flatten() })
@@ -212,41 +247,63 @@ export function createSyncController(
                 if (!application) {
                     return res.status(404).json({ error: 'Application not found' })
                 }
-
-                const connector = await findFirstConnectorByApplicationId(exec, applicationId)
-                if (!connector) {
-                    return res.status(400).json({ error: 'No connector found for this application. Create a connector first.' })
-                }
-
-                const connectorPublication = await findFirstConnectorPublicationLinkByConnectorId(exec, connector.id)
-                if (!connectorPublication) {
-                    return res.status(400).json({ error: 'Connector is not linked to any Publication. Link a Publication first.' })
-                }
-
-                const syncContext = await loadPublishedApplicationSyncContext(exec, connectorPublication.publicationId)
-                if (!syncContext) {
-                    return res.status(400).json({
-                        error: 'Publication sync context unavailable',
-                        message: 'Linked publication must exist and have a valid active version to sync.'
+                const applicationVersion = resolveApplicationVersion(application.version)
+                if (parsed.data.expectedApplicationVersion !== undefined && parsed.data.expectedApplicationVersion !== applicationVersion) {
+                    return res.status(409).json({
+                        error: 'APPLICATION_PUBLICATION_PREVIEW_STALE',
+                        code: 'APPLICATION_PUBLICATION_PREVIEW_STALE',
+                        message:
+                            'The application changed after preview. Refresh the diff and review the current application state before syncing.',
+                        applicationVersion
                     })
                 }
 
-                const {
-                    publicationId,
-                    publicationVersionId,
-                    snapshotHash,
-                    snapshot,
-                    entities: catalogDefs,
-                    publicationSnapshot
-                } = syncContext
+                let publicationComposition: Awaited<ReturnType<typeof loadApplicationPublicationComposition>>
+                try {
+                    publicationComposition = await loadApplicationPublicationComposition(
+                        exec,
+                        applicationId,
+                        loadPublishedApplicationSyncContext,
+                        userId
+                    )
+                } catch (error) {
+                    if (error instanceof PublicationCompositionLoadError) {
+                        return res.status(error.statusCode).json({ error: error.code, code: error.code, message: error.message })
+                    }
+                    throw error
+                }
+
+                const { syncContext, links, connectorIds, sourceCompositionLock } = publicationComposition
+                if (
+                    parsed.data.expectedSourceCompositionLock !== undefined &&
+                    !isDeepStrictEqual(parsed.data.expectedSourceCompositionLock, sourceCompositionLock)
+                ) {
+                    return res.status(409).json({
+                        error: 'APPLICATION_PUBLICATION_PREVIEW_STALE',
+                        code: 'APPLICATION_PUBLICATION_PREVIEW_STALE',
+                        message:
+                            'The linked publication set changed after preview. Refresh the diff and review the current source list before syncing.',
+                        sourceCompositionLock,
+                        sourcePreview: publicationComposition.sourcePreview,
+                        applicationVersion
+                    })
+                }
+                const { publicationId, publicationVersionId, snapshot, entities: catalogDefs, publicationSnapshot } = syncContext
                 if (!snapshot || typeof snapshot !== 'object' || !snapshot.entities || typeof snapshot.entities !== 'object') {
                     return res.status(400).json({ error: 'Invalid publication snapshot' })
                 }
+                const snapshotHash = resolveApplicationReleaseSnapshotHash(snapshot, null, 'publication')
 
-                const connectorSchemaOptions = normalizeConnectorSchemaOptions(
-                    connectorPublication.schemaOptions,
-                    parsed.data.schemaOptions
-                )
+                let applicationSchemaOptions: ReturnType<typeof normalizeApplicationConnectorSchemaOptions>
+                try {
+                    applicationSchemaOptions = normalizeApplicationConnectorSchemaOptions(links, parsed.data.schemaOptions)
+                } catch (error) {
+                    if (error instanceof PublicationCompositionLoadError) {
+                        return res.status(error.statusCode).json({ error: error.code, code: error.code, message: error.message })
+                    }
+                    throw error
+                }
+                const connectorSchemaOptions = applicationSchemaOptions.options
                 const schemaAlreadyInstalled =
                     application.schemaSnapshot != null ||
                     (typeof application.schemaStatus === 'string' && WORKSPACE_INSTALLED_SCHEMA_STATUSES.has(application.schemaStatus))
@@ -343,6 +400,44 @@ export function createSyncController(
                     }
                 }
 
+                let latestApplication: Awaited<ReturnType<typeof findApplicationCopySource>> = null
+                try {
+                    latestApplication = await findApplicationCopySource(exec, applicationId)
+                    if (!latestApplication) {
+                        return res.status(404).json({ error: 'Application not found' })
+                    }
+                    const latestComposition = await loadApplicationPublicationComposition(
+                        exec,
+                        applicationId,
+                        loadPublishedApplicationSyncContext,
+                        userId
+                    )
+                    if (
+                        resolveApplicationVersion(latestApplication.version) !== applicationVersion ||
+                        !isDeepStrictEqual(sourceCompositionLock, latestComposition.sourceCompositionLock)
+                    ) {
+                        return res.status(409).json({
+                            error: 'APPLICATION_PUBLICATION_PREVIEW_STALE',
+                            code: 'APPLICATION_PUBLICATION_PREVIEW_STALE',
+                            message: 'The application or its linked publications changed during preview. Refresh the diff before syncing.',
+                            applicationVersion: resolveApplicationVersion(latestApplication.version),
+                            sourceCompositionLock: latestComposition.sourceCompositionLock,
+                            sourcePreview: latestComposition.sourcePreview
+                        })
+                    }
+                } catch (error) {
+                    if (error instanceof PublicationCompositionLoadError) {
+                        return res.status(409).json({
+                            error: 'APPLICATION_PUBLICATION_PREVIEW_STALE',
+                            code: 'APPLICATION_PUBLICATION_PREVIEW_STALE',
+                            message:
+                                'A linked publication is no longer available. Refresh the diff and review the source list before syncing.',
+                            applicationVersion: resolveApplicationVersion(latestApplication?.version ?? applicationVersion)
+                        })
+                    }
+                    throw error
+                }
+
                 const source = buildApplicationSyncSourceFromPublication({
                     application: applicationForSync,
                     syncContext: {
@@ -351,7 +446,8 @@ export function createSyncController(
                         snapshotHash,
                         snapshot,
                         entities: catalogDefs,
-                        publicationSnapshot
+                        publicationSnapshot,
+                        sourceCompositionLock
                     }
                 })
                 const result = await syncApplicationSchemaFromSource({
@@ -359,7 +455,7 @@ export function createSyncController(
                     exec,
                     userId,
                     confirmDestructive,
-                    connectorId: connector.id,
+                    connectorIds,
                     source,
                     layoutResolutionPolicy: parsed.data.layoutResolutionPolicy
                 })
@@ -367,12 +463,14 @@ export function createSyncController(
                 if (isAppliedSyncResult(result) && parsed.data.schemaOptions !== undefined) {
                     await exec.transaction(async (tx) => {
                         await acquireApplicationCopyMutationLock(tx, applicationId)
-                        await updateConnectorPublicationSchemaOptions(tx, {
-                            connectorId: connector.id,
-                            linkId: connectorPublication.id,
-                            schemaOptions: connectorSchemaOptions.options,
-                            userId
-                        })
+                        for (const { link, options } of applicationSchemaOptions.byLink) {
+                            await updateConnectorPublicationSchemaOptions(tx, {
+                                connectorId: link.connectorId,
+                                linkId: link.id,
+                                schemaOptions: options.options,
+                                userId
+                            })
+                        }
                     })
                 }
 
@@ -414,38 +512,31 @@ export function createSyncController(
 
             const requestedSource = parsedQuery.data.source
 
-            let connector = null as Awaited<ReturnType<typeof findFirstConnectorByApplicationId>> | null
-            let connectorPublication = null as Awaited<ReturnType<typeof findFirstConnectorPublicationLinkByConnectorId>> | null
-
             if (requestedSource !== 'application') {
-                connector = await findFirstConnectorByApplicationId(exec, applicationId)
-                connectorPublication = connector ? await findFirstConnectorPublicationLinkByConnectorId(exec, connector.id) : null
-
-                if (connector && connectorPublication) {
-                    const syncContext = await loadPublishedApplicationSyncContext(exec, connectorPublication.publicationId)
-                    if (syncContext) {
-                        const bundle = createPublicationApplicationReleaseBundle({
-                            application,
-                            syncContext
-                        })
-
-                        return res.json({ bundle })
-                    }
-
-                    if (requestedSource === 'publication') {
-                        return res.status(400).json({
-                            error: 'Publication sync context unavailable',
-                            message: 'Linked publication must exist and have a valid active version to sync.'
-                        })
-                    }
-                } else if (requestedSource === 'publication') {
-                    if (!connector) {
-                        return res.status(400).json({ error: 'No connector found for this application. Create a connector first.' })
-                    }
-
-                    return res.status(400).json({
-                        error: 'Connector is not linked to any Publication. Link a Publication first.'
+                try {
+                    const composition = await loadApplicationPublicationComposition(
+                        exec,
+                        applicationId,
+                        loadPublishedApplicationSyncContext,
+                        userId
+                    )
+                    const bundle = createPublicationApplicationReleaseBundle({
+                        application,
+                        syncContext: composition.syncContext
                     })
+                    return res.json({ bundle })
+                } catch (error) {
+                    if (
+                        error instanceof PublicationCompositionLoadError &&
+                        requestedSource === undefined &&
+                        error.code === 'APPLICATION_PUBLICATION_SOURCE_REQUIRED'
+                    ) {
+                        // An application with no configured publication source may export its installed runtime.
+                    } else if (error instanceof PublicationCompositionLoadError) {
+                        return res.status(error.statusCode).json({ error: error.code, code: error.code, message: error.message })
+                    } else {
+                        throw error
+                    }
                 }
             }
 
@@ -461,30 +552,9 @@ export function createSyncController(
                     const message = error instanceof Error ? error.message : 'Application runtime export is unavailable.'
                     return res.status(400).json({ error: 'Application runtime export unavailable', message })
                 }
+                const message = error instanceof Error ? error.message : 'Application runtime export is unavailable.'
+                return res.status(400).json({ error: 'Application runtime export unavailable', message })
             }
-
-            if (!connector) {
-                return res.status(400).json({ error: 'No connector found for this application. Create a connector first.' })
-            }
-
-            if (!connectorPublication) {
-                return res.status(400).json({ error: 'Connector is not linked to any Publication. Link a Publication first.' })
-            }
-
-            const syncContext = await loadPublishedApplicationSyncContext(exec, connectorPublication.publicationId)
-            if (!syncContext) {
-                return res.status(400).json({
-                    error: 'Publication sync context unavailable',
-                    message: 'Linked publication must exist and have a valid active version to sync.'
-                })
-            }
-
-            const bundle = createPublicationApplicationReleaseBundle({
-                application,
-                syncContext
-            })
-
-            return res.json({ bundle })
         },
 
         async applyReleaseBundle(req: Request, res: Response) {
@@ -530,7 +600,7 @@ export function createSyncController(
                     return res.status(404).json({ error: 'Application not found' })
                 }
 
-                const connector = await findFirstConnectorByApplicationId(exec, applicationId)
+                const bundle = parsed.data.bundle as unknown as ApplicationReleaseBundle
                 const currentInstalledReleaseVersion = extractInstalledReleaseVersion(application.installedReleaseMetadata)
                 const expectedFromVersion = parsed.data.bundle.incrementalMigration.fromVersion ?? null
 
@@ -561,7 +631,7 @@ export function createSyncController(
 
                 let source: ReturnType<typeof buildApplicationSyncSourceFromBundle>
                 try {
-                    source = buildApplicationSyncSourceFromBundle(parsed.data.bundle as unknown as ApplicationReleaseBundle)
+                    source = buildApplicationSyncSourceFromBundle(bundle)
                 } catch (error) {
                     const message = error instanceof Error ? error.message : 'Release bundle artifact validation failed'
                     return res.status(400).json({
@@ -569,12 +639,41 @@ export function createSyncController(
                         message
                     })
                 }
+
+                let connectorIds: string[] | undefined
+                if (bundle.manifest.sourceKind === 'publication') {
+                    let currentComposition: Awaited<ReturnType<typeof loadApplicationPublicationComposition>>
+                    try {
+                        currentComposition = await loadApplicationPublicationComposition(
+                            exec,
+                            applicationId,
+                            loadPublishedApplicationSyncContext,
+                            userId
+                        )
+                    } catch (error) {
+                        if (error instanceof PublicationCompositionLoadError) {
+                            return res.status(error.statusCode).json({ error: error.code, code: error.code, message: error.message })
+                        }
+                        throw error
+                    }
+
+                    if (!isDeepStrictEqual(bundle.manifest.sourceCompositionLock, currentComposition.sourceCompositionLock)) {
+                        return res.status(409).json({
+                            error: 'APPLICATION_PUBLICATION_PREVIEW_STALE',
+                            code: 'APPLICATION_PUBLICATION_PREVIEW_STALE',
+                            message:
+                                'The linked publications changed after this bundle was created. Refresh the application preview and export a new bundle.'
+                        })
+                    }
+                    connectorIds = currentComposition.connectorIds
+                }
+
                 const result = await syncApplicationSchemaFromSource({
                     application,
                     exec,
                     userId,
                     confirmDestructive: parsed.data.confirmDestructive,
-                    connectorId: connector?.id ?? null,
+                    ...(connectorIds ? { connectorIds } : {}),
                     source
                 })
 
@@ -606,30 +705,38 @@ export function createSyncController(
                 return res.status(404).json({ error: 'Application not found' })
             }
 
-            const connector = await findFirstConnectorByApplicationId(exec, applicationId)
-            if (!connector) {
-                return res.status(400).json({ error: 'No connector found' })
+            let publicationComposition: Awaited<ReturnType<typeof loadApplicationPublicationComposition>>
+            try {
+                publicationComposition = await loadApplicationPublicationComposition(
+                    exec,
+                    applicationId,
+                    loadPublishedApplicationSyncContext,
+                    userId
+                )
+            } catch (error) {
+                if (error instanceof PublicationCompositionLoadError) {
+                    return res.status(error.statusCode).json({ error: error.code, code: error.code, message: error.message })
+                }
+                throw error
             }
 
-            const connectorPublication = await findFirstConnectorPublicationLinkByConnectorId(exec, connector.id)
-            if (!connectorPublication) {
-                return res.status(400).json({ error: 'Connector not linked to Publication' })
-            }
-
-            const syncContext = await loadPublishedApplicationSyncContext(exec, connectorPublication.publicationId)
-            if (!syncContext) {
-                return res.status(400).json({
-                    error: 'Publication sync context unavailable',
-                    message: 'Linked publication must exist and have a valid active version to sync.'
-                })
-            }
-
-            const { snapshot, snapshotHash, entities: executableCatalogDefs } = syncContext
+            const { syncContext, links, sourcePreview } = publicationComposition
+            const { snapshot, entities: executableCatalogDefs } = syncContext
+            const snapshotHash = resolveApplicationReleaseSnapshotHash(snapshot, null, 'publication')
             if (!snapshot || typeof snapshot !== 'object' || !snapshot.entities || typeof snapshot.entities !== 'object') {
                 return res.status(400).json({ error: 'Invalid publication snapshot' })
             }
 
-            const connectorSchemaOptions = normalizeConnectorSchemaOptions(connectorPublication.schemaOptions, undefined)
+            let applicationSchemaOptions: ReturnType<typeof normalizeApplicationConnectorSchemaOptions>
+            try {
+                applicationSchemaOptions = normalizeApplicationConnectorSchemaOptions(links, undefined)
+            } catch (error) {
+                if (error instanceof PublicationCompositionLoadError) {
+                    return res.status(error.statusCode).json({ error: error.code, code: error.code, message: error.message })
+                }
+                throw error
+            }
+            const connectorSchemaOptions = applicationSchemaOptions.options
             const schemaAlreadyInstalled =
                 application.schemaSnapshot != null ||
                 (typeof application.schemaStatus === 'string' && WORKSPACE_INSTALLED_SCHEMA_STATUSES.has(application.schemaStatus))
@@ -646,7 +753,10 @@ export function createSyncController(
             const workspaceRuntimePayload = {
                 runtimePolicy: { workspaceMode: workspacePolicy },
                 schemaOptions: connectorSchemaOptions.options,
-                workspaceMode
+                workspaceMode,
+                sourceCompositionLock: publicationComposition.sourceCompositionLock,
+                sourcePreview,
+                applicationVersion: resolveApplicationVersion(application.version)
             }
 
             const { generator, migrator, migrationManager } = getApplicationSyncDdlServices()

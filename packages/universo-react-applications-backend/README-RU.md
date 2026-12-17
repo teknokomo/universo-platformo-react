@@ -121,6 +121,78 @@ router.get(
 
 Общие helpers для runtime row controllers: валидация запросов, разрешение executor-ов, проверки схем и форматирование ответов — извлечены из inline route logic (~920 строк, 60+ экспортов).
 
+## История провайдера Ringo
+
+-   Связь провайдера разрешает потребляющему Приложению capability `messaging.conversations` версии контракта `1` и при необходимости ограничивается рабочим пространством. Автономное приложение провайдера использует собственное членство и не требует связи с самим собой.
+-   Диалоги хранятся один раз в scope приложения-провайдера и его workspace. Связь провайдера сопоставляет workspace потребителя с одним provider-workspace, поэтому разные UUID рабочих пространств у приложений-потребителей могут читать одну историю с сохранением проверки consumer workspace. Каждая операция проверяет текущее Приложение, пользователя, consumer workspace, активное сопоставление провайдера (либо доступ из самого приложения-провайдера) и явное участие пользователя в диалоге. Отзыв связи закрывает этому потребителю доступ, не дублируя и не удаляя историю.
+-   Базовый HTTP-префикс — `/api/v1`. Все перечисленные ниже маршруты требуют существующую аутентификацию Platformo через `ensureAuth` (сессию или bearer-механизм хоста). Клиент не передаёт `actorId` или `userId`: сервер получает пользователя из аутентифицированного запроса. `applicationId` берётся из маршрута и проверяется по активному членству в Приложении. Необязательный `workspaceId` — только выбор; сервер проверяет доступность workspace для пользователя и требует доступное workspace, если включён workspace mode. Запросы используют request-scoped `DbExecutor`, чтобы вместе действовали RLS-контекст и явные SQL-проверки авторизации.
+-   Создание и отзыв связи провайдера доступны только пользователям с ролью `owner` или `admin` одновременно в текущем потребляющем и целевом приложении-провайдере. Каждый запрос требует активного членства в текущем Приложении и активной строки участника диалога. Для consumer-запросов доступ даёт активная capability-связь провайдера с сопоставлением workspace; членам consumer-приложения не нужно дополнительно состоять в приложении-провайдере. Автономный provider-запрос требует членства в provider-приложении. Членство в workspace само по себе не добавляет пользователя в диалог.
+-   В списках провайдеров и диалогов возвращается локализованный `providerName`; у диалога есть авторизованное отображаемое имя provider-workspace, у страниц участников — безопасный `displayName` профиля с локализованной общей подписью. Сервер использует `senderId` только для вычисления `sender: 'self' | 'other'`; DTO сообщений не возвращает sender ID и имена профилей, а запросы сообщений не загружают ники профилей. Интерфейс показывает переданные имена; ID служат только непрозрачными значениями маршрутизации.
+-   Списки диалогов, сообщений и участников используют непрозрачный cursor, привязанный к приложению/пользователю/workspace, а для сообщений и участников — также к диалогу. Передавайте cursor только в тот же scope списка. `limit` — от 1 до 100 (по умолчанию 50). Диалоги упорядочены от новых к старым, сообщения — по убыванию sequence, участники — по UUID пользователя. Отправка блокирует авторизованный диалог, повторяет сообщение с тем же idempotency key без увеличения sequence, отклоняет другое содержимое для занятого ключа и сохраняет sequence с сообщением в одной request-scoped транзакции.
+
+### HTTP-маршруты и DTO
+
+Все пути используют префикс `/api/v1`. Для workspace-scoped операций принимаются `workspaceId` (необязательный UUID v7) и `locale` (`en` или `ru`). Списки дополнительно принимают `cursor` и `limit`.
+
+| Метод и путь                                                                                              | Запрос                                                                                                                                                             | Успешный ответ                                     |
+| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------- |
+| `GET /applications/:applicationId/ringo/providers`                                                        | Query: `workspaceId`, `locale`                                                                                                                                     | `RingoProvider[]`                                  |
+| `POST /applications/:applicationId/ringo/providers`                                                       | Query: consumer `workspaceId`, `locale`; JSON `{ "providerApplicationId": "<uuid-v7>", "providerWorkspaceId": "<uuid-v7>" }`, если у провайдера включены workspace | `201 RingoProvider`                                |
+| `DELETE /applications/:applicationId/ringo/providers/:providerApplicationId`                              | Query: `workspaceId`, `locale`                                                                                                                                     | `204`                                              |
+| `GET /applications/:applicationId/ringo/conversations`                                                    | Query: `workspaceId`, `locale`, `cursor`, `limit`                                                                                                                  | `Page<RingoConversation>`                          |
+| `POST /applications/:applicationId/ringo/providers/:providerApplicationId/conversations`                  | Query: `workspaceId`, `locale`; без body                                                                                                                           | `201 RingoConversation`                            |
+| `GET /applications/:applicationId/ringo/conversations/:conversationId/participants`                       | Query: `workspaceId`, `locale`, `cursor`, `limit`                                                                                                                  | `Page<RingoParticipant>`                           |
+| `PUT /applications/:applicationId/ringo/conversations/:conversationId/participants/:participantUserId`    | Query: `workspaceId`, `locale`; без body                                                                                                                           | `200 RingoParticipant`                             |
+| `DELETE /applications/:applicationId/ringo/conversations/:conversationId/participants/:participantUserId` | Query: `workspaceId`, `locale`                                                                                                                                     | `204`                                              |
+| `GET /applications/:applicationId/ringo/conversations/:conversationId/messages`                           | Query: `workspaceId`, `locale`, `cursor`, `limit`                                                                                                                  | `Page<RingoMessage>`                               |
+| `POST /applications/:applicationId/ringo/conversations/:conversationId/messages`                          | Query: `workspaceId`, `locale`; JSON `{ "content": "...", "idempotencyKey": "<uuid-v7>" }`                                                                         | `201 RingoSendMessageResult` или `200` для повтора |
+
+```ts
+type Page<T> = { items: T[]; nextCursor: string | null }
+
+type RingoProvider = {
+    id: string // UUID v7 связи провайдера для маршрутизации
+    providerApplicationId: string // UUID v7 непрозрачный ID приложения
+    providerName: string // локализованная подпись; отображать её, не ID
+    capability: 'messaging.conversations'
+    contractVersion: '1'
+}
+
+type RingoConversation = {
+    id: string // UUID v7 диалога для маршрутизации
+    providerApplicationId: string // UUID v7 непрозрачный ID для маршрутизации
+    providerName: string // локализованная подпись
+    workspaceName: string | null // разрешённое отображаемое имя workspace
+    lastSequence: string // BIGINT в десятичной строке
+    createdAt: string // ISO timestamp
+}
+
+type RingoParticipant = {
+    userId: string // UUID v7 непрозрачный ID для маршрутизации
+    displayName: string // ник профиля или локализованная общая подпись
+    joinedAt: string
+}
+
+type RingoMessage = {
+    id: string // UUID v7 сообщения для маршрутизации
+    conversationId: string // UUID v7 диалога для маршрутизации
+    sequence: string // BIGINT в десятичной строке
+    sender: 'self' | 'other' // сервер вычисляет относительно пользователя
+    content: string
+    createdAt: string
+}
+
+type RingoSendMessageResult = RingoMessage & { idempotentReplay: boolean }
+```
+
+DTO провайдера, диалога и сообщения строгие и совместимы с `@teknokomo/platformo-react-contracts/playcanvas/ringo`; DTO участника — расширение только на стороне хоста. `PlayCanvasRingoClient` хоста предоставляет `listProviders({ locale })`, `listConversations({ cursor, limit, locale })`, `createConversation({ providerApplicationId, locale })`, `listMessages({ conversationId, cursor, limit, locale })` и `sendMessage({ conversationId, content, idempotencyKey, locale })`. Хост добавляет credentials, текущий `applicationId` и проверенную workspace-область, затем преобразует вызовы в HTTP-маршруты выше. ID провайдера/диалога — UUID v7 для маршрутизации и сопровождаются безопасными именами; расширение браузера не получает workspace IDs, sender IDs или ники профилей. Маршруты управления участниками остаются host-side и не входят в `PlayCanvasRingoClient`.
+
+Создание диалога добавляет только его создателя. `PUT .../participants/:participantUserId` — явное приглашение/добавление: вызывающий уже должен быть участником; целевой пользователь должен быть активным участником текущего Приложения и выбранного workspace, приложения-провайдера и канонического provider-workspace либо другого потребителя/workspace с активной связью к тому же provider-workspace. Повторный PUT идемпотентен: активную запись он не меняет, а ранее отозванную активирует снова. Создатель может отозвать другого участника; любой активный участник может выйти, удалив собственную запись. Повторный DELETE идемпотентен и возвращает `204`. После отзыва участник сразу теряет доступ к списку участников, истории и отправке сообщений. Автоматического добавления всех участников workspace и отдельной системы уведомлений о приглашениях нет.
+
+Хост передаёт `idempotencyKey` как UUID v7 в DTO запроса. HTTP-адаптер кладёт ключ в JSON body `{ "content": "...", "idempotencyKey": "<uuid-v7>" }`; header для ключа не используется. Сообщение должно содержать 1–20 000 символов и не может состоять из пробелов. Повтор с тем же пользователем, диалогом, ключом и телом возвращает исходное сообщение и sequence; повтор ключа с другим содержимым возвращает `409 RINGO_IDEMPOTENCY_CONFLICT`.
+
+Ошибки валидации возвращают `400 RINGO_INVALID_REQUEST`; для workspace-enabled приложения без доступного выбранного workspace — `403 RINGO_WORKSPACE_REQUIRED`; недоступный провайдер при создании — `403 RINGO_PROVIDER_ACCESS_DENIED`. Списки сообщений и участников возвращают пустую страницу, если диалог не виден в текущей разрешённой области; операции приглашения, отзыва и отправки возвращают `404 RINGO_NOT_FOUND` для недоступных или неавторизованных ресурсов, не раскрывая их наличие. DTO ошибки имеет вид `{ error, code }`; при ошибках проверки схемы дополнительно передаётся `details`.
+
 ## Development
 
 ```bash

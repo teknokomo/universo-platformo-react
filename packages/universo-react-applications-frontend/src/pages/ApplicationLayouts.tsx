@@ -1014,6 +1014,8 @@ const ApplicationLayouts = () => {
             <ApplicationLayoutListDialogs
                 t={t}
                 tc={tc}
+                locale={i18n.resolvedLanguage ?? i18n.language}
+                applicationId={applicationId}
                 scopes={scopesQuery.data ?? []}
                 templateKey={createTemplateKey}
                 defaultTemplateKey={applicationTemplateKey}

@@ -24,6 +24,13 @@ import {
     type MarketingPageConfig
 } from './marketingPage'
 import { MESSENGER_APP_LAYOUT_ZONES, messengerAppConfigSchema, type MessengerAppConfig } from './messengerAppPrimitives'
+import { playCanvasRuntimeManifestConfigSchema } from './dashboardWidgetConfigSchemas'
+import { themeAppearanceSchema } from './themePreset'
+
+const uuidV7Schema = z
+    .string()
+    .uuid()
+    .refine((value) => value[14]?.toLowerCase() === '7', 'UUID v7 is required')
 
 const dashboardLayoutWidgetKeySchema = z.enum(
     DASHBOARD_LAYOUT_WIDGETS.map((widget) => widget.key) as [
@@ -41,16 +48,30 @@ export const applicationLayoutZoneSchema = z.union([dashboardLayoutZoneSchema, m
  * template config is not stripped by the dashboard-only Zod object; callers
  * validate it against the selected template before persisting or rendering.
  */
-export type ApplicationLayoutConfig = (DashboardLayoutConfig | MarketingPageConfig | MessengerAppConfig) & Record<string, unknown>
-export const applicationLayoutConfigSchema = z
-    .record(z.string(), z.unknown())
-    .default({})
-    .transform((config) => config as ApplicationLayoutConfig)
+export const playCanvasApplicationConfigSchema = z
+    .object({
+        appearance: themeAppearanceSchema.optional(),
+        runtimeManifest: playCanvasRuntimeManifestConfigSchema
+            .extend({
+                widgetId: uuidV7Schema,
+                failClosed: z.literal(true).default(true)
+            })
+            .optional()
+    })
+    .strict()
+export type PlayCanvasApplicationConfig = z.infer<typeof playCanvasApplicationConfigSchema>
+
+export type ApplicationLayoutConfig =
+    | (DashboardLayoutConfig & Record<string, unknown>)
+    | (MarketingPageConfig & Record<string, unknown>)
+    | (MessengerAppConfig & Record<string, unknown>)
+    | (PlayCanvasApplicationConfig & Record<string, unknown>)
+export const applicationLayoutConfigSchema = z.record(z.string(), z.unknown()).transform((config) => config as ApplicationLayoutConfig)
 
 const isApplicationLayoutRecord = (value: unknown): value is Record<string, unknown> =>
     Boolean(value && typeof value === 'object' && !Array.isArray(value))
 
-// `appearance` is a cross-template key (all three schemas accept it); only the
+// `appearance` is a cross-template key (all MUI renderer schemas accept it); only the
 // marketing-specific policy fields remain marketing-only. The removed legacy
 // appearance fields (`themeMode`, `primaryColor`, `accentColor`) are rejected
 // everywhere by the strict per-template schemas.
@@ -67,6 +88,8 @@ export const parseApplicationLayoutConfig = (templateKey: ApplicationTemplateKey
             return marketingPageConfigSchema.parse(config ?? {}) as ApplicationLayoutConfig
         case 'messenger-app':
             return messengerAppConfigSchema.parse(config ?? {}) as ApplicationLayoutConfig
+        case 'playcanvas':
+            return playCanvasApplicationConfigSchema.parse(config ?? {}) as PlayCanvasApplicationConfig
         case 'dashboard': {
             if (
                 isApplicationLayoutRecord(config) &&

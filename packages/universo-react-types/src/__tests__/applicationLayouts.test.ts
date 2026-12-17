@@ -6,6 +6,7 @@ import {
     applicationLayoutConfigResetMutationSchema,
     applicationLayoutContractSchema,
     applicationLayoutMutationSchema,
+    applicationLayoutUpdateSchema,
     applicationLayoutScopeSchema,
     applicationLayoutSnapshotSchema,
     applicationLayoutWidgetConfigBatchMutationSchema,
@@ -800,6 +801,12 @@ describe('application layout widget config contracts', () => {
                 expectedVersion: 1
             }).success
         ).toBe(false)
+    })
+
+    it('keeps omitted renderer config absent from layout updates', () => {
+        const update = applicationLayoutUpdateSchema.parse({ isDefault: true, expectedVersion: 1 })
+
+        expect(update.config).toBeUndefined()
     })
 
     it('keeps the logical global scope key distinct from physical UUID identities', () => {

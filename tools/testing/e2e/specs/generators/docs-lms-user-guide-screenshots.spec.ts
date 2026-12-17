@@ -28,6 +28,7 @@ import {
     listApplicationWorkspaces,
     sendWithCsrf,
     setApplicationDefaultWorkspace,
+    setApplicationPublicEntryWorkspace,
     syncApplicationSchema
 } from '../../support/backend/api-session.mjs'
 import { recordCreatedApplication, recordCreatedMetahub, recordCreatedPublication } from '../../support/backend/run-manifest.mjs'
@@ -1177,6 +1178,7 @@ async function createDocsPublicWorkspace(api: ApiContext, applicationId: string)
         if (typeof defaultWorkspaceId === 'string' && defaultWorkspaceId.length > 0) {
             await setApplicationDefaultWorkspace(api, applicationId, defaultWorkspaceId)
         }
+        await setApplicationPublicEntryWorkspace(api, applicationId, workspace.id)
         return workspace.id
     }
 
@@ -1185,6 +1187,7 @@ async function createDocsPublicWorkspace(api: ApiContext, applicationId: string)
         (item: Record<string, unknown>) => item?.workspaceType === 'personal' || item?.type === 'personal' || item?.isDefault === true
     )?.id
     if (typeof fallbackWorkspaceId === 'string' && fallbackWorkspaceId.length > 0) {
+        await setApplicationPublicEntryWorkspace(api, applicationId, fallbackWorkspaceId)
         return fallbackWorkspaceId
     }
 

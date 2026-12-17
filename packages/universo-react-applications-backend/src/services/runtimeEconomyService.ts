@@ -22,8 +22,10 @@ import {
 } from '../shared/runtimeHelpers'
 import { findRuntimeAttrByFieldKey, resolveRuntimeRecordOwnerColumnName } from './runtimeRowSupport/objectMetadata'
 import { RuntimeLedgerService } from './runtimeLedgersService'
+import { lockRuntimeMmoommInventory } from './runtimeMmoommInventoryLedger'
 import { RuntimePostingMovementService } from './runtimePostingMovements'
 import { normalizeRuntimeRecordBehavior, RuntimeRecordCommandService } from './runtimeRecordBehavior'
+import { createMmoommDomainStore } from '../persistence/runtimeMmoommDomainStore'
 import type { RuntimeLifecycleDispatchRequest } from './runtimeLifecycleDispatch'
 import {
     EconomyIdempotencyReplayError,
@@ -79,6 +81,7 @@ import {
     type ProductRuntimeEconomyPolicy,
     unwrapProductRuntimeEconomyPolicyResult
 } from '../realtime/productRuntimeAdapterTypes'
+import { loadRuntimeMmoommPilotSkillEffects } from './runtimeMmoommPilotSkillEffects'
 
 /**
  * Runtime economy service (MMOOMM plan B4/B4a/B5, decisions D5/D6/D7/D11),
@@ -180,9 +183,19 @@ export type RuntimeEconomyServiceDeps = {
     getDbExecutor: () => DbExecutor
     query: <TRow = unknown>(req: import('express').Request, sql: string, parameters?: unknown[]) => Promise<TRow[]>
     economyPolicy: ProductRuntimeEconomyPolicy
+    shouldBootstrapStarterGrant?: (executor: DbExecutor, ctx: RuntimeSchemaContext) => Promise<boolean>
+    pilotSkillEffectsPolicy?: {
+        calculateMmoommPilotSkillEffects: (input: { state: unknown; catalog: unknown }) => unknown
+    }
 }
 
-export function createRuntimeEconomyService({ getDbExecutor, query, economyPolicy }: RuntimeEconomyServiceDeps) {
+export function createRuntimeEconomyService({
+    getDbExecutor,
+    query,
+    economyPolicy,
+    shouldBootstrapStarterGrant,
+    pilotSkillEffectsPolicy
+}: RuntimeEconomyServiceDeps) {
     const ledgerService = new RuntimeLedgerService()
     const recordCommandService = new RuntimeRecordCommandService()
     const postingMovementService = new RuntimePostingMovementService()
@@ -430,6 +443,18 @@ export function createRuntimeEconomyService({ getDbExecutor, query, economyPolic
         })
     }
 
+    const ensureEligibleStarterGrantInTx = async (
+        executor: DbExecutor,
+        ctx: RuntimeSchemaContext,
+        applicationId: string,
+        economy: EconomyResolvedConfig,
+        walletId: string,
+        afterLifecycleRequests: RuntimeLifecycleDispatchRequest[]
+    ): Promise<void> => {
+        if (!shouldBootstrapStarterGrant || !(await shouldBootstrapStarterGrant(executor, ctx))) return
+        await ensureStarterGrantInTx(executor, ctx, applicationId, economy, walletId, afterLifecycleRequests)
+    }
+
     const bootstrapStarterGrant = async (
         executor: DbExecutor,
         ctx: RuntimeSchemaContext,
@@ -437,11 +462,18 @@ export function createRuntimeEconomyService({ getDbExecutor, query, economyPolic
         economy: EconomyResolvedConfig
     ): Promise<RuntimeLifecycleDispatchRequest[]> => {
         const requests: RuntimeLifecycleDispatchRequest[] = []
+        await lockRuntimeMmoommInventory({
+            executor,
+            applicationId,
+            schemaName: ctx.schemaName,
+            actorId: ctx.userId,
+            workspaceId: ctx.currentWorkspaceId
+        })
         // D6: one advisory transaction lock per (application, user, currency)
         // guards the wallet check-then-create AND the once-only StarterGrant check.
         await acquireAdvisoryXactLock(executor, `${applicationId}:${ctx.userId}:${economy.currencyCode}`)
         const wallet = await ensureWalletForUserInTx(executor, ctx, applicationId, economy.wallet, economy.currencyCode, requests)
-        await ensureStarterGrantInTx(executor, ctx, applicationId, economy, wallet.walletId, requests)
+        await ensureEligibleStarterGrantInTx(executor, ctx, applicationId, economy, wallet.walletId, requests)
         return requests
     }
 
@@ -467,13 +499,59 @@ export function createRuntimeEconomyService({ getDbExecutor, query, economyPolic
         })
     }
 
+    const grantMissionRewardInTransaction = async (params: {
+        executor: DbExecutor
+        ctx: RuntimeSchemaContext
+        applicationId: string
+        credits: number
+        nowMs: number
+    }): Promise<{ operationId: string; afterLifecycleRequests: RuntimeLifecycleDispatchRequest[] }> => {
+        const { executor, ctx, applicationId, credits, nowMs } = params
+        if (
+            !Number.isSafeInteger(credits) ||
+            credits < 1 ||
+            credits > 1_000_000 ||
+            !Number.isSafeInteger(nowMs) ||
+            nowMs < 0 ||
+            !ctx.userId
+        ) {
+            throwEconomyFailure('ECONOMY_POSTING_FAILED', 'Mission reward is invalid')
+        }
+
+        const economy = await resolveEconomyConfig(executor, ctx)
+        await acquireAdvisoryXactLock(executor, `${applicationId}:${ctx.userId}:${economy.currencyCode}`)
+        const afterLifecycleRequests: RuntimeLifecycleDispatchRequest[] = []
+        const wallet = await ensureWalletForUserInTx(
+            executor,
+            ctx,
+            applicationId,
+            economy.wallet,
+            economy.currencyCode,
+            afterLifecycleRequests
+        )
+        const operationTypeValueId = await resolveOperationTypeValueId(executor, ctx, economy, 'MissionReward')
+        const operation = await createEconomyRow(executor, ctx, applicationId, economy.operation, {
+            OperationType: operationTypeValueId,
+            OperationKind: 'MissionReward',
+            Wallet: wallet.walletId,
+            Quantity: 0,
+            UnitPrice: 0,
+            TotalPrice: credits,
+            OccurredAt: new Date(nowMs).toISOString()
+        })
+        afterLifecycleRequests.push(operation.afterCreateLifecycleRequest)
+        const posted = await postOperationRow(executor, ctx, applicationId, economy, operation.rowId)
+        if (posted) afterLifecycleRequests.push(posted)
+        logEconomyEvent('mission reward posted', { applicationId, operationId: operation.rowId, kind: 'mission' })
+        return { operationId: operation.rowId, afterLifecycleRequests }
+    }
+
     const getEconomySummary = async (ctx: RuntimeSchemaContext, applicationId: string): Promise<EconomySummaryResult> => {
         const economy = await resolveEconomyConfig(ctx.manager, ctx)
 
-        // D11 — documented side-effecting GET: the wallet + once-only
-        // StarterGrant bootstrap runs in its own advisory-locked transaction
-        // before the payload is computed (replay-safe: the StarterGrant
-        // Operation exists exactly once per user).
+        // The summary may arrive before first-flight onboarding. Keep the
+        // StarterGrant bootstrap idempotent, but release it only after the
+        // server-validated start selection has been persisted.
         const afterLifecycleRequests = await withTransactionSavepoint(ctx.manager, (tx) =>
             bootstrapStarterGrant(tx, ctx, applicationId, economy)
         )
@@ -520,6 +598,16 @@ export function createRuntimeEconomyService({ getDbExecutor, query, economyPolic
                     }
                 }
 
+                // Inventory writes share this lock with ship operations, remote factories,
+                // repairs, organization storage, and structure placement.
+                await lockRuntimeMmoommInventory({
+                    executor: tx,
+                    applicationId,
+                    schemaName: ctx.schemaName,
+                    actorId: ctx.userId,
+                    workspaceId: ctx.currentWorkspaceId
+                })
+
                 // ② Resolve economy config + entities.
                 const economy = await resolveEconomyConfig(tx, ctx)
 
@@ -552,7 +640,7 @@ export function createRuntimeEconomyService({ getDbExecutor, query, economyPolic
                 // posts the starting ore synchronously inside this transaction, so a
                 // user's very first direct trade (no prior summary GET) can sell the
                 // granted starting inventory instead of failing on an empty cargo.
-                await ensureStarterGrantInTx(tx, ctx, applicationId, economy, wallet.walletId, afterLifecycleRequests)
+                await ensureEligibleStarterGrantInTx(tx, ctx, applicationId, economy, wallet.walletId, afterLifecycleRequests)
 
                 // ⑦ Balance/cargo validation computed AFTER the grant: all reads
                 // observe the grant facts and every committed concurrent trade for
@@ -704,6 +792,14 @@ export function createRuntimeEconomyService({ getDbExecutor, query, economyPolic
                     }
                 }
 
+                await lockRuntimeMmoommInventory({
+                    executor: tx,
+                    applicationId,
+                    schemaName: ctx.schemaName,
+                    actorId: ctx.userId,
+                    workspaceId: ctx.currentWorkspaceId
+                })
+
                 // ② Economy + mining configs (Operation attrs for the cooldown
                 // query; asteroid collection for the belt read).
                 const economy = await resolveEconomyConfig(tx, ctx)
@@ -716,6 +812,28 @@ export function createRuntimeEconomyService({ getDbExecutor, query, economyPolic
                 const asteroid = await loadAsteroidByCodeForUpdate(tx, ctx, mining, body.asteroidCode, economyPolicy)
                 if (!asteroid) {
                     throwEconomyFailure('MINING_TARGET_NOT_FOUND', POLICY_FAILURE_MESSAGES.MINING_TARGET_NOT_FOUND)
+                }
+
+                const pilotSkillStore = createMmoommDomainStore({
+                    executor: tx,
+                    schemaName: ctx.schemaName,
+                    workspaceId: ctx.currentWorkspaceId,
+                    workspacesEnabled: ctx.workspacesEnabled,
+                    actorId: ctx.userId
+                })
+                let miningPilotSkillEffects: { miningYieldBonusBps: number } | undefined
+                if (pilotSkillEffectsPolicy) {
+                    const pilotSkillEffects = await loadRuntimeMmoommPilotSkillEffects({
+                        store: pilotSkillStore,
+                        applicationId,
+                        actorId: ctx.userId,
+                        workspaceId: ctx.currentWorkspaceId,
+                        policy: pilotSkillEffectsPolicy,
+                        onInvalid: () => throwEconomyFailure('MINING_POSTING_FAILED', 'Pilot skill effects are unavailable')
+                    })
+                    if (pilotSkillEffects.hasState) {
+                        miningPilotSkillEffects = { miningYieldBonusBps: pilotSkillEffects.miningYieldBonusBps }
+                    }
                 }
 
                 // ③ Flight session via the read-only room bridge (never the client).
@@ -733,7 +851,8 @@ export function createRuntimeEconomyService({ getDbExecutor, query, economyPolic
                         nowMs: Date.now(),
                         cargoUsedKg: 0,
                         cargoCapacityKg: economy.maxCargoMassKg,
-                        random: Math.random
+                        random: Math.random,
+                        ...(miningPilotSkillEffects ? { pilotSkillEffects: miningPilotSkillEffects } : {})
                     })
                     if (!isProductRuntimeEconomyPolicySuccess(decision)) throwPolicyFailure(decision.code)
                     throwEconomyFailure('MINING_POSTING_FAILED', 'Product policy accepted a mining shot without a flight session')
@@ -751,7 +870,8 @@ export function createRuntimeEconomyService({ getDbExecutor, query, economyPolic
                     nowMs: Date.now(),
                     cargoUsedKg: cargo.usedKg,
                     cargoCapacityKg: economy.maxCargoMassKg,
-                    random: Math.random
+                    random: Math.random,
+                    ...(miningPilotSkillEffects ? { pilotSkillEffects: miningPilotSkillEffects } : {})
                 })
                 const miningIntent = unwrapProductRuntimeEconomyPolicyResult(miningDecision, (code) => {
                     miningMetrics.firesDeclined += 1
@@ -877,5 +997,5 @@ export function createRuntimeEconomyService({ getDbExecutor, query, economyPolic
         }
     }
 
-    return { getEconomySummary, executeTrade, getMiningState, executeMiningFire, ensureWalletForUser }
+    return { getEconomySummary, executeTrade, getMiningState, executeMiningFire, ensureWalletForUser, grantMissionRewardInTransaction }
 }

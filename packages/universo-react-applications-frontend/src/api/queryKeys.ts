@@ -66,6 +66,8 @@ export const applicationsQueryKeys = {
         return [...applicationsQueryKeys.connectors(applicationId), 'list', normalized] as const
     },
 
+    connectorSourceOrder: (applicationId: string) => [...applicationsQueryKeys.connectors(applicationId), 'source-order'] as const,
+
     connectorDetail: (applicationId: string, connectorId: string) =>
         [...applicationsQueryKeys.connectors(applicationId), 'detail', connectorId] as const,
 

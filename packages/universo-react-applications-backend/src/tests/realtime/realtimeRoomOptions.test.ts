@@ -2,16 +2,30 @@ import type { Request } from 'express'
 import { playcanvasCanvasWidgetConfigSchema } from '@universo-react/types'
 import { computePlayCanvasRuntimeManifestChecksum } from '../../shared/playCanvasRuntimeManifest'
 import { RuntimeModulesService } from '../../services/runtimeModulesService'
+import { createMmoommDomainStore } from '../../persistence/runtimeMmoommDomainStore'
+import { ensureMmoommStarterShip } from '../../services/runtimeMmoommStarterShip'
 import { createMockDbExecutor } from '../utils/dbMocks'
 import { ProductRuntimeAdapterRegistry, type PlayCanvasRuntimeSceneConfig } from '../../realtime/productRuntimeAdapterRegistry'
 import { hashRoomConfig } from '../../realtime/realtimeRoomConfig'
 import { authorizeAndBuildRoomOptions, loadRoomOptionsFromApplicationSchema } from '../../realtime/realtimeRoomOptions'
 
+jest.mock('../../persistence/runtimeMmoommDomainStore', () => ({
+    createMmoommDomainStore: jest.fn(),
+    MmoommDomainStoreError: class MmoommDomainStoreError extends Error {}
+}))
+
+jest.mock('../../services/runtimeMmoommStarterShip', () => ({
+    ensureMmoommStarterShip: jest.fn()
+}))
+
 const applicationId = '018f8a78-7b8f-7c1d-a111-2222333346aa'
 const schemaName = 'app_018f8a787b8f7c1da1112222333346aa'
 const widgetId = '018f8a78-7b8f-7c1d-a111-2222333346ab'
-const userId = '018f8a78-7b8f-7c1d-a111-2222333346ae'
+const userId = '550e8400-e29b-41d4-a716-446655440000'
 const workspaceId = '018f8a78-7b8f-7c1d-a111-2222333346ad'
+const starterShipId = '018f8a78-7b8f-7c1d-a111-2222333346b2'
+const starterWorldId = '018f8a78-7b8f-7c1d-a111-2222333346b3'
+const alternateWorldId = '018f8a78-7b8f-7c1d-a111-2222333346b4'
 const publicationId = '018f8a78-7b8f-7c1d-a111-2222333346af'
 const projectId = '018f8a78-7b8f-7c1d-8111-2222333347c0'
 const sceneId = '018f8a78-7b8f-7c1d-8111-2222333347c1'
@@ -67,6 +81,8 @@ const createRoomOptionsFixture = async (
         objectCollectionId?: string
         publicationId?: string | null
         serverProductVersion?: string
+        resolvedWorldId?: string
+        clientRoomPartitionId?: string
     } = {}
 ) => {
     const accessMode = params.accessMode ?? 'member'
@@ -103,8 +119,16 @@ const createRoomOptionsFixture = async (
         occupiedSpheres: [{ id: 'obstacle-a', center: { x: 2, y: 3, z: 4 }, radius: 5 }],
         gameplaySettings: { customValue: ['opaque', 2] }
     }
-    const { executor } = createMockDbExecutor()
+    const { executor, txExecutor } = createMockDbExecutor()
     const { query } = executor
+    const resolvedWorldId = params.resolvedWorldId ?? starterWorldId
+    const domainStore = { findById: jest.fn(async (_codename: string, id: string) => ({ id, version: 1, fields: {} })) }
+    ;(createMmoommDomainStore as jest.Mock).mockReset().mockReturnValue(domainStore)
+    ;(ensureMmoommStarterShip as jest.Mock).mockReset().mockResolvedValue({
+        id: starterShipId,
+        version: 1,
+        fields: { OwnerUserId: userId, WorldId: resolvedWorldId }
+    })
     executor.query
         .mockResolvedValueOnce([{ id: applicationId, schemaName, workspacesEnabled: false, settings: { runtimePolicy: 'verified' } }])
         .mockResolvedValueOnce([{ widgetId, config: widgetConfig }])
@@ -141,7 +165,7 @@ const createRoomOptionsFixture = async (
     getActiveModuleByCodename.mockImplementation(async ({ moduleRole }) => (moduleRole === 'widget' ? widgetModule : serverModule) as never)
     const serverModuleCall = jest.spyOn(RuntimeModulesService.prototype, 'callInternalServerMethod').mockResolvedValue(serverRoomOptions)
 
-    const options = loadRoomOptionsFromApplicationSchema(executor, {
+    const loadOptions = {
         applicationId,
         accessMode,
         moduleCodename: 'mmoomm-flight-widget',
@@ -162,9 +186,22 @@ const createRoomOptionsFixture = async (
                   }
                 : null,
         productAdapterRegistry: createAdapterRegistry()
-    })
+    }
+    if (params.clientRoomPartitionId) Object.assign(loadOptions, { roomPartitionId: params.clientRoomPartitionId })
+    const options = loadRoomOptionsFromApplicationSchema(executor, loadOptions)
 
-    return { options, query, widgetConfig, serverRoomOptions, serverModuleCall, checksum }
+    return {
+        options,
+        query,
+        executor,
+        txExecutor,
+        domainStore,
+        resolvedWorldId,
+        widgetConfig,
+        serverRoomOptions,
+        serverModuleCall,
+        checksum
+    }
 }
 
 describe('loadRoomOptionsFromApplicationSchema', () => {
@@ -179,6 +216,7 @@ describe('loadRoomOptionsFromApplicationSchema', () => {
         expect(options).toMatchObject({
             accessMode: 'member',
             applicationId,
+            roomPartitionId: starterWorldId,
             publicationId: null,
             workspaceId,
             objectCollectionId: 'world-alpha',
@@ -229,6 +267,48 @@ describe('loadRoomOptionsFromApplicationSchema', () => {
                 args: [expect.objectContaining({ scene })]
             })
         )
+        expect(fixture.executor.transaction).toHaveBeenCalledTimes(1)
+        expect(createMmoommDomainStore).toHaveBeenCalledWith({
+            executor: fixture.txExecutor,
+            schemaName,
+            workspaceId,
+            workspacesEnabled: false,
+            actorId: userId
+        })
+        expect(ensureMmoommStarterShip).toHaveBeenCalledWith(fixture.domainStore, {
+            applicationId,
+            actorId: userId,
+            workspaceId
+        })
+        expect(fixture.domainStore.findById).toHaveBeenCalledWith('GameWorld', starterWorldId, false)
+    })
+
+    it('includes the persisted starter ship world in the opaque scope identity', async () => {
+        const first = await createRoomOptionsFixture()
+        const firstOptions = await first.options
+        const second = await createRoomOptionsFixture({ resolvedWorldId: alternateWorldId })
+        const secondOptions = await second.options
+
+        expect(firstOptions.roomPartitionId).toBe(starterWorldId)
+        expect(secondOptions.roomPartitionId).toBe(alternateWorldId)
+        expect(secondOptions.scopeId).not.toBe(firstOptions.scopeId)
+    })
+
+    it('ignores a request-supplied partition and uses the starter ship persisted world', async () => {
+        const fixture = await createRoomOptionsFixture({ clientRoomPartitionId: alternateWorldId })
+        const options = await fixture.options
+
+        expect(options.roomPartitionId).toBe(starterWorldId)
+        expect(options.scopeId).not.toContain(alternateWorldId)
+        expect(ensureMmoommStarterShip).toHaveBeenCalledTimes(1)
+    })
+
+    it('fails matchmaking closed when starter ship bootstrap cannot produce a persisted world', async () => {
+        const fixture = await createRoomOptionsFixture()
+        const failure = Object.assign(new Error('MMOOMM default world is unavailable'), { statusCode: 409 })
+        ;(ensureMmoommStarterShip as jest.Mock).mockRejectedValueOnce(failure)
+
+        await expect(fixture.options).rejects.toBe(failure)
     })
 
     it('binds public room options to the exact active publication', async () => {

@@ -3,6 +3,7 @@ import type { RateLimitRequestHandler } from 'express-rate-limit'
 import type { DbExecutor } from '../../../utils'
 import { asyncHandler } from '../../shared'
 import { createMetahubsController } from '../controllers/metahubsController'
+import { createMetahubSourceDependenciesController } from '../controllers/metahubSourceDependenciesController'
 import type { PlayCanvasRuntimeManifestMetadataNormalizer } from '../../playcanvas-projects/services/playCanvasRuntimeManifestMetadata'
 import { createSnapshotImportJsonBodyParser } from '../../shared/routeScopedJsonBodyParsers'
 
@@ -18,6 +19,7 @@ export function createMetahubsRoutes(
     router.use(ensureAuth)
 
     const ctrl = createMetahubsController(getDbExecutor, normalizeRuntimeManifestMetadata)
+    const sourceDependencies = createMetahubSourceDependenciesController(getDbExecutor)
     const snapshotImportBodyParser = createSnapshotImportJsonBodyParser()
 
     // Codename defaults (no metahub membership needed)
@@ -31,6 +33,13 @@ export function createMetahubsRoutes(
 
     // Board summary
     router.get('/metahub/:metahubId/board/summary', readLimiter, asyncHandler(ctrl.boardSummary))
+
+    // Published metahub composition dependencies
+    router.get('/metahub/:metahubId/sources', readLimiter, asyncHandler(sourceDependencies.list))
+    router.post('/metahub/:metahubId/sources', writeLimiter, asyncHandler(sourceDependencies.add))
+    router.post('/metahub/:metahubId/sources/:dependencyId/preview-update', writeLimiter, asyncHandler(sourceDependencies.previewUpdate))
+    router.patch('/metahub/:metahubId/sources/:dependencyId', writeLimiter, asyncHandler(sourceDependencies.update))
+    router.delete('/metahub/:metahubId/sources/:dependencyId', writeLimiter, asyncHandler(sourceDependencies.remove))
 
     // Create metahub
     router.post('/metahubs', writeLimiter, asyncHandler(ctrl.create))

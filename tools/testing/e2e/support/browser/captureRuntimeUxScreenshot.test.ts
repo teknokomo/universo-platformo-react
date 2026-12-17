@@ -22,12 +22,12 @@ describe('runtime UX screenshot filenames', () => {
     it('creates portable deterministic names with locale, theme and viewport', () => {
         assert.equal(
             runtimeUxScreenshotFilename({
-                label: 'MMOOMM Space / Runtime',
+                label: 'MMOOMM Space / PlayCanvas Runtime',
                 locale: 'ru',
                 theme: 'dark',
                 viewport: { width: 390, height: 844 }
             }),
-            'mmoomm-space-runtime-ru-dark-390x844'
+            'mmoomm-space-playcanvas-runtime-ru-dark-390x844'
         )
     })
 

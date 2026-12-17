@@ -14,15 +14,14 @@ import {
     updateLayout,
     updateMetahub
 } from '../backend/api-session.mjs'
-import { expectLocatorsDoNotOverlap, expectNoPageHorizontalOverflow, expectRuntimeUxViewportMatrix } from '../browser/runtimeUx'
+import { expectNoPageHorizontalOverflow, expectRuntimeUxViewportMatrix } from '../browser/runtimeUx'
 import { resolvePathInsideRepository } from '../fixtureOutputPath'
 import {
     authorMmoommNativeSceneScriptBindingsThroughEditorAndExpectReload,
     authorMmoommScriptAssetsThroughEditor
 } from '../mmoommPlaycanvasScriptAuthoring'
 import { exportMetahubSnapshotThroughBrowser } from '../mmoommPlaycanvasSceneAuthoring'
-import { expectMmoommRuntimeReady, expectMmoommVisualLinkupLabRuntimeReady } from '../mmoommRuntimeProof'
-import type { MmoommRuntimeProofOptions } from '../mmoommRuntimeProof'
+import { expectMmoommCanvasPainted } from '../mmoommRuntimeProof.canvas'
 import { expectPlayCanvasEditorIframeLoaded } from '../playcanvasEditorAuthoring'
 import { assertMmoommSceneScriptBindingsProjection } from '../mmoomm-app-export/mmoommShadowBindings'
 import {
@@ -70,8 +69,10 @@ import {
     saveSerializedPlayCanvasEditorSceneThroughCompatibilityRest
 } from '../playcanvasEditorAuthoring'
 import { createMmoommShadowScreenshotCapture } from './capture-screenshots'
+import { completeMmoommFirstFlight } from '../mmoommFirstFlight'
 import type { RuntimeUxScreenshotEvidence } from '../browser/captureRuntimeUxScreenshot'
 import { assertPlanExport } from './export-contract'
+import { createDomainObjectsThroughBrowser, seedDomainRowsThroughApi } from './domain-authoring'
 import { validateMmoommShadowPlan } from './plan-validation'
 import { assertShadowPrimitiveCompatibility } from './primitive-contract'
 import { MmoommShadowStepContext, type MmoommShadowRunResult } from './step-context'
@@ -127,37 +128,41 @@ const operationBehavior = (plan: MmoommShadowPlan) =>
 
 const localizedSnapshotText = (value: LocalizedText) => updateLocalizedContentLocale(createLocalizedContent('en', value.en), 'ru', value.ru)
 
-const runtimeProofOptions = (plan: MmoommShadowPlan, projectCodename: string, visualLab = false): MmoommRuntimeProofOptions => {
-    const widget = paramsFor(stepByType(plan, 'configureRuntimeLayout'), 'configureRuntimeLayout').widgets.find(
-        (candidate) => candidate.projectCodename === projectCodename
-    )
-    if (!widget) throw new Error(`Runtime verification project ${projectCodename} has no planned canvas widget`)
-    const layout = paramsFor(stepByType(plan, 'createLayouts'), 'createLayouts').scopedLayouts.find(
-        (candidate) => candidate.key === widget.layoutKey
-    )
-    const section = paramsFor(stepByType(plan, 'createObjectCollections'), 'createObjectCollections').objects.find(
-        (candidate) => candidate.codename === layout?.scopeObjectCodename
-    )
-    if (!section) throw new Error(`Runtime widget ${widget.layoutKey} has no planned navigation section`)
-    const welcomePage = paramsFor(stepByType(plan, 'authorWelcomePage'), 'authorWelcomePage')
-    const welcome = paramsFor(stepByType(plan, 'configureRuntimeLayout'), 'configureRuntimeLayout').welcome
-    const objects = paramsFor(stepByType(plan, 'createObjectCollections'), 'createObjectCollections').objects
-    return {
-        welcomePageCodename: welcomePage.codename,
-        welcomePageHeading: welcomePage.text,
-        overviewTitle: welcome.title,
-        welcomeSectionName: welcomePage.name,
-        // This plan authors native PlayCanvas scripts and server realtime modules,
-        // not a client ExtensionModule runtime execution surface.
-        expectClientRuntimeModule: false,
-        ...(visualLab ? { visualLabSectionName: section.name } : { spaceSectionName: section.name }),
-        hiddenNavigationObjectNames: objects.filter((object) => object.showInMenu !== true).map((object) => object.name),
-        navigationItems: [
-            { label: welcomePage.name, family: 'home' },
-            ...objects
-                .filter((object) => object.showInMenu === true)
-                .map((object) => ({ label: object.name, family: object.menuIcon ?? 'apps' }))
-        ]
+const expectPersistedScenePreservesProductPayload = (actual: unknown, expected: Record<string, unknown>, label: string): void => {
+    expect(actual, `${label} must persist a scene payload`).toBeTruthy()
+    expect(Array.isArray(actual), `${label} scene payload must be an object`).toBe(false)
+    expect(typeof actual, `${label} scene payload must be an object`).toBe('object')
+
+    const actualPayload = actual as Record<string, unknown>
+    expect(actualPayload, `${label} must preserve all product-authored top-level fields`).toMatchObject({
+        ...expected,
+        entities: expect.any(Array)
+    })
+
+    const expectedEntities = Array.isArray(expected.entities) ? expected.entities : []
+    const actualEntities = Array.isArray(actualPayload.entities) ? actualPayload.entities : []
+    const entityId = (entity: unknown): string | null => {
+        if (!entity || typeof entity !== 'object' || Array.isArray(entity)) return null
+        const id = (entity as Record<string, unknown>).id
+        return typeof id === 'string' && id.length > 0 ? id : null
+    }
+    const expectedIds = expectedEntities.map(entityId)
+    const actualIds = actualEntities.map(entityId)
+    expect(
+        expectedIds.every((id): id is string => id !== null),
+        `${label} product scene entity IDs must be valid`
+    ).toBe(true)
+    expect(
+        actualIds.every((id): id is string => id !== null),
+        `${label} persisted scene entity IDs must be valid`
+    ).toBe(true)
+    expect([...actualIds].sort(), `${label} must preserve the exact product scene entity set`).toEqual([...expectedIds].sort())
+
+    for (const expectedEntity of expectedEntities) {
+        const id = entityId(expectedEntity)
+        if (!id) continue
+        const persistedEntity = actualEntities.find((candidate) => entityId(candidate) === id)
+        expect(persistedEntity, `${label} must preserve product entity ${id}`).toMatchObject(expectedEntity as Record<string, unknown>)
     }
 }
 
@@ -214,7 +219,11 @@ const runAuthorScene = async (options: RunMmoommShadowPlanOptions, context: Mmoo
             const persisted = (await readPlayCanvasEditorCompatibilityScene(editorPage, config, sceneId)) as {
                 item?: { payload?: unknown }
             }
-            expect(persisted.item?.payload, `${project.name.en}/${scene.codename} base payload must persist exactly`).toEqual(scene.payload)
+            expectPersistedScenePreservesProductPayload(
+                persisted.item?.payload,
+                scene.payload,
+                `${project.name.en}/${scene.codename} base payload`
+            )
             const scenesResponse = await apiGet(api, `/api/v1/metahub/${metahubId}/playcanvas/projects/${projectId}/scenes`)
             const scenesPayload = await requireOkJson<{
                 items?: Array<{ id?: string; codename?: unknown; displayName?: unknown }>
@@ -256,7 +265,11 @@ const runAuthorScripts = async (
         await expectFullscreenEditorProject(editorPage, metahubId, projectId, `${project.name.en} script Editor`)
         await authorMmoommScriptAssetsThroughEditor(
             editorPage,
-            params.scripts.map((script) => ({ filename: path.basename(script.source.file), source: script.source.text }))
+            params.scripts.map((script) => ({
+                filename: path.basename(script.source.file),
+                scriptName: script.scriptName,
+                source: script.source.text
+            }))
         )
     } finally {
         await editorPage.close()
@@ -267,8 +280,9 @@ const runAuthorScripts = async (
         const matches = (payload.items ?? []).filter((asset) => asset.scriptName === script.scriptName)
         if (matches.length !== 1) throw new Error(`Expected one durable script asset for ${script.scriptName}, received ${matches.length}`)
         const asset = matches[0]
-        if (asset.parseStatus && !['ready', 'parsed', 'valid'].includes(asset.parseStatus))
-            throw new Error(`Script ${script.scriptName} did not parse successfully`)
+        if (!asset.parseStatus || !['ready', 'parsed', 'valid'].includes(asset.parseStatus)) {
+            throw new Error(`Script ${script.scriptName} has a missing or unsuccessful parse status: ${asset.parseStatus ?? '(missing)'}`)
+        }
         context.setScriptAsset(script.scriptName, {
             id: requireString(asset.id, `Script ${script.scriptName}`),
             scriptName: script.scriptName
@@ -431,12 +445,48 @@ const runVerifyRuntime = async (
     if (!mainProject || !labProject) throw new Error('Shadow runtime proof requires planned main and script-free projects')
     const mainProjectName = projectDefinitions(plan).find((project) => project.codename === mainProject.projectCodename)!.name.en
     const labProjectName = projectDefinitions(plan).find((project) => project.codename === labProject.projectCodename)!.name.en
+    const runtimeLayoutsResponse = await apiGet(api, `/api/v1/applications/${applicationId}/layouts?limit=100&offset=0`)
+    const runtimeLayoutsPayload = await requireOkJson<{
+        items?: Array<{
+            templateKey?: string
+            scopeEntityId?: string | null
+            isDefault?: boolean
+            config?: { runtimeManifest?: { projectId?: string; sceneId?: string | null; checksum?: string } }
+        }>
+    }>(runtimeLayoutsResponse, 'Reading PlayCanvas application layouts')
+    const runtimeLayouts = runtimeLayoutsPayload.items ?? []
+    const primaryManifest = context.requireManifest(mainProject.projectCodename)
+    const defaultPlayCanvasLayout = runtimeLayouts.find(
+        (layout) => layout.templateKey === 'playcanvas' && (layout.scopeEntityId ?? null) === null && layout.isDefault === true
+    )
+    if (!defaultPlayCanvasLayout) throw new Error('The generated MMOOMM application must default to its full-window PlayCanvas template')
+    const primaryBinding = defaultPlayCanvasLayout.config?.runtimeManifest
+    if (
+        primaryBinding?.projectId !== primaryManifest.projectId ||
+        primaryBinding.sceneId !== (primaryManifest.sceneId ?? null) ||
+        primaryBinding.checksum !== primaryManifest.checksum
+    ) {
+        throw new Error('The default PlayCanvas application layout must pin the primary MMOOMM published scene')
+    }
+    const labManifest = context.requireManifest(labProject.projectCodename)
+    const labLayout = runtimeLayouts.find((layout) => {
+        const binding = layout.config?.runtimeManifest
+        return (
+            layout.templateKey === 'playcanvas' &&
+            typeof layout.scopeEntityId === 'string' &&
+            layout.isDefault === true &&
+            binding?.projectId === labManifest.projectId &&
+            binding.sceneId === (labManifest.sceneId ?? null) &&
+            binding.checksum === labManifest.checksum
+        )
+    })
+    if (!labLayout?.scopeEntityId) throw new Error('The script-free Visual Linkup Lab must have its own PlayCanvas application layout')
     const screenshots: RuntimeUxScreenshotEvidence[] = []
     const captureMainScreenshot = createMmoommShadowScreenshotCapture({
         page,
         testInfo,
         runId: context.runId,
-        label: 'mmoomm-space-runtime',
+        label: 'mmoomm-space-playcanvas-runtime',
         locale: 'en',
         theme: 'light'
     })
@@ -444,46 +494,50 @@ const runVerifyRuntime = async (
         page,
         testInfo,
         runId: context.runId,
-        label: 'mmoomm-visual-lab-runtime',
+        label: 'mmoomm-visual-lab-playcanvas-runtime',
         locale: 'en',
         theme: 'light'
     })
-    await expectMmoommRuntimeReady(page, applicationId, {
-        label: `${mainProjectName} shadow runtime proof`,
-        checkViewportMatrix: false,
-        ...runtimeProofOptions(plan, mainProject.projectCodename)
-    })
+    await page.goto(`/a/${applicationId}?locale=en&themeVariant=light`)
+    const mainRuntime = page.locator('[data-playcanvas-runtime]')
+    await completeMmoommFirstFlight(page, `${mainProjectName} shadow runtime`)
     await expectRuntimeUxViewportMatrix(page, `${mainProjectName} shadow runtime plan viewports`, {
         viewports: params.viewports,
         beforeEachViewport: async () => {
-            await expect(page.getByTestId('playcanvas-canvas-widget')).toBeVisible()
-            await expect(page.getByTestId('playcanvas-canvas')).toBeVisible()
-            await expectLocatorsDoNotOverlap(
-                page.getByTestId('playcanvas-widget-title'),
-                page.getByTestId('playcanvas-realtime-status'),
-                `${mainProjectName} runtime header`
-            )
+            await expect(mainRuntime, `${mainProjectName} must render through the PlayCanvas application template`).toBeVisible()
+            await expect(
+                page.locator('[class^="Mui"], [class*=" Mui"]'),
+                'The published MMOOMM runtime must not render MUI surfaces'
+            ).toHaveCount(0)
+            const gameUi = mainRuntime.locator('[data-product-ui="mmoomm"] .mmoomm-browser-ui')
+            await expect(gameUi).toBeVisible()
+            await expect(gameUi.locator('.pcui-button').first()).toBeVisible()
+            await expect(mainRuntime.locator('canvas')).toHaveAttribute('data-local-ship-id-assigned', 'true')
+            await expect(mainRuntime.getByText('Realtime connected', { exact: true })).toBeVisible()
+            await expectMmoommCanvasPainted(page, mainRuntime.locator('canvas'))
             await expectNoPageHorizontalOverflow(page, `${mainProjectName} shadow runtime plan viewport`)
         },
         afterEachViewport: async (viewport) => {
             screenshots.push(await captureMainScreenshot(viewport))
         }
     })
-    await expectMmoommVisualLinkupLabRuntimeReady(page, applicationId, {
-        label: `${labProjectName} shadow script-free runtime proof`,
-        checkViewportMatrix: false,
-        ...runtimeProofOptions(plan, labProject.projectCodename, true)
+    const labQuery = new URLSearchParams({
+        targetKind: 'object',
+        entityTypeId: labLayout.scopeEntityId,
+        locale: 'en',
+        themeVariant: 'light'
     })
+    await page.goto(`/a/${applicationId}?${labQuery.toString()}`)
+    const labRuntime = page.locator('[data-playcanvas-runtime]')
     await expectRuntimeUxViewportMatrix(page, `${labProjectName} shadow script-free plan viewports`, {
         viewports: params.viewports,
         beforeEachViewport: async () => {
-            await expect(page.getByTestId('playcanvas-canvas-widget')).toBeVisible()
-            await expect(page.getByTestId('playcanvas-canvas')).toBeVisible()
-            await expectLocatorsDoNotOverlap(
-                page.getByTestId('playcanvas-widget-title'),
-                page.getByTestId('playcanvas-runtime-mode-status'),
-                `${labProjectName} runtime header`
-            )
+            await expect(labRuntime, `${labProjectName} must render through the PlayCanvas application template`).toBeVisible()
+            await expect(
+                page.locator('[class^="Mui"], [class*=" Mui"]'),
+                'The published MMOOMM runtime must not render MUI surfaces'
+            ).toHaveCount(0)
+            await expectMmoommCanvasPainted(page, labRuntime.locator('canvas'))
             await expectNoPageHorizontalOverflow(page, `${labProjectName} shadow script-free plan viewport`)
         },
         afterEachViewport: async (viewport) => {
@@ -497,6 +551,7 @@ const runVerifyRuntime = async (
                 {
                     applicationId,
                     scopedLayoutCount: synchronizedScoped.length,
+                    runtimeTemplate: 'playcanvas',
                     projects: params.projects,
                     viewports: params.viewports,
                     screenshots
@@ -561,7 +616,8 @@ const runExportSnapshot = async (
     })
 }
 
-const executeStep = async (
+/** Executes one already-validated step; exported for focused dispatcher coverage. */
+export const executeStep = async (
     options: RunMmoommShadowPlanOptions,
     context: MmoommShadowStepContext,
     step: MmoommShadowPlanStep
@@ -721,11 +777,17 @@ const executeStep = async (
             context.setAsteroidId(context.requireMiningObjectId(params.object.codename))
             return
         }
+        case 'createDomainObjects':
+            await createDomainObjectsThroughBrowser(page, api, metahubId, paramsFor(step, 'createDomainObjects').objects)
+            return
         case 'seedAsteroidRows': {
             const params = paramsFor(step, 'seedAsteroidRows')
             await seedAsteroidRowsThroughApi(api, metahubId, context.requireMiningObjectId(params.objectCodename), params.rows)
             return
         }
+        case 'seedDomainRows':
+            await seedDomainRowsThroughApi(api, metahubId, paramsFor(step, 'seedDomainRows').rows)
+            return
         case 'authorScripts':
             return runAuthorScripts(options, context, step)
         case 'bindSceneScripts':
@@ -753,13 +815,21 @@ const executeStep = async (
         case 'publishAndCreateApplication': {
             const params = paramsFor(step, 'publishAndCreateApplication')
             const layouts = paramsFor(stepByType(options.plan, 'createLayouts'), 'createLayouts')
+            const runtimeWidgets = paramsFor(stepByType(options.plan, 'configureRuntimeLayout'), 'configureRuntimeLayout').widgets
+            const runtimeBindings = runtimeWidgets.map((widget) => ({
+                projectCodename: widget.projectCodename,
+                title: widget.title,
+                manifest: context.requireManifest(widget.projectCodename),
+                isPrimary: Boolean(widget.realtimeServerModuleCodename)
+            }))
             const ids = await createPublishedRuntimeBeforeExport(
                 page,
                 api,
                 metahubId,
                 layouts.scopedLayouts.map((layout) => context.requireLayoutId(layout.key)),
                 options.testInfo,
-                params
+                params,
+                runtimeBindings
             )
             context.setPublishedRuntime(ids)
             return

@@ -121,7 +121,7 @@ describe('public Messenger runtime controller', () => {
             aliasRoutingMode: 'direct',
             installedReleaseMetadata: {
                 kind: 'application_release_installation',
-                bundleVersion: 1,
+                bundleVersion: 2,
                 sourceKind: 'publication',
                 snapshotHash: 'a'.repeat(64),
                 publicationId: '0190a9b5-3cde-7abc-8def-0123456789ac',

@@ -61,5 +61,14 @@ export const APPLICATION_TEMPLATE_REGISTRY: Readonly<Record<ApplicationTemplateK
         seedPolicyKey: 'messenger-app',
         hostCapabilities: [...APPLICATION_TEMPLATE_HOST_CAPABILITIES],
         semanticRegions: ['header', 'main', 'footer']
+    },
+    playcanvas: {
+        key: 'playcanvas',
+        displayNameKey: 'templates.playcanvas.name',
+        descriptionKey: 'templates.playcanvas.description',
+        supportsDashboardWidgets: false,
+        seedPolicyKey: 'playcanvas',
+        hostCapabilities: [...APPLICATION_TEMPLATE_HOST_CAPABILITIES],
+        semanticRegions: ['main']
     }
 }

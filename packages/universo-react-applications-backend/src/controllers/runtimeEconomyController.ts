@@ -10,6 +10,8 @@ import {
 } from '../shared/runtimeHelpers'
 import type { ProductRuntimeAdapterRegistry } from '../realtime/productRuntimeAdapterRegistry'
 import { dispatchRuntimeLifecycleAfterCommit } from '../services/runtimeLifecycleDispatch'
+import { createMmoommDomainStore } from '../persistence/runtimeMmoommDomainStore'
+import { hasCompletedMmoommStartSelection } from '../services/runtimeMmoommOnboardingState'
 import {
     createRuntimeEconomyService,
     fingerprintEconomyTradeBody,
@@ -20,7 +22,7 @@ import {
     purgeEconomyIdempotencyFailSoft,
     type EconomyTradeKind
 } from '../services/runtimeEconomyService'
-import { resolveRuntimeEconomyPolicy } from '../services/runtimeEconomyPolicySelection'
+import { resolveRuntimeEconomyPolicy, resolveRuntimeEconomyPolicySelection } from '../services/runtimeEconomyPolicySelection'
 
 /**
  * Runtime economy controller (MMOOMM plan B6), extended with the mining routes
@@ -84,10 +86,28 @@ const respondUnexpectedFailure = (res: Response, error: unknown): void => {
 
 export function createRuntimeEconomyController(getDbExecutor: () => DbExecutor) {
     const query = createQueryHelper(getDbExecutor)
-    const createServiceForRequest = async (req: Request, ctx: RuntimeSchemaContext) => {
+    const createServiceForRequest = async (req: Request, ctx: RuntimeSchemaContext, includePilotSkillEffectsPolicy = false) => {
         const registry = req.app.locals.productRuntimeAdapterRegistry as ProductRuntimeAdapterRegistry | undefined
-        const economyPolicy = await resolveRuntimeEconomyPolicy(ctx.manager, ctx.schemaName, registry)
-        return createRuntimeEconomyService({ getDbExecutor, query, economyPolicy })
+        const policySelection = includePilotSkillEffectsPolicy
+            ? await resolveRuntimeEconomyPolicySelection(ctx.manager, ctx.schemaName, registry)
+            : { economyPolicy: await resolveRuntimeEconomyPolicy(ctx.manager, ctx.schemaName, registry) }
+        return createRuntimeEconomyService({
+            getDbExecutor,
+            query,
+            economyPolicy: policySelection.economyPolicy,
+            shouldBootstrapStarterGrant: async (executor, currentCtx) => {
+                const onboardingStore = createMmoommDomainStore({
+                    executor,
+                    schemaName: currentCtx.schemaName,
+                    workspaceId: currentCtx.currentWorkspaceId,
+                    workspacesEnabled: currentCtx.workspacesEnabled,
+                    actorId: currentCtx.userId
+                })
+                const profile = await onboardingStore.findByField('MmoommPlayerProfile', 'OwnerUserId', currentCtx.userId, false)
+                return hasCompletedMmoommStartSelection(profile, currentCtx.userId)
+            },
+            ...(policySelection.pilotSkillEffectsPolicy ? { pilotSkillEffectsPolicy: policySelection.pilotSkillEffectsPolicy } : {})
+        })
     }
 
     const getSummary = async (req: Request, res: Response) => {
@@ -234,7 +254,7 @@ export function createRuntimeEconomyController(getDbExecutor: () => DbExecutor) 
                 : undefined
 
         try {
-            const service = await createServiceForRequest(req, ctx)
+            const service = await createServiceForRequest(req, ctx, true)
             if (idempotency) await purgeEconomyIdempotencyFailSoft(ctx.manager)
             const outcome = await service.executeMiningFire(ctx, applicationId, parsedBody.data, idempotency)
             if (outcome.kind === 'replayed') {

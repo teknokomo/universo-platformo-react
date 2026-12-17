@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { NextFunction, Request, Response } from 'express'
 import type { DbExecutor } from '@universo-react/utils'
 import type { RateLimitRequestHandler } from 'express-rate-limit'
@@ -17,10 +18,6 @@ const vlcText = (content: string, primary = 'en'): LocalizedTextFixture => ({
     locales: {
         [primary]: { content, version: 1, isActive: true, createdAt: '1970-01-01T00:00:00.000Z', updatedAt: '1970-01-01T00:00:00.000Z' }
     }
-})
-
-const entityPresentation = (name: string) => ({
-    name: vlcText(name)
 })
 
 const mockEntityPresentationEmpty = { name: vlcText('Unnamed') } as const
@@ -114,21 +111,11 @@ const mockKnex = {
     }
 }
 
-type MockKnexDbExecutorView = {
-    query: (sql: string, parameters?: unknown[]) => Promise<unknown[]>
-    transaction: (callback: (executor: unknown) => Promise<unknown>) => Promise<unknown>
-    isReleased: () => boolean
-}
-const mockKnexExecutor: MockKnexDbExecutorView = {
-    query: jest.fn(async () => []),
-    transaction: mockKnex.transaction,
-    isReleased: () => false
-}
-
 const mockEnsureApplicationAccess = jest.fn()
 const mockFindApplicationCopySource = jest.fn()
 const mockFindFirstConnectorByApplicationId = jest.fn()
 const mockFindFirstConnectorPublicationLinkByConnectorId = jest.fn()
+const mockListApplicationConnectorPublicationLinks = jest.fn()
 const mockUpdateConnectorPublicationSchemaOptions = jest.fn()
 const mockUpdateApplicationSyncFields = jest.fn()
 const mockAcquireAdvisoryLock = jest.fn()
@@ -194,6 +181,7 @@ jest.mock('../../persistence/connectorsStore', () => ({
     __esModule: true,
     findFirstConnectorByApplicationId: (...args: unknown[]) => mockFindFirstConnectorByApplicationId(...args),
     findFirstConnectorPublicationLinkByConnectorId: (...args: unknown[]) => mockFindFirstConnectorPublicationLinkByConnectorId(...args),
+    listApplicationConnectorPublicationLinks: (...args: unknown[]) => mockListApplicationConnectorPublicationLinks(...args),
     updateConnectorPublicationSchemaOptions: (...args: unknown[]) => mockUpdateConnectorPublicationSchemaOptions(...args)
 }))
 
@@ -209,11 +197,12 @@ jest.mock('../../services/ConnectorSyncTouchStore', () => ({
 
 import { createApplicationSyncRoutes, toStructuralSchemaSnapshot } from '../../routes/applicationSyncRoutes'
 import * as syncLayoutPersistenceModule from '../../routes/sync/syncLayoutPersistence'
+import { composePublishedApplicationPublications } from '../../routes/sync/syncPublicationComposition'
 import { calculateSchemaDiff, createDDLServices } from '@universo-react/schema-ddl'
 import {
     calculateApplicationReleaseChecksum,
     calculateCanonicalApplicationReleaseSnapshotHash,
-    createApplicationReleaseBundle,
+    createApplicationReleaseBundle as createRawApplicationReleaseBundle,
     resolveApplicationReleaseSnapshotHash
 } from '../../services/applicationReleaseBundle'
 
@@ -262,50 +251,131 @@ describe('applicationSyncRoutes', () => {
         physicalTableName: 'products',
         physicalTableEnabled: true
     }
-    const baseSyncContext = {
-        publicationId: 'publication-1',
-        publicationVersionId: 'publication-version-1',
-        snapshotHash: calculateCanonicalApplicationReleaseSnapshotHash(
-            {
-                versionEnvelope: {
-                    structureVersion: '0.1.0',
-                    templateVersion: null,
-                    snapshotFormatVersion: 1 as const
-                },
-                entities: {
-                    'object-products': baseCatalogEntity
-                },
-                elements: {},
-                layouts: []
-            },
-            'publication'
-        ),
-        snapshot: {
-            versionEnvelope: {
-                structureVersion: '0.1.0',
-                templateVersion: null,
-                snapshotFormatVersion: 1 as const
-            },
-            entities: {
-                'object-products': baseCatalogEntity
-            },
-            elements: {},
-            layouts: []
+    const baseConnectorId = '019c4f00-0000-7000-8000-000000000002'
+    const baseLinkId = '019c4f00-0000-7000-8000-000000000003'
+    const basePublicationId = '019c4f00-0000-7000-8000-000000000004'
+    const basePublicationVersionId = '019c4f00-0000-7000-8000-000000000005'
+    const uuidV7For = (label: string): string => {
+        const bytes = Buffer.alloc(16)
+        Buffer.from('019c4f000000', 'hex').copy(bytes, 0)
+        createHash('sha256').update(label).digest().subarray(0, 10).copy(bytes, 6)
+        bytes[6] = (bytes[6]! & 0x0f) | 0x70
+        bytes[8] = (bytes[8]! & 0x3f) | 0x80
+        const hex = bytes.toString('hex')
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+    }
+    const baseSourceGraph = {
+        schemaVersion: 1 as const,
+        sourceId: '019c4f00-0000-7000-8000-000000000001',
+        namespace: 'main-metahub',
+        owner: { kind: 'user' as const, id: '019c4f00-0000-4000-8000-000000000006' },
+        dependencies: []
+    }
+    const baseSnapshot = {
+        versionEnvelope: {
+            structureVersion: '0.1.0',
+            templateVersion: null,
+            snapshotFormatVersion: 1 as const
         },
+        metahubId: baseSourceGraph.sourceId,
+        sourceGraph: baseSourceGraph,
+        entities: {
+            'object-products': baseCatalogEntity
+        },
+        elements: {},
+        layouts: []
+    }
+    const baseSyncContext = {
+        publicationId: basePublicationId,
+        publicationVersionId: basePublicationVersionId,
+        publicationVersionNumber: 1,
+        snapshotHash: calculateCanonicalApplicationReleaseSnapshotHash(baseSnapshot, 'publication'),
+        snapshot: baseSnapshot,
         entities: [baseCatalogEntity],
-        publicationSnapshot: {
-            versionEnvelope: {
-                structureVersion: '0.1.0',
-                templateVersion: null,
-                snapshotFormatVersion: 1 as const
-            },
-            entities: {
-                'object-products': baseCatalogEntity
-            },
-            elements: {},
-            layouts: []
+        publicationSnapshot: baseSnapshot
+    }
+    const syncContextForPublication = (publicationId: string, publicationVersionId: string, namespace: string) => {
+        const sourceId = uuidV7For(`source-${publicationId}`)
+        const snapshot = {
+            ...baseSnapshot,
+            metahubId: sourceId,
+            sourceGraph: { ...baseSourceGraph, sourceId, namespace }
+        }
+        return {
+            ...baseSyncContext,
+            publicationId,
+            publicationVersionId,
+            snapshotHash: calculateCanonicalApplicationReleaseSnapshotHash(snapshot, 'publication'),
+            snapshot,
+            publicationSnapshot: snapshot
         }
     }
+    const buildSyncRequestBody = (
+        syncContext: Parameters<typeof composePublishedApplicationPublications>[0][number]['syncContext'] = baseSyncContext,
+        overrides: Record<string, unknown> = {}
+    ) => ({
+        confirmDestructive: false,
+        expectedSourceCompositionLock: composePublishedApplicationPublications([
+            {
+                connectorId: baseConnectorId,
+                connectorSortOrder: 0,
+                connectorPublicationLinkId: baseLinkId,
+                connectorPublicationLinkVersion: 1,
+                publicationSortOrder: 0,
+                syncContext
+            }
+        ]).sourceLock,
+        expectedApplicationVersion: 1,
+        ...overrides
+    })
+    it('scopes publication entity identity by kind and codename', () => {
+        const sourceFor = (id: string, kind: string) => {
+            const sourceId = uuidV7For(`source-${id}`)
+            const entity = {
+                ...baseCatalogEntity,
+                id,
+                codename: 'Main',
+                kind,
+                physicalTableEnabled: false
+            }
+            const snapshot = {
+                ...baseSyncContext.snapshot,
+                metahubId: sourceId,
+                sourceGraph: { ...baseSourceGraph, sourceId, namespace: `main-${id}` },
+                entities: { [id]: entity }
+            }
+            const syncContext = {
+                ...baseSyncContext,
+                publicationId: uuidV7For(`publication-${id}`),
+                publicationVersionId: uuidV7For(`publication-version-${id}`),
+                snapshotHash: calculateCanonicalApplicationReleaseSnapshotHash(snapshot, 'publication'),
+                snapshot,
+                entities: [entity],
+                publicationSnapshot: snapshot
+            }
+            return {
+                connectorId: uuidV7For(`connector-${id}`),
+                connectorSortOrder: 0,
+                connectorPublicationLinkId: uuidV7For(`link-${id}`),
+                connectorPublicationLinkVersion: 1,
+                publicationSortOrder: 0,
+                syncContext
+            }
+        }
+
+        const composed = composePublishedApplicationPublications([sourceFor('hub-main', 'hub'), sourceFor('object-main', 'object')])
+        expect(composed.entities.map(({ kind, codename }) => `${kind}:${codename}`).sort()).toEqual(['hub:Main', 'object:Main'])
+        expect(() => composePublishedApplicationPublications([sourceFor('hub-main', 'hub'), sourceFor('hub-main-copy', 'hub')])).toThrow(
+            'entity identity "hub:Main"'
+        )
+    })
+    const createApplicationReleaseBundle: typeof createRawApplicationReleaseBundle = (input) =>
+        createRawApplicationReleaseBundle({
+            ...input,
+            ...(input.sourceKind === 'publication' && input.sourceCompositionLock === undefined
+                ? { sourceCompositionLock: buildSyncRequestBody().expectedSourceCompositionLock }
+                : {})
+        })
     const previousSchemaSnapshot = createApplicationReleaseBundle({
         applicationId: 'application-1',
         applicationKey: 'application-1',
@@ -315,7 +385,7 @@ describe('applicationSyncRoutes', () => {
             entities: {}
         },
         snapshotHash: calculateCanonicalApplicationReleaseSnapshotHash({ entities: {} } as never, 'publication'),
-        publicationId: 'publication-1',
+        publicationId: basePublicationId,
         publicationVersionId: 'publication-version-0'
     }).incrementalMigration.payload.schemaSnapshot
 
@@ -389,7 +459,7 @@ describe('applicationSyncRoutes', () => {
         loadPublishedApplicationSyncContext: jest.Mock,
         options: {
             ensureAuth?: (req: Request, res: Response, next: NextFunction) => void
-            requestExecutor?: unknown
+            syncExecutor?: unknown
         } = {}
     ) => {
         const app = express()
@@ -398,7 +468,7 @@ describe('applicationSyncRoutes', () => {
             '/',
             createApplicationSyncRoutes(
                 options.ensureAuth ?? ensureAuth,
-                () => (options.requestExecutor ?? (exec as unknown as DbExecutor)) as never,
+                () => (options.syncExecutor ?? (exec as unknown as DbExecutor)) as never,
                 loadPublishedApplicationSyncContext,
                 mockRateLimiter,
                 mockRateLimiter
@@ -425,25 +495,44 @@ describe('applicationSyncRoutes', () => {
         mockEnsureApplicationAccess.mockResolvedValue(undefined)
         mockFindApplicationCopySource.mockResolvedValue({
             id: 'application-1',
+            version: 1,
             schemaName: 'app_019ccefc2f7b7b3682f485cdb1312268',
             schemaSnapshot: null,
             schemaStatus: 'draft',
             installedReleaseMetadata: null
         })
-        mockFindFirstConnectorByApplicationId.mockResolvedValue({ id: 'connector-1' })
+        mockFindFirstConnectorByApplicationId.mockResolvedValue({ id: baseConnectorId })
         mockFindFirstConnectorPublicationLinkByConnectorId.mockResolvedValue({
-            id: 'link-1',
-            publicationId: 'publication-1',
+            id: baseLinkId,
+            publicationId: basePublicationId,
             schemaOptions: null
         })
+        mockListApplicationConnectorPublicationLinks.mockResolvedValue([
+            {
+                id: baseLinkId,
+                connectorId: baseConnectorId,
+                publicationId: basePublicationId,
+                connectorName: { en: 'Main connector' },
+                publicationName: { en: 'Main publication' },
+                metahubName: { en: 'Main metahub' },
+                metahubCodename: 'main-metahub',
+                activePublicationVersionId: basePublicationVersionId,
+                schemaOptions: {},
+                sortOrder: 0,
+                version: 1,
+                createdAt: new Date('2026-01-01T00:00:00.000Z'),
+                updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+                connectorSortOrder: 0
+            }
+        ])
         mockUpdateConnectorPublicationSchemaOptions.mockClear()
         mockUpdateConnectorPublicationSchemaOptions.mockResolvedValue(undefined)
         mockAcquireAdvisoryLock.mockResolvedValue(true)
         mockReleaseAdvisoryLock.mockResolvedValue(undefined)
     })
 
-    it('returns 401 before resolving a request executor when authentication has no user', async () => {
-        const requestExecutor = jest.fn(() => exec)
+    it('returns 401 before resolving the sync executor when authentication has no user', async () => {
+        const syncExecutor = jest.fn(() => exec)
         const unauthenticated = (_req: Request, _res: Response, next: NextFunction) => next()
         const app = express()
         app.use(express.json())
@@ -451,7 +540,7 @@ describe('applicationSyncRoutes', () => {
             '/',
             createApplicationSyncRoutes(
                 unauthenticated,
-                requestExecutor as unknown as () => DbExecutor,
+                syncExecutor as unknown as () => DbExecutor,
                 jest.fn(),
                 mockRateLimiter,
                 mockRateLimiter
@@ -461,63 +550,249 @@ describe('applicationSyncRoutes', () => {
 
         await request(app).get('/application/application-1/diff').expect(401)
 
-        expect(requestExecutor).not.toHaveBeenCalled()
+        expect(syncExecutor).not.toHaveBeenCalled()
         expect(mockEnsureApplicationAccess).not.toHaveBeenCalled()
     })
 
-    it('passes the request-scoped executor to authorization and publication loading', async () => {
-        const requestExecutor = { query: jest.fn() }
+    it('uses the trusted sync executor and passes the user to publication access checks', async () => {
+        const syncExecutor = { query: jest.fn() }
         const loadPublishedApplicationSyncContext = jest.fn().mockResolvedValue(null)
-        const app = buildApp(loadPublishedApplicationSyncContext, { requestExecutor })
+        const app = buildApp(loadPublishedApplicationSyncContext, { syncExecutor })
 
-        await request(app).get('/application/application-1/diff').expect(400)
+        await request(app).get('/application/application-1/diff').expect(409)
 
-        expect(mockEnsureApplicationAccess).toHaveBeenCalledWith(requestExecutor, 'user-1', 'application-1', ['owner', 'admin'])
-        expect(loadPublishedApplicationSyncContext).toHaveBeenCalledWith(requestExecutor, 'publication-1')
+        expect(mockEnsureApplicationAccess).toHaveBeenCalledWith(syncExecutor, 'user-1', 'application-1', ['owner', 'admin'])
+        expect(loadPublishedApplicationSyncContext).toHaveBeenCalledWith(
+            syncExecutor,
+            basePublicationId,
+            basePublicationVersionId,
+            'user-1'
+        )
     })
 
-    it('denies a cross-tenant application before reading its publication through the request executor', async () => {
-        const requestExecutor = { query: jest.fn() }
+    it('denies an unauthorized application before reading its publication source', async () => {
+        const syncExecutor = { query: jest.fn() }
         const loadPublishedApplicationSyncContext = jest.fn()
         const accessError = Object.assign(new Error('Access denied'), { statusCode: 403 })
         mockEnsureApplicationAccess.mockRejectedValue(accessError)
-        const app = buildApp(loadPublishedApplicationSyncContext, { requestExecutor })
+        const app = buildApp(loadPublishedApplicationSyncContext, { syncExecutor })
 
         await request(app).get('/application/application-1/diff').expect(403)
 
-        expect(mockEnsureApplicationAccess).toHaveBeenCalledWith(requestExecutor, 'user-1', 'application-1', ['owner', 'admin'])
+        expect(mockEnsureApplicationAccess).toHaveBeenCalledWith(syncExecutor, 'user-1', 'application-1', ['owner', 'admin'])
         expect(loadPublishedApplicationSyncContext).not.toHaveBeenCalled()
         expect(mockFindApplicationCopySource).not.toHaveBeenCalled()
     })
 
-    it('returns 400 on sync when the publication-owned context seam returns null', async () => {
+    it('returns 409 on sync when the publication-owned context seam returns null', async () => {
         const loadPublishedApplicationSyncContext = jest.fn().mockResolvedValue(null)
 
         const app = buildApp(loadPublishedApplicationSyncContext)
-        const response = await request(app).post('/application/application-1/sync').send({ confirmDestructive: false }).expect(400)
+        const response = await request(app).post('/application/application-1/sync').send(buildSyncRequestBody()).expect(409)
 
         expect(response.body).toEqual({
-            error: 'Publication sync context unavailable',
-            message: 'Linked publication must exist and have a valid active version to sync.'
+            error: 'APPLICATION_PUBLICATION_SOURCE_UNAVAILABLE',
+            code: 'APPLICATION_PUBLICATION_SOURCE_UNAVAILABLE',
+            message: 'A linked publication or one of its exact dependencies is unavailable or not accessible.'
         })
-        expect(loadPublishedApplicationSyncContext).toHaveBeenCalledWith(exec, 'publication-1')
+        expect(loadPublishedApplicationSyncContext).toHaveBeenCalledWith(exec, basePublicationId, basePublicationVersionId, 'user-1')
         expect(mockReleaseAdvisoryLock).toHaveBeenCalledTimes(1)
     })
 
-    it('returns 400 on diff when the publication-owned context seam returns null', async () => {
+    it('returns 409 on diff when the publication-owned context seam returns null', async () => {
         const loadPublishedApplicationSyncContext = jest.fn().mockResolvedValue(null)
 
         const app = buildApp(loadPublishedApplicationSyncContext)
-        const response = await request(app).get('/application/application-1/diff').expect(400)
+        const response = await request(app).get('/application/application-1/diff').expect(409)
 
         expect(response.body).toEqual({
-            error: 'Publication sync context unavailable',
-            message: 'Linked publication must exist and have a valid active version to sync.'
+            error: 'APPLICATION_PUBLICATION_SOURCE_UNAVAILABLE',
+            code: 'APPLICATION_PUBLICATION_SOURCE_UNAVAILABLE',
+            message: 'A linked publication or one of its exact dependencies is unavailable or not accessible.'
         })
-        expect(loadPublishedApplicationSyncContext).toHaveBeenCalledWith(exec, 'publication-1')
+        expect(loadPublishedApplicationSyncContext).toHaveBeenCalledWith(exec, basePublicationId, basePublicationVersionId, 'user-1')
     })
 
-    it('returns created when the application-owned route provisions a new schema successfully', async () => {
+    it('previews all direct publication sources in deterministic order with pinned versions', async () => {
+        const links = ['c', 'a', 'b'].map((key) => ({
+            id: uuidV7For(`link-${key}`),
+            connectorId: uuidV7For(`connector-${key}`),
+            publicationId: uuidV7For(`publication-${key}`),
+            connectorName: vlcText(`Connector ${key}`),
+            publicationName: vlcText(`Publication ${key}`),
+            metahubName: vlcText(`Metahub ${key}`),
+            metahubCodename: `metahub-${key}`,
+            activePublicationVersionId: uuidV7For(`version-${key}`),
+            schemaOptions: {},
+            sortOrder: 0,
+            version: 1,
+            createdAt: new Date('2026-01-01T00:00:00.000Z'),
+            updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+            connectorSortOrder: ['a', 'b', 'c'].indexOf(key) + 1
+        }))
+        mockListApplicationConnectorPublicationLinks.mockResolvedValueOnce(links)
+        const versionNumbers: Record<string, number> = {
+            [uuidV7For('publication-a')]: 11,
+            [uuidV7For('publication-b')]: 22,
+            [uuidV7For('publication-c')]: 33
+        }
+        const loadPublishedApplicationSyncContext = jest.fn(
+            async (_executor: unknown, publicationId: string, versionId: string | undefined, _userId: string) => ({
+                ...syncContextForPublication(publicationId, versionId ?? '', `metahub.${publicationId.replaceAll('-', '').slice(-12)}`),
+                publicationVersionNumber: versionNumbers[publicationId]
+            })
+        )
+        configureDdlServices({ schemaExists: false })
+        const app = buildApp(loadPublishedApplicationSyncContext)
+
+        const response = await request(app).get('/application/application-1/diff').expect(200)
+
+        expect(response.body.sourceCompositionLock.sources.map((source: { linkId: string }) => source.linkId)).toEqual([
+            uuidV7For('link-a'),
+            uuidV7For('link-b'),
+            uuidV7For('link-c')
+        ])
+        expect(response.body.sourcePreview.map((source: { publicationVersionNumber: number }) => source.publicationVersionNumber)).toEqual([
+            11, 22, 33
+        ])
+        expect(loadPublishedApplicationSyncContext).toHaveBeenCalledTimes(3)
+        expect(loadPublishedApplicationSyncContext).toHaveBeenCalledWith(exec, uuidV7For('publication-a'), uuidV7For('version-a'), 'user-1')
+        expect(loadPublishedApplicationSyncContext).toHaveBeenCalledWith(exec, uuidV7For('publication-b'), uuidV7For('version-b'), 'user-1')
+        expect(loadPublishedApplicationSyncContext).toHaveBeenCalledWith(exec, uuidV7For('publication-c'), uuidV7For('version-c'), 'user-1')
+    })
+
+    it('rejects conflicting workspace options across publication sources before schema preview', async () => {
+        const links = ['enabled', 'not_requested'].map((workspaceModeRequested, index) => ({
+            id: uuidV7For(`link-${index}`),
+            connectorId: uuidV7For(`connector-${index}`),
+            publicationId: uuidV7For(`publication-${index}`),
+            connectorName: vlcText(`Connector ${index}`),
+            publicationName: vlcText(`Publication ${index}`),
+            metahubName: vlcText(`Metahub ${index}`),
+            metahubCodename: `metahub-${index}`,
+            activePublicationVersionId: uuidV7For(`version-${index}`),
+            schemaOptions: { workspaceModeRequested },
+            sortOrder: 0,
+            version: 1,
+            createdAt: new Date('2026-01-01T00:00:00.000Z'),
+            updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+            connectorSortOrder: index
+        }))
+        mockListApplicationConnectorPublicationLinks.mockResolvedValueOnce(links)
+        const loadPublishedApplicationSyncContext = jest.fn(
+            async (_executor: unknown, publicationId: string, versionId: string | undefined) =>
+                syncContextForPublication(publicationId, versionId ?? '', `metahub.${publicationId.replaceAll('-', '').slice(-12)}`)
+        )
+        const app = buildApp(loadPublishedApplicationSyncContext)
+
+        const response = await request(app).get('/application/application-1/diff').expect(409)
+
+        expect(response.body.code).toBe('APPLICATION_PUBLICATION_SCHEMA_OPTIONS_CONFLICT')
+        expect(mockedCreateDDLServices).not.toHaveBeenCalled()
+    })
+
+    it('rejects a changed application version before loading sources or starting DDL', async () => {
+        mockFindApplicationCopySource.mockResolvedValue({
+            id: 'application-1',
+            version: 2,
+            schemaName: null,
+            schemaSnapshot: null,
+            schemaStatus: 'draft'
+        })
+        const loadPublishedApplicationSyncContext = jest.fn()
+        const app = buildApp(loadPublishedApplicationSyncContext)
+
+        const response = await request(app).post('/application/application-1/sync').send(buildSyncRequestBody()).expect(409)
+
+        expect(response.body.code).toBe('APPLICATION_PUBLICATION_PREVIEW_STALE')
+        expect(loadPublishedApplicationSyncContext).not.toHaveBeenCalled()
+        expect(mockedCreateDDLServices).not.toHaveBeenCalled()
+    })
+
+    it('rejects a partial preview token before acquiring the sync lock', async () => {
+        const app = buildApp(jest.fn())
+
+        const response = await request(app)
+            .post('/application/application-1/sync')
+            .send({ confirmDestructive: false, expectedApplicationVersion: 1 })
+            .expect(400)
+
+        expect(response.body.error).toBe('Validation failed')
+        expect(mockAcquireAdvisoryLock).not.toHaveBeenCalled()
+    })
+
+    it('rejects a client-supplied irreversible workspace acknowledgement timestamp', async () => {
+        const loadPublishedApplicationSyncContext = jest.fn().mockResolvedValue(baseSyncContext)
+        const app = buildApp(loadPublishedApplicationSyncContext)
+
+        const response = await request(app)
+            .post('/application/application-1/sync')
+            .send(
+                buildSyncRequestBody(baseSyncContext, {
+                    schemaOptions: {
+                        workspaceModeRequested: 'enabled',
+                        acknowledgedIrreversibleWorkspaceEnablementAt: '2026-12-14T00:00:00.000Z'
+                    }
+                })
+            )
+            .expect(400)
+
+        expect(response.body.error).toBe('Validation failed')
+        expect(mockAcquireAdvisoryLock).not.toHaveBeenCalled()
+        expect(loadPublishedApplicationSyncContext).not.toHaveBeenCalled()
+        expect(mockedCreateDDLServices).not.toHaveBeenCalled()
+    })
+
+    it('rechecks the exact source lock immediately before applying schema changes', async () => {
+        const link = {
+            id: baseLinkId,
+            connectorId: baseConnectorId,
+            publicationId: basePublicationId,
+            connectorName: { en: 'Main connector' },
+            publicationName: { en: 'Main publication' },
+            metahubName: { en: 'Main metahub' },
+            metahubCodename: 'main-metahub',
+            activePublicationVersionId: basePublicationVersionId,
+            schemaOptions: {},
+            sortOrder: 0,
+            version: 1,
+            createdAt: new Date('2026-01-01T00:00:00.000Z'),
+            updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+            connectorSortOrder: 0
+        }
+        mockListApplicationConnectorPublicationLinks.mockResolvedValueOnce([link]).mockResolvedValueOnce([{ ...link, version: 2 }])
+        const loadPublishedApplicationSyncContext = jest.fn().mockResolvedValue(baseSyncContext)
+        const { generator } = configureDdlServices({ schemaExists: false })
+        const app = buildApp(loadPublishedApplicationSyncContext)
+
+        const response = await request(app).post('/application/application-1/sync').send(buildSyncRequestBody()).expect(409)
+
+        expect(response.body.code).toBe('APPLICATION_PUBLICATION_PREVIEW_STALE')
+        expect(loadPublishedApplicationSyncContext).toHaveBeenCalledTimes(2)
+        expect(generator.generateFullSchema).not.toHaveBeenCalled()
+    })
+
+    it('rejects a target application version change during preview before starting DDL', async () => {
+        const loadPublishedApplicationSyncContext = jest.fn().mockResolvedValue(baseSyncContext)
+        const { generator } = configureDdlServices({ schemaExists: false })
+        const application = {
+            id: 'application-1',
+            version: 1,
+            schemaName: null,
+            schemaSnapshot: null,
+            schemaStatus: 'draft',
+            installedReleaseMetadata: null
+        }
+        mockFindApplicationCopySource.mockResolvedValueOnce(application).mockResolvedValueOnce({ ...application, version: 2 })
+        const app = buildApp(loadPublishedApplicationSyncContext)
+
+        const response = await request(app).post('/application/application-1/sync').send(buildSyncRequestBody()).expect(409)
+
+        expect(response.body.code).toBe('APPLICATION_PUBLICATION_PREVIEW_STALE')
+        expect(generator.generateFullSchema).not.toHaveBeenCalled()
+    })
+
+    it('accepts a legacy sync request without preview tokens and provisions a new schema', async () => {
         mockFindApplicationCopySource.mockResolvedValue({
             id: 'application-1',
             schemaName: null,
@@ -537,15 +812,7 @@ describe('applicationSyncRoutes', () => {
         })
 
         const app = buildApp(loadPublishedApplicationSyncContext)
-        const response = await request(app)
-            .post('/application/application-1/sync')
-            .send({
-                confirmDestructive: false,
-                schemaOptions: {
-                    workspaceModeRequested: 'not_requested'
-                }
-            })
-            .expect(200)
+        const response = await request(app).post('/application/application-1/sync').send({ confirmDestructive: false }).expect(200)
 
         expect(response.body).toEqual({
             status: 'created',
@@ -560,7 +827,10 @@ describe('applicationSyncRoutes', () => {
             expect.objectContaining({
                 recordMigration: true,
                 migrationDescription: 'initial_schema',
-                publicationSnapshot: baseSyncContext.publicationSnapshot,
+                publicationSnapshot: expect.objectContaining({
+                    metahubId: baseSourceGraph.sourceId,
+                    entities: baseSyncContext.publicationSnapshot.entities
+                }),
                 afterMigrationRecorded: expect.any(Function)
             })
         )
@@ -593,13 +863,15 @@ describe('applicationSyncRoutes', () => {
             schemaStatus: 'draft',
             workspacesEnabled: false
         })
-        const loadPublishedApplicationSyncContext = jest.fn().mockResolvedValue({
+        const syncContextWithWorkspacePolicy = {
             ...baseSyncContext,
+            snapshotHash: null,
             snapshot: {
                 ...baseSyncContext.snapshot,
                 runtimePolicy: { workspaceMode: 'optional' }
             }
-        })
+        }
+        const loadPublishedApplicationSyncContext = jest.fn().mockResolvedValue(syncContextWithWorkspacePolicy)
         const { generator } = configureDdlServices({
             schemaExists: false,
             latestMigrations: [{ meta: { seedWarnings: [] } }],
@@ -614,13 +886,14 @@ describe('applicationSyncRoutes', () => {
         const app = buildApp(loadPublishedApplicationSyncContext)
         await request(app)
             .post('/application/application-1/sync')
-            .send({
-                confirmDestructive: false,
-                schemaOptions: {
-                    workspaceModeRequested: 'enabled',
-                    acknowledgeIrreversibleWorkspaceEnablement: true
-                }
-            })
+            .send(
+                buildSyncRequestBody(syncContextWithWorkspacePolicy, {
+                    schemaOptions: {
+                        workspaceModeRequested: 'enabled',
+                        acknowledgeIrreversibleWorkspaceEnablement: true
+                    }
+                })
+            )
             .expect(200)
 
         expect(schemaOptionsTransactionExecutor.query).toHaveBeenCalledWith(
@@ -628,8 +901,8 @@ describe('applicationSyncRoutes', () => {
             ['application-copy:application-1']
         )
         expect(mockUpdateConnectorPublicationSchemaOptions).toHaveBeenCalledWith(schemaOptionsTransactionExecutor, {
-            connectorId: 'connector-1',
-            linkId: 'link-1',
+            connectorId: baseConnectorId,
+            linkId: baseLinkId,
             schemaOptions: expect.objectContaining({
                 workspaceModeRequested: 'enabled',
                 acknowledgedIrreversibleWorkspaceEnablementAt: expect.any(String)
@@ -664,13 +937,14 @@ describe('applicationSyncRoutes', () => {
         const app = buildApp(loadPublishedApplicationSyncContext)
         await request(app)
             .post('/application/application-1/sync')
-            .send({
-                confirmDestructive: false,
-                schemaOptions: {
-                    workspaceModeRequested: 'enabled',
-                    acknowledgeIrreversibleWorkspaceEnablement: true
-                }
-            })
+            .send(
+                buildSyncRequestBody(baseSyncContext, {
+                    schemaOptions: {
+                        workspaceModeRequested: 'enabled',
+                        acknowledgeIrreversibleWorkspaceEnablement: true
+                    }
+                })
+            )
             .expect(500)
 
         expect(mockUpdateConnectorPublicationSchemaOptions).not.toHaveBeenCalled()
@@ -700,10 +974,7 @@ describe('applicationSyncRoutes', () => {
         const app = buildApp(loadPublishedApplicationSyncContext)
         const response = await request(app)
             .post('/application/application-1/sync')
-            .send({
-                confirmDestructive: false,
-                layoutResolutionPolicy: { default: 'copy_source_as_application' }
-            })
+            .send(buildSyncRequestBody(baseSyncContext, { layoutResolutionPolicy: { default: 'copy_source_as_application' } }))
             .expect(409)
 
         expect(response.body).toMatchObject({
@@ -750,10 +1021,7 @@ describe('applicationSyncRoutes', () => {
             const app = buildApp(loadPublishedApplicationSyncContext)
             const response = await request(app)
                 .post('/application/application-1/sync')
-                .send({
-                    confirmDestructive: false,
-                    layoutResolutionPolicy: { default: 'copy_source_as_application' }
-                })
+                .send(buildSyncRequestBody(baseSyncContext, { layoutResolutionPolicy: { default: 'copy_source_as_application' } }))
                 .expect(409)
 
             expect(response.body).toMatchObject({
@@ -787,6 +1055,8 @@ describe('applicationSyncRoutes', () => {
                 templateVersion: null,
                 snapshotFormatVersion: 1 as const
             },
+            metahubId: baseSourceGraph.sourceId,
+            sourceGraph: baseSourceGraph,
             entities: {
                 'hub-learning': {
                     id: 'hub-learning',
@@ -1040,8 +1310,8 @@ describe('applicationSyncRoutes', () => {
         }
 
         const loadPublishedApplicationSyncContext = jest.fn().mockResolvedValue({
-            publicationId: 'publication-1',
-            publicationVersionId: 'publication-version-1',
+            publicationId: basePublicationId,
+            publicationVersionId: basePublicationVersionId,
             snapshotHash: calculateCanonicalApplicationReleaseSnapshotHash(previewSnapshot, 'publication'),
             snapshot: previewSnapshot,
             entities: Object.values(previewSnapshot.entities),
@@ -1233,7 +1503,10 @@ describe('applicationSyncRoutes', () => {
         })
 
         const app = buildApp(loadPublishedApplicationSyncContext)
-        await request(app).post('/application/application-1/sync').send({ confirmDestructive: false }).expect(200)
+        await request(app)
+            .post('/application/application-1/sync')
+            .send(buildSyncRequestBody(syncContextWithDisabledLifecycleFields))
+            .expect(200)
 
         expect(generator.generateFullSchema).toHaveBeenCalledWith(
             'app_application1',
@@ -1327,6 +1600,8 @@ describe('applicationSyncRoutes', () => {
                 templateVersion: null,
                 snapshotFormatVersion: 1 as const
             },
+            metahubId: baseSourceGraph.sourceId,
+            sourceGraph: baseSourceGraph,
             entities: {
                 'object-resources': rawCatalogEntity
             },
@@ -1376,8 +1651,8 @@ describe('applicationSyncRoutes', () => {
         }
 
         const syncContextWithNestedPublicationFields = {
-            publicationId: 'publication-1',
-            publicationVersionId: 'publication-version-1',
+            publicationId: basePublicationId,
+            publicationVersionId: basePublicationVersionId,
             snapshotHash: calculateCanonicalApplicationReleaseSnapshotHash(complexSyncSnapshot, 'publication'),
             snapshot: complexSyncSnapshot,
             entities: [rawCatalogEntity],
@@ -1397,7 +1672,10 @@ describe('applicationSyncRoutes', () => {
         })
 
         const app = buildApp(loadPublishedApplicationSyncContext)
-        await request(app).post('/application/application-1/sync').send({ confirmDestructive: false }).expect(200)
+        await request(app)
+            .post('/application/application-1/sync')
+            .send(buildSyncRequestBody(syncContextWithNestedPublicationFields))
+            .expect(200)
 
         expect(generator.generateFullSchema).toHaveBeenCalledWith(
             'app_application1',
@@ -1507,6 +1785,8 @@ describe('applicationSyncRoutes', () => {
                 templateVersion: null,
                 snapshotFormatVersion: 1 as const
             },
+            metahubId: baseSourceGraph.sourceId,
+            sourceGraph: baseSourceGraph,
             entities: {
                 'object-resources': rawCatalogEntity
             },
@@ -1606,14 +1886,15 @@ describe('applicationSyncRoutes', () => {
             }
         })
 
-        const loadPublishedApplicationSyncContext = jest.fn().mockResolvedValue({
-            publicationId: 'publication-1',
-            publicationVersionId: 'publication-version-1',
+        const syncContext = {
+            publicationId: basePublicationId,
+            publicationVersionId: basePublicationVersionId,
             snapshotHash: publicationSnapshotHash,
             snapshot: publicationSnapshot,
             entities: [rawCatalogEntity],
             publicationSnapshot
-        })
+        }
+        const loadPublishedApplicationSyncContext = jest.fn().mockResolvedValue(syncContext)
         const { migrator } = configureDdlServices({
             schemaExists: true,
             latestMigrations: [{ meta: { publicationSnapshotHash } }, { meta: { seedWarnings: [] } }],
@@ -1625,7 +1906,7 @@ describe('applicationSyncRoutes', () => {
         })
 
         const app = buildApp(loadPublishedApplicationSyncContext)
-        const response = await request(app).post('/application/application-1/sync').send({ confirmDestructive: false }).expect(200)
+        const response = await request(app).post('/application/application-1/sync').send(buildSyncRequestBody(syncContext)).expect(200)
 
         expect(response.body).toEqual({
             status: 'migrated',
@@ -1661,7 +1942,12 @@ describe('applicationSyncRoutes', () => {
             false,
             expect.objectContaining({
                 migrationDescription: 'schema_sync',
-                publicationSnapshot,
+                publicationSnapshot: expect.objectContaining({
+                    metahubId: baseSourceGraph.sourceId,
+                    versionEnvelope: expect.any(Object),
+                    entities: expect.any(Object),
+                    fixedValues: expect.any(Object)
+                }),
                 afterMigrationRecorded: expect.any(Function)
             })
         )
@@ -1675,8 +1961,8 @@ describe('applicationSyncRoutes', () => {
             sourceKind: 'publication',
             snapshot: baseSyncContext.snapshot,
             snapshotHash: baseSyncContext.snapshotHash,
-            publicationId: 'publication-1',
-            publicationVersionId: 'publication-version-1'
+            publicationId: basePublicationId,
+            publicationVersionId: basePublicationVersionId
         })
         const releaseSchemaSnapshot = releaseBundle.incrementalMigration.payload.schemaSnapshot
 
@@ -1710,7 +1996,7 @@ describe('applicationSyncRoutes', () => {
         mockedCalculateSchemaDiff.mockReturnValueOnce(destructiveDiff)
 
         const app = buildApp(loadPublishedApplicationSyncContext)
-        const response = await request(app).post('/application/application-1/sync').send({ confirmDestructive: false }).expect(200)
+        const response = await request(app).post('/application/application-1/sync').send(buildSyncRequestBody()).expect(200)
 
         expect(response.body).toEqual({
             status: 'pending_confirmation',
@@ -1764,7 +2050,7 @@ describe('applicationSyncRoutes', () => {
         })
 
         const app = buildApp(loadPublishedApplicationSyncContext)
-        const response = await request(app).post('/application/application-1/sync').send({ confirmDestructive: false }).expect(200)
+        const response = await request(app).post('/application/application-1/sync').send(buildSyncRequestBody()).expect(200)
 
         expect(response.body).toEqual({
             status: 'migrated',
@@ -1783,7 +2069,11 @@ describe('applicationSyncRoutes', () => {
             expect.objectContaining({
                 recordMigration: true,
                 migrationDescription: 'schema_sync',
-                publicationSnapshot: baseSyncContext.publicationSnapshot,
+                publicationSnapshot: expect.objectContaining({
+                    metahubId: baseSourceGraph.sourceId,
+                    versionEnvelope: expect.any(Object),
+                    entities: baseSyncContext.publicationSnapshot.entities
+                }),
                 afterMigrationRecorded: expect.any(Function)
             })
         )
@@ -1806,13 +2096,13 @@ describe('applicationSyncRoutes', () => {
         expect(response.body.bundle).toEqual(
             expect.objectContaining({
                 kind: 'application_release_bundle',
-                bundleVersion: 1,
+                bundleVersion: 2,
                 applicationKey: 'application-1',
-                releaseVersion: 'publication-version-1',
+                releaseVersion: basePublicationVersionId,
                 manifest: expect.objectContaining({
-                    publicationId: 'publication-1',
-                    publicationVersionId: 'publication-version-1',
-                    snapshotHash: baseSyncContext.snapshotHash
+                    publicationId: basePublicationId,
+                    publicationVersionId: basePublicationVersionId,
+                    snapshotHash: expect.stringMatching(/^[a-f0-9]{64}$/u)
                 })
             })
         )
@@ -1826,8 +2116,8 @@ describe('applicationSyncRoutes', () => {
             sourceKind: 'publication',
             snapshot: baseSyncContext.snapshot,
             snapshotHash: baseSyncContext.snapshotHash,
-            publicationId: 'publication-1',
-            publicationVersionId: 'publication-version-1',
+            publicationId: basePublicationId,
+            publicationVersionId: basePublicationVersionId,
             previousReleaseVersion: 'publication-version-0',
             previousSchemaSnapshot
         }).incrementalMigration.payload.schemaSnapshot
@@ -1936,14 +2226,14 @@ describe('applicationSyncRoutes', () => {
             return []
         })
 
-        const loadPublishedApplicationSyncContext = jest.fn()
+        const loadPublishedApplicationSyncContext = jest.fn().mockResolvedValue(baseSyncContext)
         const app = buildApp(loadPublishedApplicationSyncContext)
         const response = await request(app).get('/application/application-1/release-bundle?source=application').expect(200)
 
         expect(response.body.bundle).toEqual(
             expect.objectContaining({
                 kind: 'application_release_bundle',
-                bundleVersion: 1,
+                bundleVersion: 2,
                 applicationKey: 'application-1',
                 releaseVersion: expect.stringMatching(/^application-runtime-v1-/),
                 incrementalMigration: expect.objectContaining({
@@ -2048,8 +2338,8 @@ describe('applicationSyncRoutes', () => {
             sourceKind: 'publication',
             snapshot: expectedSnapshot as never,
             snapshotHash: calculateCanonicalApplicationReleaseSnapshotHash(expectedSnapshot as never, 'publication'),
-            publicationId: 'publication-1',
-            publicationVersionId: 'publication-version-1'
+            publicationId: basePublicationId,
+            publicationVersionId: basePublicationVersionId
         }).incrementalMigration.payload.schemaSnapshot
 
         mockFindApplicationCopySource.mockResolvedValue({
@@ -2140,11 +2430,11 @@ describe('applicationSyncRoutes', () => {
             sourceKind: 'publication',
             snapshot: baseSyncContext.snapshot,
             snapshotHash: baseSyncContext.snapshotHash,
-            publicationId: 'publication-1',
-            publicationVersionId: 'publication-version-1'
+            publicationId: basePublicationId,
+            publicationVersionId: basePublicationVersionId
         })
 
-        const loadPublishedApplicationSyncContext = jest.fn()
+        const loadPublishedApplicationSyncContext = jest.fn().mockResolvedValue(baseSyncContext)
         const { generator, migrator } = configureDdlServices({
             schemaExists: false,
             latestMigrations: [{ meta: { seedWarnings: [] } }],
@@ -2177,9 +2467,55 @@ describe('applicationSyncRoutes', () => {
                 afterMigrationRecorded: expect.any(Function)
             })
         )
-        expect(loadPublishedApplicationSyncContext).not.toHaveBeenCalled()
+        expect(loadPublishedApplicationSyncContext).toHaveBeenCalledWith(exec, basePublicationId, basePublicationVersionId, 'user-1')
         expect(generator.schemaExists).toHaveBeenCalledWith('app_application1')
         expect(migrator.calculateDiff).not.toHaveBeenCalled()
+        expect(migrator.applyAllChanges).not.toHaveBeenCalled()
+    })
+
+    it('rejects a publication bundle with a stale source lock before applying DDL', async () => {
+        mockFindApplicationCopySource.mockResolvedValue({
+            id: 'application-1',
+            schemaName: null,
+            schemaSnapshot: null,
+            schemaStatus: 'draft',
+            installedReleaseMetadata: null
+        })
+
+        const staleLock = composePublishedApplicationPublications([
+            {
+                connectorId: baseConnectorId,
+                connectorSortOrder: 1,
+                connectorPublicationLinkId: baseLinkId,
+                connectorPublicationLinkVersion: 1,
+                publicationSortOrder: 0,
+                syncContext: baseSyncContext
+            }
+        ]).sourceLock
+        const bundle = createApplicationReleaseBundle({
+            applicationId: 'application-1',
+            applicationKey: 'application-1',
+            releaseVersion: 'publication-version-stale',
+            sourceKind: 'publication',
+            snapshot: baseSyncContext.snapshot,
+            snapshotHash: baseSyncContext.snapshotHash,
+            publicationId: basePublicationId,
+            publicationVersionId: basePublicationVersionId,
+            sourceCompositionLock: staleLock
+        })
+
+        const loadPublishedApplicationSyncContext = jest.fn().mockResolvedValue(baseSyncContext)
+        const { generator, migrator } = configureDdlServices({ schemaExists: false })
+        const app = buildApp(loadPublishedApplicationSyncContext)
+        const response = await request(app)
+            .post('/application/application-1/release-bundle/apply')
+            .send({ confirmDestructive: false, bundle })
+            .expect(409)
+
+        expect(response.body.code).toBe('APPLICATION_PUBLICATION_PREVIEW_STALE')
+        expect(loadPublishedApplicationSyncContext).toHaveBeenCalledWith(exec, basePublicationId, basePublicationVersionId, 'user-1')
+        expect(generator.schemaExists).not.toHaveBeenCalled()
+        expect(generator.generateFullSchema).not.toHaveBeenCalled()
         expect(migrator.applyAllChanges).not.toHaveBeenCalled()
     })
 
@@ -2201,13 +2537,13 @@ describe('applicationSyncRoutes', () => {
             sourceKind: 'publication',
             snapshot: baseSyncContext.snapshot,
             snapshotHash: baseSyncContext.snapshotHash,
-            publicationId: 'publication-1',
-            publicationVersionId: 'publication-version-1',
+            publicationId: basePublicationId,
+            publicationVersionId: basePublicationVersionId,
             previousReleaseVersion: 'publication-version-0',
             previousSchemaSnapshot
         })
 
-        const loadPublishedApplicationSyncContext = jest.fn()
+        const loadPublishedApplicationSyncContext = jest.fn().mockResolvedValue(baseSyncContext)
         const { migrator } = configureDdlServices({
             schemaExists: true,
             latestMigrations: [{ meta: { publicationSnapshotHash: 'old-hash' } }, { meta: { seedWarnings: [] } }],
@@ -2272,7 +2608,7 @@ describe('applicationSyncRoutes', () => {
             previousSchemaSnapshot
         })
 
-        const loadPublishedApplicationSyncContext = jest.fn()
+        const loadPublishedApplicationSyncContext = jest.fn().mockResolvedValue(baseSyncContext)
         const { migrator } = configureDdlServices({
             schemaExists: true,
             latestMigrations: [{ meta: { publicationSnapshotHash: 'old-hash' } }, { meta: { seedWarnings: [] } }],
@@ -2328,8 +2664,8 @@ describe('applicationSyncRoutes', () => {
             sourceKind: 'publication',
             snapshot: baseSyncContext.snapshot,
             snapshotHash: baseSyncContext.snapshotHash,
-            publicationId: 'publication-1',
-            publicationVersionId: 'publication-version-1'
+            publicationId: basePublicationId,
+            publicationVersionId: basePublicationVersionId
         })
 
         const corruptedBundle = {
@@ -2376,8 +2712,8 @@ describe('applicationSyncRoutes', () => {
             sourceKind: 'publication',
             snapshot: baseSyncContext.snapshot,
             snapshotHash: baseSyncContext.snapshotHash,
-            publicationId: 'publication-1',
-            publicationVersionId: 'publication-version-1'
+            publicationId: basePublicationId,
+            publicationVersionId: basePublicationVersionId
         })
 
         const tamperedSnapshotHash = 'f'.repeat(64)
@@ -2446,8 +2782,8 @@ describe('applicationSyncRoutes', () => {
             sourceKind: 'publication',
             snapshot: baseSyncContext.snapshot,
             snapshotHash: baseSyncContext.snapshotHash,
-            publicationId: 'publication-1',
-            publicationVersionId: 'publication-version-1',
+            publicationId: basePublicationId,
+            publicationVersionId: basePublicationVersionId,
             previousReleaseVersion: 'publication-version-0',
             previousSchemaSnapshot
         })
@@ -2494,13 +2830,13 @@ describe('applicationSyncRoutes', () => {
             sourceKind: 'publication',
             snapshot: baseSyncContext.snapshot,
             snapshotHash: baseSyncContext.snapshotHash,
-            publicationId: 'publication-1',
-            publicationVersionId: 'publication-version-1',
+            publicationId: basePublicationId,
+            publicationVersionId: basePublicationVersionId,
             previousReleaseVersion: 'publication-version-0',
             previousSchemaSnapshot
         })
 
-        const loadPublishedApplicationSyncContext = jest.fn()
+        const loadPublishedApplicationSyncContext = jest.fn().mockResolvedValue(baseSyncContext)
         const { migrator } = configureDdlServices({
             schemaExists: true
         })
@@ -2537,8 +2873,8 @@ describe('applicationSyncRoutes', () => {
             sourceKind: 'publication',
             snapshot: baseSyncContext.snapshot,
             snapshotHash: baseSyncContext.snapshotHash,
-            publicationId: 'publication-1',
-            publicationVersionId: 'publication-version-1'
+            publicationId: basePublicationId,
+            publicationVersionId: basePublicationVersionId
         })
 
         const loadPublishedApplicationSyncContext = jest.fn()

@@ -1,5 +1,6 @@
 import type { EntityDefinition, SchemaSnapshot } from '@universo-react/schema-ddl'
 import { validateMarketingSnapshotTransportLayouts, validateSnapshotLayoutIdentities } from '@universo-react/utils'
+import type { ApplicationPublicationCompositionLock } from '@universo-react/types'
 import {
     createApplicationReleaseBundle,
     extractInstalledReleaseVersion,
@@ -83,6 +84,7 @@ export function createPublicationApplicationReleaseBundle(options: {
         publicationVersionId: string
         snapshotHash: string | null
         snapshot: PublishedApplicationSnapshot
+        sourceCompositionLock: ApplicationPublicationCompositionLock
     }
 }): ApplicationReleaseBundle {
     const previousReleaseVersion = extractInstalledReleaseVersion(options.application.installedReleaseMetadata)
@@ -100,6 +102,7 @@ export function createPublicationApplicationReleaseBundle(options: {
         snapshotHash: options.syncContext.snapshotHash,
         publicationId: options.syncContext.publicationId,
         publicationVersionId: options.syncContext.publicationVersionId,
+        sourceCompositionLock: options.syncContext.sourceCompositionLock,
         previousReleaseVersion,
         previousSchemaSnapshot: (options.application.schemaSnapshot as SchemaSnapshot | null) ?? null
     })
@@ -114,6 +117,7 @@ export function buildApplicationSyncSourceFromPublication(options: {
         snapshot: PublishedApplicationSnapshot
         entities: EntityDefinition[]
         publicationSnapshot: Record<string, unknown>
+        sourceCompositionLock: ApplicationPublicationCompositionLock
     }
 }): ApplicationSchemaSyncSource {
     validateMarketingSnapshotTransportLayouts(options.syncContext.snapshot)

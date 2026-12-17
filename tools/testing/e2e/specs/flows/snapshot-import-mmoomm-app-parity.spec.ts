@@ -13,7 +13,7 @@ import {
 import { recordCreatedApplication, recordCreatedMetahub, recordCreatedPublication } from '../../support/backend/run-manifest.mjs'
 import { expectNoPageHorizontalOverflow } from '../../support/browser/runtimeUx'
 import { importMmoommAppSnapshotThroughUi } from '../../support/mmoommAppSnapshotImport'
-import { expectMmoommRuntimeReady, openMmoommSpaceSection } from '../../support/mmoommRuntimeProof'
+import { ensureMmoommShipControlLease, expectMmoommRuntimeReady, openMmoommSpaceSection } from '../../support/mmoommRuntimeProof'
 import {
     captureMmoommRuntimeBaselineTrace,
     captureMmoommRuntimeParityTrace,
@@ -99,7 +99,7 @@ test.describe('MMOOMM published script-assets runtime parity', () => {
         }
     })
 
-    test('@flow @slow imported MMOOMM script assets preserve a browser runtime baseline and movement trace', async ({
+    test('@legacy-mui @slow imported MMOOMM script assets preserve a browser runtime baseline and movement trace', async ({
         page,
         runManifest
     }, testInfo) => {
@@ -407,6 +407,7 @@ test.describe('MMOOMM published script-assets runtime parity', () => {
         await runtime.widget.getByRole('button', { name: /^Reset camera$/i }).click()
         await runtime.widget.getByRole('button', { name: /^Zoom in$/i }).click()
         await runtime.widget.getByRole('button', { name: /^Rotate right$/i }).click()
+        await ensureMmoommShipControlLease(page, runtime.widget, 'MMOOMM published script-assets baseline movement')
         await runtime.widget.getByRole('button', { name: /^Move to target$/i }).click()
         await expect(runtime.canvas).toHaveAttribute('data-last-intent-kind', 'move_to_object', { timeout: 15_000 })
         const baselineTrace = await captureMmoommRuntimeBaselineTrace(page, runtime.canvas)
@@ -446,6 +447,7 @@ test.describe('MMOOMM published script-assets runtime parity', () => {
         await replayRuntime.widget.getByRole('button', { name: /^Reset camera$/i }).click()
         await replayRuntime.widget.getByRole('button', { name: /^Zoom in$/i }).click()
         await replayRuntime.widget.getByRole('button', { name: /^Rotate right$/i }).click()
+        await ensureMmoommShipControlLease(page, replayRuntime.widget, 'MMOOMM published script-assets replay movement')
         await replayRuntime.widget.getByRole('button', { name: /^Move to target$/i }).click()
         await expect(replayRuntime.canvas).toHaveAttribute('data-last-intent-kind', 'move_to_object', { timeout: 15_000 })
         const replayTrace = await captureMmoommRuntimeBaselineTrace(page, replayRuntime.canvas)

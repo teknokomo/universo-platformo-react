@@ -44,6 +44,7 @@ MMOOMM product authoring, scenes, scripts, runtime modules, server policy and pr
 -   Scene JSON is the only script-binding authority; duplicate or orphan bindings must fail closed.
 -   Use `pnpm test:mmoomm-extraction:shadow-unit`, `pnpm test:e2e:mmoomm-app-gate:local-supabase` or the focused browser specs instead of `pnpm dev`.
 -   Browser evidence requires EN/RU, light/dark, desktop/tablet/mobile, keyboard paths and no page-level horizontal overflow.
+-   The approved full-window MMOOMM renderer is the narrow exception to the bounded MUI canvas-widget pattern: Platformo owns its renderer package on the existing authenticated application route; MMOOMM browser UI is a separate exact-hash trusted artifact. It may use PCUI DOM controls but must not ship a second React runtime. Existing MUI widgets and `packages/runtime` keep their current boundaries.
 
 # Thermos Review Quality Gate
 

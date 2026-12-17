@@ -70,12 +70,35 @@ describe('PackageSeeder', () => {
         expect(playcanvas?.source.kind).toBe('workspace')
         expect(playcanvas?.source.upstreamPackageName).toBe('playcanvas')
         expect(playcanvas?.source.upstreamVersion).toBe('2.21.4')
+        expect(playcanvas?.source.integrity).toBe(
+            'sha512-L4UGy3z/YT8AaNBEY4ITsZup548UFMabF7loh0YQ0DRwQLdjIW8grmZPoQ1+B83+N6sejRS0/XlXV2Vfb11+fw=='
+        )
         expect(playcanvas?.source.runtimeTargets).toEqual(['client'])
+    })
+
+    it('seeds immutable package integrity for every built-in runtime dependency', () => {
+        const byName = new Map(builtinPackageSeeds.map((seed) => [seed.packageName, seed]))
+
+        expect(byName.get('@universo-react/colyseus-client')?.source.integrity).toBe(
+            'sha512-aXefQuh7esEZbtd11TzKMqoLmUjKIfWVDr7ytPR7atV2QgnVyOHof3WIX7B8MDfr9ShyFFVEy2BseCGIfzzvBA=='
+        )
+        expect(byName.get('@universo-react/colyseus-server')?.source.integrity).toBe(
+            'sha512-COC4RDnGp/xmYttr51+fPCU8O72fNSWyz5SAlDRnivN/1vtEzRo6zLjCpwpfNT28c23iZDsyhqUSl1l5U9Lerg=='
+        )
+        expect(byName.get('@universo-react/playcanvas-engine')?.source.integrity).toMatch(/^sha512-[A-Za-z0-9+/]{86}==$/u)
     })
 
     it('seeds PlayCanvas Editor with an authoring-only display config contract', () => {
         const playcanvasEditor = builtinPackageSeeds.find((seed) => seed.packageName === '@universo-react/playcanvas-editor-frontend')
 
+        expect(playcanvasEditor?.source).toMatchObject({
+            kind: 'workspace',
+            upstreamPackageName: '@playcanvas/editor',
+            upstreamVersion: '2.30.4',
+            repositoryUrl: 'https://github.com/playcanvas/editor',
+            revision: 'cf296bcb669bdcb168778bf2979160a9fe8f67de',
+            integrity: 'c6e97281c491be00db875c7a0a1a956f2ce941c29e9ecd0ea22481d0eae232dc'
+        })
         expect(playcanvasEditor?.source.runtimeTargets).toEqual([])
         expect(playcanvasEditor?.authoringSurface).toMatchObject({
             schemaVersion: '1',

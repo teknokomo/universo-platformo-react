@@ -1,10 +1,15 @@
 import { resolveEffectiveRolePermissions, type ApplicationRole } from '../routes/guards'
 
+const MMOOMM_PRODUCT_ID = 'universo-mmoomm'
+
 export const resolveRealtimeClientCanControl = (
     accessMode: 'member' | 'public',
     role: ApplicationRole,
-    settings?: Record<string, unknown> | null
-): boolean => accessMode === 'member' && resolveEffectiveRolePermissions(role, settings ?? {}).editContent === true
+    settings?: Record<string, unknown> | null,
+    productId?: string | null
+): boolean =>
+    accessMode === 'member' &&
+    (productId === MMOOMM_PRODUCT_ID || resolveEffectiveRolePermissions(role, settings ?? {}).editContent === true)
 
 export const selectRealtimeControllerSessionId = (
     clients: readonly { sessionId: string }[],

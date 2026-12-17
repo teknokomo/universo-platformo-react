@@ -24,7 +24,7 @@ const readyApplication = (overrides: Partial<PublicRuntimeApplicationRow> = {}):
     aliasRoutingMode: 'direct',
     installedReleaseMetadata: {
         kind: 'application_release_installation',
-        bundleVersion: 1,
+        bundleVersion: 2,
         sourceKind: 'publication',
         snapshotHash: 'a'.repeat(64),
         publicationId,

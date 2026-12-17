@@ -42,13 +42,14 @@ export const resolveMmoommExtractionGate = (decision) => {
 export const formatMmoommGateOutputs = (gate) =>
     [`mode=${gate.mode}`, `reason=${gate.reason}`, `filters=${JSON.stringify(gate.pnpmFilters)}`].join('\n')
 
-/** Run a package script across the selected dependency and dependent closure without invoking a shell. */
+/** Run a package script across the selected dependency/dependent closure, excluding the workspace root. */
 export const runMmoommPackageGate = (filters, command, executor = spawnSync) => {
     if (!PACKAGE_GATE_COMMANDS.has(command)) throw new Error(`Unsupported package gate command: ${command}`)
     const selectedFilters = normalizeMmoommPnpmFilters(typeof filters === 'string' ? JSON.parse(filters) : filters)
     if (!selectedFilters) throw new Error('Package gate requires valid classifier PNPM filters')
-    const selectors = [...new Set(selectedFilters.flatMap((filter) => [filter, `${filter.slice(3)}...`]))]
+    const selectors = [...new Set(selectedFilters.map((filter) => `${filter}...`))]
     const args = selectors.flatMap((selector) => ['--filter', selector])
+    args.push('--filter', '!.')
     args.push(command)
     const result = executor('pnpm', args, { stdio: 'inherit' })
     if (result.error) throw result.error

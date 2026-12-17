@@ -1,4 +1,5 @@
 import { type JsonRecord, fail } from './validation-core'
+import { assertDomainRowsMatchObjects } from './domain-validation'
 import { paramsFor, type MmoommShadowPlan, type MmoommShadowStepType } from './types'
 
 const paramsOf = <T extends MmoommShadowStepType>(plan: MmoommShadowPlan, type: T) => {
@@ -102,9 +103,11 @@ export const assertPlanReferences = (plan: MmoommShadowPlan): void => {
     const objectCollections = paramsOf(plan, 'createObjectCollections').objects
     const economyObjects = paramsOf(plan, 'createEconomyObjects').objects
     const miningObject = paramsOf(plan, 'createMiningObjects').object
+    const domainObjects = paramsOf(plan, 'createDomainObjects').objects
     const registers = paramsOf(plan, 'configureEconomyRegisters').registers
     const objectCodenames = [
         ...objectCollections.map((object) => object.codename),
+        ...domainObjects.map((object) => object.codename),
         ...economyObjects.map((object) => object.codename),
         miningObject.codename,
         ...registers.map((register) => register.codename)
@@ -139,6 +142,7 @@ export const assertPlanReferences = (plan: MmoommShadowPlan): void => {
         ...economyObjects.flatMap((object) => object.components),
         ...registers.flatMap((register) => register.components),
         ...miningObject.components,
+        ...domainObjects.flatMap((object) => object.components),
         ...paramsOf(plan, 'addFlightStationMarketComponents').components
     ]
     for (const component of componentDefinitions) {
@@ -174,6 +178,11 @@ export const assertPlanReferences = (plan: MmoommShadowPlan): void => {
         requireReference(objectSet, row.objectCodename, '$.steps.seedEconomyRows.params.rows.objectCodename')
         assertSeedReferences(row.data, enumerationValues, '$.steps.seedEconomyRows.params.rows.data')
     }
+    const domainRows = paramsOf(plan, 'seedDomainRows').rows
+    for (const [index, row] of domainRows.entries()) {
+        requireReference(objectSet, row.objectCodename, `$.steps.seedDomainRows.params.rows[${index}].objectCodename`)
+    }
+    assertDomainRowsMatchObjects(domainObjects, domainRows, enumerationValues, '$.steps.seedDomainRows.params.rows')
     const asteroidRows = paramsOf(plan, 'seedAsteroidRows')
     if (asteroidRows.objectCodename !== miningObject.codename) {
         fail('$.steps.seedAsteroidRows.params.objectCodename', 'must reference the planned mining object')

@@ -58,17 +58,16 @@ import { hasPublishedPlayCanvasManifestChanges, persistPublishedPlayCanvasManife
 
 export async function persistConnectorSyncTouchIfPresent(
     trx: ApplicationSyncTransaction,
-    connectorId: string | null | undefined,
+    connectorId: string | readonly string[] | null | undefined,
     userId?: string | null
 ): Promise<void> {
-    if (!connectorId) {
-        return
+    const connectorIds = typeof connectorId === 'string' ? [connectorId] : connectorId ?? []
+    for (const id of new Set(connectorIds.filter((value) => typeof value === 'string' && value.length > 0))) {
+        await persistConnectorSyncTouch(createKnexExecutor(trx), {
+            connectorId: id,
+            userId
+        })
     }
-
-    await persistConnectorSyncTouch(createKnexExecutor(trx), {
-        connectorId,
-        userId
-    })
 }
 
 // --- Main sync engine ---
@@ -86,13 +85,15 @@ export async function syncApplicationSchemaFromSource(options: {
     userId: string
     confirmDestructive: boolean
     connectorId?: string | null
+    connectorIds?: readonly string[]
     source: ApplicationSchemaSyncSource
     layoutResolutionPolicy?: {
         default?: ApplicationLayoutSyncResolution
         bySourceLayoutId?: Record<string, ApplicationLayoutSyncResolution>
     }
 }): Promise<{ statusCode: number; body: Record<string, unknown> }> {
-    const { application, exec, userId, confirmDestructive, connectorId, source, layoutResolutionPolicy } = options
+    const { application, exec, userId, confirmDestructive, connectorId, connectorIds, source, layoutResolutionPolicy } = options
+    const connectorsToTouch = connectorIds?.length ? connectorIds : connectorId
     const { generator, migrator, migrationManager } = getApplicationSyncDdlServices()
     const knex = getApplicationSyncKnex()
 
@@ -214,7 +215,7 @@ export async function syncApplicationSchemaFromSource(options: {
                     userId
                 })
 
-                await persistConnectorSyncTouchIfPresent(trx, connectorId, userId)
+                await persistConnectorSyncTouchIfPresent(trx, connectorsToTouch, userId)
 
                 return runtimeSyncResult
             })
@@ -332,7 +333,7 @@ export async function syncApplicationSchemaFromSource(options: {
                     )
 
                     await runSchemaSyncStep(`initialSync:${application.id}:connectorTouch`, async () =>
-                        persistConnectorSyncTouchIfPresent(trx, connectorId, userId)
+                        persistConnectorSyncTouchIfPresent(trx, connectorsToTouch, userId)
                     )
                 }
             })
@@ -542,7 +543,7 @@ export async function syncApplicationSchemaFromSource(options: {
                     userId
                 })
 
-                await persistConnectorSyncTouchIfPresent(trx, connectorId, userId)
+                await persistConnectorSyncTouchIfPresent(trx, connectorsToTouch, userId)
 
                 return runtimeSyncResult
             })
@@ -663,7 +664,7 @@ export async function syncApplicationSchemaFromSource(options: {
                         userId
                     })
 
-                    await persistConnectorSyncTouchIfPresent(trx, connectorId, userId)
+                    await persistConnectorSyncTouchIfPresent(trx, connectorsToTouch, userId)
                 }
             }
         )

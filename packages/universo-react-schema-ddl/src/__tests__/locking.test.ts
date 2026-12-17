@@ -1,4 +1,4 @@
-import { acquireAdvisoryLock, releaseAdvisoryLock } from '../locking'
+import { acquireAdvisoryLock, acquireAdvisoryLocks, releaseAdvisoryLock, releaseAdvisoryLocks } from '../locking'
 
 type RawResult = { rows?: Array<Record<string, unknown>> }
 
@@ -71,5 +71,36 @@ describe('locking', () => {
         expect(rawCalls).toContain("SET LOCAL statement_timeout TO '200ms'")
         expect(rawCalls).not.toContain('SET LOCAL statement_timeout TO ?')
         await expect(releaseAdvisoryLock(knex, 'test-lock')).resolves.toBeUndefined()
+    })
+
+    it('acquires a lock batch in deterministic order on one pinned connection', async () => {
+        const lockParams: unknown[] = []
+        const connection = { id: 'conn-batch' }
+        const acquireConnection = jest.fn().mockResolvedValue(connection)
+        const releaseConnection = jest.fn(async () => undefined)
+        const raw = jest.fn((sql: string, params: unknown[] = []) => ({
+            connection: jest.fn(async () => {
+                if (sql.includes('pg_try_advisory_xact_lock')) {
+                    lockParams.push(params[0])
+                    return { rows: [{ pg_try_advisory_xact_lock: true }] } as RawResult
+                }
+                return { rows: [] } as RawResult
+            })
+        }))
+        const knex = {
+            raw,
+            client: {
+                acquireConnection,
+                releaseConnection
+            }
+        } as unknown as import('knex').Knex
+
+        await expect(acquireAdvisoryLocks(knex, ['app-sync:z', 'app-sync:a', 'app-sync:m'], 200)).resolves.toBe(true)
+        expect(acquireConnection).toHaveBeenCalledTimes(1)
+        expect(lockParams).toEqual(['app-sync:a', 'app-sync:m', 'app-sync:z'])
+
+        await expect(releaseAdvisoryLocks(knex, ['app-sync:m', 'app-sync:z', 'app-sync:a'])).resolves.toBeUndefined()
+        expect(releaseConnection).toHaveBeenCalledTimes(1)
+        expect(raw).toHaveBeenCalledWith('COMMIT')
     })
 })

@@ -1,5 +1,6 @@
 import { copyFile, mkdir } from 'node:fs/promises'
 import path from 'node:path'
+import { firefox } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import { test, expect } from '../../fixtures/test'
 import {
@@ -7,6 +8,7 @@ import {
     createAdminUser,
     createLoggedInApiContext,
     fetchCsrfToken,
+    createApplicationLayout,
     createPublicationLinkedApplication,
     createPublicationVersion,
     disposeApiContext,
@@ -15,12 +17,13 @@ import {
     getAssignableRoles,
     listEntityInstances,
     listFixedValues,
-    syncApplicationSchema
+    syncApplicationSchema,
+    updateApplicationLayout,
+    getApplicationLayout
 } from '../../support/backend/api-session.mjs'
 import { createBootstrapApiContext, disposeBootstrapApiContext } from '../../support/backend/bootstrap.mjs'
 import { withE2eDatabaseClient } from '../../support/backend/e2eDatabase.mjs'
 import { createLoggedInBrowserContext } from '../../support/browser/auth'
-import { switchRuntimeLocale } from '../../support/browser/preferences'
 import {
     expectNoPageHorizontalOverflow,
     expectNoVerticalPageOverflow,
@@ -33,7 +36,7 @@ import {
     recordCreatedPublication
 } from '../../support/backend/run-manifest.mjs'
 import { importMmoommAppSnapshotThroughUi } from '../../support/mmoommAppSnapshotImport'
-import { apiSend, readCodenameText } from '../../support/mmoomm-app-export/shared'
+import { apiGet, apiSend, readCodenameText } from '../../support/mmoomm-app-export/shared'
 import {
     CHUNK_MASS_MAX_KG,
     CHUNK_MASS_MIN_KG,
@@ -46,7 +49,7 @@ import {
     STARTING_ORE_KG
 } from '../../support/mmoommRuntimeTestOracles'
 import { MMOOMM_MOVE_TO_TARGET_BUTTON_NAME, MMOOMM_STOP_BUTTON_NAME } from '../../support/mmoommRuntimeProof.navigation'
-import { MMOOMM_RUNTIME_EXPECT_TIMEOUT, openMmoommSpaceSection } from '../../support/mmoommRuntimeProof'
+import { ensureMmoommShipControlLease, MMOOMM_RUNTIME_EXPECT_TIMEOUT } from '../../support/mmoommRuntimeProof'
 import {
     assertEconomyDbState,
     closeEconomyDialog,
@@ -71,6 +74,10 @@ import {
     fetchMiningStateViaApi,
     fireViaApi,
     fireViaUi,
+    getMiningCanvas,
+    getMiningError,
+    getMiningFireButton,
+    getMiningRuntimeControls,
     flyMiningShipToPoint,
     MINING_OUT_OF_RANGE_DISTANCE_METERS,
     readMiningCargoHud,
@@ -85,19 +92,110 @@ import {
 } from '../../support/mmoommMiningProof'
 
 type LoggedInApiContext = Awaited<ReturnType<typeof createLoggedInApiContext>>
+type CrossEngineBrowserEvidence = {
+    userA: { browser: 'Chromium'; version: string }
+    userB: { browser: 'Firefox'; version: string }
+}
 
 const APP_RUNTIME_TIMEOUT = 180_000
 const E2E_MINING_COOLDOWN_MS = 20_000
 
-const switchRuntimeLocaleThroughControl = async (page: Page, locale: 'en' | 'ru'): Promise<void> => {
-    const html = page.locator('html')
-    const currentLocale = (await html.getAttribute('lang'))?.toLowerCase()
-    if (currentLocale?.startsWith(locale)) return
-    const isRussian = currentLocale?.startsWith('ru') === true
-    const labels = isRussian ? { en: 'Английский', ru: 'Русский' } : { en: 'English', ru: 'Russian' }
-    await page.getByTestId('runtime-language-switcher').click()
-    await page.getByRole('menu').getByRole('menuitem', { name: labels[locale], exact: true }).click()
-    await expect(html).toHaveAttribute('lang', locale)
+type MiningRuntimeManifest = {
+    projectId?: unknown
+    sceneId?: unknown
+    checksum?: unknown
+    browserAdapter?: unknown
+    browserUi?: unknown
+    metadata?: { productId?: unknown; mmoomm?: { scene?: { objects?: unknown[] } } }
+    sourceWidgets?: Array<{ widgetId?: unknown; scopeEntityId?: unknown }>
+}
+
+const unwrapApplicationLayout = (value: unknown): Record<string, unknown> => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+    const record = value as Record<string, unknown>
+    const item = record.item
+    return item && typeof item === 'object' && !Array.isArray(item) ? (item as Record<string, unknown>) : record
+}
+
+const configureMmoommMiningRuntimeLayout = async (api: LoggedInApiContext, applicationId: string): Promise<string> => {
+    const response = await apiGet(api, `/api/v1/applications/${applicationId}/runtime/playcanvas-manifests`)
+    expect(response.ok, 'The authenticated application must expose its published PlayCanvas manifests').toBe(true)
+    const payload = (await response.json()) as { manifests?: MiningRuntimeManifest[] }
+    const gameplayManifests = (payload.manifests ?? []).filter(
+        (manifest) =>
+            manifest.browserAdapter &&
+            manifest.browserUi &&
+            manifest.metadata?.productId === 'universo-mmoomm' &&
+            Array.isArray(manifest.metadata.mmoomm?.scene?.objects) &&
+            manifest.metadata.mmoomm.scene.objects.length > 0
+    )
+    if (gameplayManifests.length !== 1) {
+        throw new Error(`Expected one published MMOOMM gameplay scene with trusted browser artifacts; found ${gameplayManifests.length}`)
+    }
+    const manifest = gameplayManifests[0]
+    if (!manifest) throw new Error('The published MMOOMM scene did not expose its trusted runtime manifest')
+    const sourceWidgets = manifest.sourceWidgets ?? []
+    if (sourceWidgets.length !== 1) {
+        throw new Error(`Expected one application-scoped MMOOMM gameplay widget; found ${sourceWidgets.length}`)
+    }
+    const sourceWidget = sourceWidgets[0]
+    if (
+        typeof manifest.projectId !== 'string' ||
+        typeof manifest.checksum !== 'string' ||
+        typeof sourceWidget?.widgetId !== 'string' ||
+        typeof sourceWidget.scopeEntityId !== 'string'
+    ) {
+        throw new Error('The published gameplay manifest is missing its project, checksum, widget, or application scope identity')
+    }
+
+    const createdValue = await createApplicationLayout(api, applicationId, {
+        templateKey: 'playcanvas',
+        scopeEntityId: sourceWidget.scopeEntityId,
+        name: { en: 'MMOOMM Space', ru: 'Космос Universo MMOOMM' },
+        isActive: true,
+        isDefault: false,
+        sortOrder: 100,
+        config: {
+            runtimeManifest: {
+                source: 'publishedManifest',
+                projectId: manifest.projectId,
+                sceneId: manifest.sceneId ?? null,
+                checksum: manifest.checksum,
+                widgetId: sourceWidget.widgetId,
+                failClosed: true
+            }
+        }
+    })
+    const created = unwrapApplicationLayout(createdValue)
+    if (typeof created.id !== 'string' || typeof created.version !== 'number') {
+        throw new Error('The scoped PlayCanvas layout was not created with a version')
+    }
+    await updateApplicationLayout(api, applicationId, created.id, { isDefault: true, expectedVersion: created.version })
+
+    const persisted = unwrapApplicationLayout(await getApplicationLayout(api, applicationId, created.id))
+    const persistedConfig = persisted.config as { runtimeManifest?: Record<string, unknown> } | undefined
+    expect(persisted.templateKey, 'The scoped MMOOMM layout must use the PlayCanvas renderer').toBe('playcanvas')
+    expect(persisted.scopeEntityId, 'The scoped MMOOMM layout must target the gameplay object').toBe(sourceWidget.scopeEntityId)
+    expect(persistedConfig?.runtimeManifest, 'The scoped renderer must pin the trusted published scene and app widget').toMatchObject({
+        source: 'publishedManifest',
+        projectId: manifest.projectId,
+        sceneId: manifest.sceneId ?? null,
+        checksum: manifest.checksum,
+        widgetId: sourceWidget.widgetId,
+        failClosed: true
+    })
+    return sourceWidget.scopeEntityId
+}
+
+const openMmoommMiningRuntime = async (
+    page: Page,
+    applicationId: string,
+    scopeEntityId: string,
+    locale: 'en' | 'ru' = 'en'
+): Promise<void> => {
+    const query = new URLSearchParams({ targetKind: 'object', entityTypeId: scopeEntityId, locale })
+    await page.goto(`/a/${applicationId}?${query.toString()}`)
+    await expect(page.locator('[data-playcanvas-runtime]')).toBeVisible({ timeout: APP_RUNTIME_TIMEOUT })
 }
 
 // Runtime economy oracles (canonical shadow plan fixture):
@@ -321,6 +419,8 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
         // several real flights, so the budget is generous.
         test.setTimeout(1_800_000)
         const label = 'MMOOMM app mining'
+        expect(browser.browserType().name(), 'User A must remain on the Playwright Chromium fixture').toBe('chromium')
+        let crossEngineBrowserEvidence: CrossEngineBrowserEvidence | null = null
 
         const browserRegression = watchBrowserRegressionIssues(page)
 
@@ -365,12 +465,12 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
                 { timeout: APP_RUNTIME_TIMEOUT }
             )
             .toBe('synced')
+        const miningScopeEntityId = await configureMmoommMiningRuntimeLayout(api, applicationId)
 
         // ── b. Open the published application: realtime canvas, mining HUD, belt of 5 ──
-        await page.goto(`/a/${applicationId}?locale=en`)
-        await openMmoommSpaceSection(page)
+        await openMmoommMiningRuntime(page, applicationId, miningScopeEntityId, 'en')
         await expect(page.locator('html'), `${label} runtime locale`).toHaveAttribute('lang', 'en')
-        const canvas = page.getByTestId('playcanvas-canvas')
+        const canvas = getMiningCanvas(page)
         await expect(canvas, `${label} realtime canvas must connect`).toHaveAttribute('data-realtime-status', /^(connected|restored)$/, {
             timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
         })
@@ -448,10 +548,12 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
             // Clear the intent oracle first: 'move_to_object' persists from the
             // previous dock, so a swallowed click would pass the assertion and
             // then hang the 240 s arrival poll (PR #934 feedback round).
-            await page.getByTestId('playcanvas-canvas-widget').getByRole('button', { name: MMOOMM_STOP_BUTTON_NAME }).click()
+            await getMiningRuntimeControls(page).getByRole('button', { name: MMOOMM_STOP_BUTTON_NAME }).click()
             await expect(canvas).toHaveAttribute('data-last-intent-kind', 'stop')
             const processedSeqBefore = Number((await canvas.getAttribute('data-last-processed-input-seq')) ?? 0)
-            await page.getByTestId('playcanvas-canvas-widget').getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME }).click()
+            const canvasWidget = getMiningRuntimeControls(page)
+            await ensureMmoommShipControlLease(page, canvasWidget, `${legLabel} station flight`)
+            await canvasWidget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME }).click()
             await expect(canvas).toHaveAttribute('data-last-intent-kind', 'move_to_object', { timeout: 15_000 })
             // The room must consume the intent: a stationary processed sequence
             // means the fixed-tick intake dropped it (canControl gate, access
@@ -563,7 +665,7 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
         await delay(E2E_MINING_COOLDOWN_MS + 100)
         const spacedFire = await fireViaUi(page, { label: `${label} fire after cooldown` })
         expect(spacedFire.status, `${label} fire after the cooldown window must execute`).toBe(200)
-        const fireButton = page.getByTestId('mining-fire-button')
+        const fireButton = getMiningFireButton(page)
         await expect(fireButton, `${label} successful UI fire starts the client cooldown`).toBeDisabled()
         await expect(fireButton, `${label} client cooldown is accessible in English`).toHaveAttribute('aria-label', 'Laser is recharging')
         const spacedShot = readFirePayload(spacedFire.payload)
@@ -658,7 +760,9 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
         expect(outOfRangeFire.payload?.code, `${label} out-of-range error code`).toBe('MINING_OUT_OF_RANGE')
 
         // Return to the station for the station-gated legs (fill/sell trades).
-        await page.getByTestId('playcanvas-canvas-widget').getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME }).click()
+        const canvasWidget = getMiningRuntimeControls(page)
+        await ensureMmoommShipControlLease(page, canvasWidget, `${label} return flight to the station`)
+        await canvasWidget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME }).click()
         await expect(canvas).toHaveAttribute('data-last-intent-kind', 'move_to_object', { timeout: 15_000 })
         await expectEconomyArrivalViaApi(api, applicationId, { label: `${label} return flight to the station` })
 
@@ -691,8 +795,7 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
         // The sell trade is station-gated (market radius): dock first, then the
         // hint action opens the canonical economy dialog for the sell loop.
         await dockAtStation(`${label} dock for the capacity sell`)
-        await page
-            .getByTestId('mining-error')
+        await getMiningError(page)
             .getByRole('button', { name: /^(Sell ore|Продать руду)$/i })
             .click()
         await expectEconomyPanelVisible(page, `${label} economy dialog from the capacity hint`)
@@ -896,11 +999,16 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
             expect(preCanvasFire.status, `${userBLabel} pre-canvas fire must be rejected with 409`).toBe(409)
             expect(preCanvasFire.payload?.code, `${userBLabel} pre-canvas fire error code`).toBe('MINING_NO_FLIGHT_SESSION')
 
-            const sessionB = await createLoggedInBrowserContext(browser, userBCredentials)
+            const firefoxBrowser = await firefox.launch()
+            let sessionBContext: Awaited<ReturnType<typeof createLoggedInBrowserContext>>['context'] | undefined
             try {
-                await sessionB.page.goto(`/a/${applicationId}`)
-                await switchRuntimeLocaleThroughControl(sessionB.page, 'ru')
-                await openMmoommSpaceSection(sessionB.page)
+                crossEngineBrowserEvidence = {
+                    userA: { browser: 'Chromium', version: browser.version() },
+                    userB: { browser: 'Firefox', version: firefoxBrowser.version() }
+                }
+                const sessionB = await createLoggedInBrowserContext(firefoxBrowser, userBCredentials)
+                sessionBContext = sessionB.context
+                await openMmoommMiningRuntime(sessionB.page, applicationId, miningScopeEntityId, 'ru')
                 await expect(sessionB.page.locator('html'), `${userBLabel} runtime locale`).toHaveAttribute('lang', 'ru')
                 await expectMiningBeltVisible(sessionB.page, `${userBLabel} belt`)
 
@@ -949,7 +1057,7 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
                 expect(fireB.status, `${userBLabel} fire must execute against the shared belt`).toBe(200)
                 const shotB = readFirePayload(fireB.payload)
                 const chunkShotB = readChunkShot(shotB)
-                const fireButtonB = sessionB.page.getByTestId('mining-fire-button')
+                const fireButtonB = getMiningFireButton(sessionB.page)
                 await expect(fireButtonB, `${userBLabel} successful UI fire starts the client cooldown`).toBeDisabled()
                 await expect(fireButtonB, `${userBLabel} client cooldown is accessible in Russian`).toHaveAttribute(
                     'aria-label',
@@ -1003,7 +1111,20 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
                     })
                 )
             } finally {
-                await sessionB.context.close()
+                try {
+                    await sessionBContext?.close()
+                } finally {
+                    try {
+                        await firefoxBrowser.close()
+                    } finally {
+                        if (crossEngineBrowserEvidence) {
+                            await testInfo.attach('mmoomm-mining-cross-engine-browser-versions.json', {
+                                body: Buffer.from(JSON.stringify(crossEngineBrowserEvidence, null, 2)),
+                                contentType: 'application/json'
+                            })
+                        }
+                    }
+                }
             }
         } finally {
             await disposeApiContext(apiB)
@@ -1020,11 +1141,7 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
         }
 
         for (const locale of ['en', 'ru'] as const) {
-            await switchRuntimeLocale(page, locale)
-            // The locale switch is a full page navigation — the runtime lands on
-            // the default Welcome section; re-open Space so the canvas remounts
-            // with a clean target/error state.
-            await openMmoommSpaceSection(page)
+            await openMmoommMiningRuntime(page, applicationId, miningScopeEntityId, locale)
             await expectMiningBeltVisible(page, `${label} ${locale} belt`)
 
             const docsShots: Array<{ stage: string; pagePath: string }> = []
@@ -1068,9 +1185,17 @@ test.describe('MMOOMM PlayCanvas Editor snapshot import mining', () => {
         }
 
         // ── l. G5 manual-acceptance evidence ──
+        if (!crossEngineBrowserEvidence) {
+            throw new Error('Cross-engine multiplayer browser version evidence was not captured')
+        }
         const manualAcceptance = {
-            flightRegression:
-                'Covered by the existing snapshot-import-mmoomm-app-runtime.spec.ts flight/multi-ship matrix — intentionally not duplicated here.',
+            flightRegression: 'Covered by the authenticated full-window PlayCanvas runtime flow.',
+            crossEngineMultiplayer: {
+                fact: 'User A used the Playwright Chromium fixture; User B used a separately launched Firefox Browser instance with separate credentials and an authenticated context.',
+                separateBrowserInstances: true,
+                separateAuthenticatedContexts: true,
+                ...crossEngineBrowserEvidence
+            },
             miningBeltPlacement: {
                 screenshotViewports: [MINING_DOCS_VIEWPORT_NAME],
                 overflowViewports: MINING_SCREENSHOT_VIEWPORTS.map((viewport) => `${viewport.width}x${viewport.height}`),

@@ -39,6 +39,12 @@ describe('ingestGitPackage', () => {
         })
     })
 
+    it('allows system startup registration without impersonating an administrator user', async () => {
+        const result = await ingestGitPackage({} as DbExecutor, { ...baseInput, userId: null })
+
+        expect(result).toMatchObject({ packageName: baseInput.packageName, version: baseInput.version })
+    })
+
     it('rejects moving refs, weak integrity and unapproved hosts', async () => {
         await expect(ingestGitPackage({} as DbExecutor, { ...baseInput, revision: 'main' })).rejects.toThrow()
         await expect(ingestGitPackage({} as DbExecutor, { ...baseInput, integrity: 'sha256:short' })).rejects.toThrow()

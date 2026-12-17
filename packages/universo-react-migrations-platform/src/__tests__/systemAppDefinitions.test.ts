@@ -488,6 +488,8 @@ describe('systemAppDefinitions compiler capability bridge', () => {
                         })
                     ])
                 }),
+                expect.objectContaining({ kind: 'object', codename: 'packages', tableName: 'obj_packages' }),
+                expect.objectContaining({ kind: 'relation', codename: 'metahub_packages', tableName: 'rel_metahub_packages' }),
                 expect.objectContaining({
                     kind: 'document',
                     codename: 'template_versions',
@@ -526,6 +528,18 @@ describe('systemAppDefinitions compiler capability bridge', () => {
                             isRequired: true
                         })
                     ])
+                }),
+                expect.objectContaining({ kind: 'object', codename: 'theme_presets', tableName: 'obj_theme_presets' }),
+                expect.objectContaining({ kind: 'relation', codename: 'theme_preset_audits', tableName: 'rel_theme_preset_audits' }),
+                expect.objectContaining({
+                    kind: 'relation',
+                    codename: 'metahub_source_dependencies',
+                    tableName: 'rel_metahub_source_dependencies'
+                }),
+                expect.objectContaining({
+                    kind: 'relation',
+                    codename: 'metahub_source_dependency_audits',
+                    tableName: 'rel_metahub_source_dependency_audits'
                 })
             ]
         })

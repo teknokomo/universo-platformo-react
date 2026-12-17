@@ -12,8 +12,14 @@ import {
     ProductRuntimeAdapterError,
     ProductRuntimeAdapterRegistry,
     type ProductRuntimeAdapter,
-    type ProductRuntimeBrowserAdapterArtifact
+    type ProductRuntimeBrowserAdapterArtifact,
+    type ProductRuntimeBrowserUiArtifact
 } from './productRuntimeAdapterRegistry'
+import {
+    MAX_PRODUCT_RUNTIME_BROWSER_UI_ARTIFACT_BYTES,
+    productRuntimeBrowserUiArtifactDescriptorSchema
+} from './productRuntimeAdapterTypes'
+import { bindVerifiedProductRuntimeAdapterAttestation } from './productRuntimeArtifactAttestation'
 import {
     isAllowedProductAdapterGitRepositoryUrl,
     PRODUCT_ADAPTER_PACKAGE_NAME_PATTERN,
@@ -642,6 +648,7 @@ export const loadProductRuntimeAdapter = async (
         }
         const adapter = assertCompatibility((createAdapter as () => ProductRuntimeAdapter)(), options)
         const browserAdapter = adapter.manifest.browserAdapter
+        let browserArtifact: ProductRuntimeBrowserAdapterArtifact | undefined
         if (browserAdapter) {
             if (
                 browserAdapter.adapterAbiVersion !== BROWSER_ADAPTER_ABI_VERSION ||
@@ -662,11 +669,41 @@ export const loadProductRuntimeAdapter = async (
                 adapterAbiVersion: BROWSER_ADAPTER_ABI_VERSION,
                 artifactHash
             }
-            registry.register(adapter, { descriptor, bytes })
-        } else {
-            registry.register(adapter)
+            browserArtifact = { descriptor, bytes }
         }
-        return adapter
+
+        const browserUi = adapter.manifest.browserUi
+        let browserUiArtifact: ProductRuntimeBrowserUiArtifact | undefined
+        if (browserUi !== undefined) {
+            if (!browserUi || typeof browserUi !== 'object' || Array.isArray(browserUi)) {
+                throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_CONFIGURATION_INVALID')
+            }
+            const parsedDescriptor = productRuntimeBrowserUiArtifactDescriptorSchema.safeParse(browserUi.descriptor)
+            if (
+                typeof browserUi.artifactPath !== 'string' ||
+                !browserUi.artifactPath.trim() ||
+                browserUi.artifactPath !== browserUi.artifactPath.trim() ||
+                !parsedDescriptor.success ||
+                parsedDescriptor.data.productId !== adapter.manifest.productId ||
+                parsedDescriptor.data.productVersion !== adapter.manifest.productVersion
+            ) {
+                throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_CONFIGURATION_INVALID')
+            }
+            const bytes = await artifact.readFile(browserUi.artifactPath)
+            if (bytes.length === 0 || bytes.length > MAX_PRODUCT_RUNTIME_BROWSER_UI_ARTIFACT_BYTES) {
+                throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_INTEGRITY_MISMATCH')
+            }
+            const artifactHash = createHash('sha256').update(bytes).digest('hex')
+            if (parsedDescriptor.data.artifactHash !== artifactHash) {
+                throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_INTEGRITY_MISMATCH')
+            }
+            browserUiArtifact = { descriptor: parsedDescriptor.data, bytes }
+        }
+
+        if (!bindVerifiedProductRuntimeAdapterAttestation(artifact, adapter, browserArtifact?.descriptor.artifactHash ?? null)) {
+            throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_INTEGRITY_MISMATCH')
+        }
+        return registry.registerLoadedAdapter(adapter, browserArtifact, browserUiArtifact)
     } catch (error) {
         if (lease) {
             try {

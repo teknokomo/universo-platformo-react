@@ -239,7 +239,20 @@ export function useCopyApplication() {
 
             if (copyOptions.createSchema) {
                 try {
-                    await connectorsApi.syncApplication(copiedApplication.id, false)
+                    const preview = await connectorsApi.getApplicationDiff(copiedApplication.id)
+                    if (!preview.sourceCompositionLock || !Number.isSafeInteger(preview.applicationVersion)) {
+                        throw new Error(
+                            t(
+                                'connectors.diffDialog.sourcePreviewRequired',
+                                'Refresh the publication preview before synchronizing this application.'
+                            )
+                        )
+                    }
+                    await connectorsApi.syncApplication(copiedApplication.id, {
+                        confirmDestructive: false,
+                        applicationVersion: preview.applicationVersion!,
+                        sourceCompositionLock: preview.sourceCompositionLock
+                    })
                 } catch (error: unknown) {
                     throw new CopySyncStepError(copiedApplication.id, error)
                 }
@@ -625,7 +638,10 @@ export function useCreateConnector() {
         },
         onError: (error: Error, _variables, context) => {
             rollbackOptimisticSnapshots(queryClient, context?.previousSnapshots)
-            enqueueSnackbar(resolveApiErrorMessage(error, t('connectors.createError', 'Failed to create connector')), { variant: 'error' })
+            const fallbackMessage = isApiError(error, 'APPLICATION_PUBLICATION_SOURCE_LIMIT_EXCEEDED')
+                ? t('connectors.create.sourceLimitReached', 'This application already has the maximum number of publication sources.')
+                : t('connectors.createError', 'Failed to create connector')
+            enqueueSnackbar(resolveApiErrorMessage(error, fallbackMessage), { variant: 'error' })
         },
         onSettled: (_data, _error, variables) => {
             safeInvalidateQueriesInactive(
@@ -749,8 +765,21 @@ export function useSyncConnector() {
     const { t } = useTranslation('applications')
 
     return useMutation({
-        mutationFn: async ({ applicationId, confirmDestructive = false, layoutResolutionPolicy, schemaOptions }: SyncConnectorParams) => {
-            return connectorsApi.syncApplication(applicationId, confirmDestructive, layoutResolutionPolicy, schemaOptions)
+        mutationFn: async ({
+            applicationId,
+            confirmDestructive = false,
+            applicationVersion,
+            sourceCompositionLock,
+            layoutResolutionPolicy,
+            schemaOptions
+        }: SyncConnectorParams) => {
+            return connectorsApi.syncApplication(applicationId, {
+                confirmDestructive,
+                applicationVersion,
+                layoutResolutionPolicy,
+                schemaOptions,
+                sourceCompositionLock
+            })
         },
         onSuccess: (data, variables) => {
             // Invalidate application-related queries

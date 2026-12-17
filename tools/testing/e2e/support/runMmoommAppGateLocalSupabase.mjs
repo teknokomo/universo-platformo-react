@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import path from 'node:path'
 import process from 'node:process'
@@ -19,138 +20,174 @@ const shadowEnv = {
     MMOOMM_SHADOW_PLAN_PATH: planPath,
     MMOOMM_SHADOW_GENERATED_FIXTURE_PATH: fixturePath
 }
+const suiteGeneratorEnv = {
+    ...localSupabaseEnv,
+    MMOOMM_SHADOW_PLAN_PATH: planPath
+}
+const SAFE_SUITE_RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u
 
-export const buildMmoommAppGateSteps = () => [
-    { command: 'pnpm', args: ['supabase:e2e:start:minimal'] },
-    { command: 'pnpm', args: ['env:e2e:local-supabase'] },
-    { command: 'pnpm', args: ['doctor:e2e:local-supabase'] },
-    { command: 'pnpm', args: ['build:e2e'], env: localSupabaseEnv },
-    { command: 'pnpm', args: ['--filter', '@universo-react/playcanvas-editor-frontend', 'editor:build'] },
-    {
-        command: process.execPath,
-        args: [
-            'tools/testing/e2e/run-playwright-suite.mjs',
-            'tools/testing/e2e/specs/generators/mmoomm-playcanvas-script-parser.spec.ts',
-            '--project',
-            'generators'
-        ],
-        env: localSupabaseEnv
-    },
-    {
-        command: process.execPath,
-        args: [
-            'tools/testing/e2e/run-playwright-suite.mjs',
-            'tools/testing/e2e/specs/contracts/runtime-ux-oracles.spec.ts',
-            '--project',
-            'chromium'
-        ],
-        env: localSupabaseEnv
-    },
-    { command: 'pnpm', args: ['prepare:mmoomm-shadow-plan'] },
-    {
-        command: process.execPath,
-        args: [
-            'tools/testing/e2e/run-playwright-suite.mjs',
-            '--project',
-            'generators',
-            '--grep',
-            'executes the product CLI plan and writes only ignored shadow artifacts'
-        ],
-        env: shadowEnv
-    },
-    { command: 'pnpm', args: ['check:mmoomm-app-fixture-drift', '--', fixturePath] },
-    {
-        command: process.execPath,
-        args: [
-            'tools/testing/e2e/run-playwright-suite.mjs',
-            'tools/testing/e2e/specs/flows/snapshot-import-mmoomm-app-economy.spec.ts',
-            '--project',
-            'chromium'
-        ],
-        env: generatedFixtureEnv
-    },
-    {
-        command: process.execPath,
-        args: [
-            'tools/testing/e2e/run-playwright-suite.mjs',
-            'tools/testing/e2e/specs/flows/snapshot-import-mmoomm-app-mining.spec.ts',
-            '--project',
-            'chromium'
-        ],
-        env: generatedFixtureEnv
-    },
-    {
-        command: process.execPath,
-        args: [
-            'tools/testing/e2e/run-playwright-suite.mjs',
-            'tools/testing/e2e/specs/flows/snapshot-import-mmoomm-app-runtime.spec.ts',
-            '--project',
-            'chromium'
-        ],
-        env: generatedFixtureEnv
-    },
-    {
-        command: process.execPath,
-        args: [
-            'tools/testing/e2e/run-playwright-suite.mjs',
-            'tools/testing/e2e/specs/flows/snapshot-import-mmoomm-app-parity.spec.ts',
-            '--project',
-            'chromium'
-        ],
-        env: generatedFixtureEnv
-    },
-    {
-        command: process.execPath,
-        args: [
-            'tools/testing/e2e/run-playwright-suite.mjs',
-            'tools/testing/e2e/specs/flows/snapshot-import-mmoomm-app-editor-roundtrip.spec.ts',
-            '--project',
-            'chromium'
-        ],
-        env: generatedFixtureEnv
-    },
-    {
-        command: process.execPath,
-        args: [
-            'tools/testing/e2e/run-playwright-suite.mjs',
-            'tools/testing/e2e/specs/flows/playcanvas-editor-scene-save-conflict.spec.ts',
-            '--project',
-            'chromium',
-            '--grep',
-            'PlayCanvas Editor two-session stale checksum save conflict'
-        ],
-        env: generatedFixtureEnv
-    },
-    {
-        command: process.execPath,
-        args: ['tools/testing/e2e/run-playwright-suite.mjs', '--project', 'chromium', '--grep', 'PlayCanvas sourcefiles'],
-        env: generatedFixtureEnv
-    },
-    {
-        command: process.execPath,
-        args: [
-            'tools/testing/e2e/run-playwright-suite.mjs',
-            'tools/testing/e2e/specs/flows/playcanvas-editor-assets.spec.ts',
-            '--project',
-            'chromium',
-            '--grep',
-            'creates, renames, opens, and deletes'
-        ],
-        env: generatedFixtureEnv
-    },
-    {
-        command: process.execPath,
-        args: [
-            'tools/testing/e2e/run-playwright-suite.mjs',
-            'tools/testing/e2e/specs/flows/playcanvas-editor-assets.spec.ts',
-            '--project',
-            'chromium',
-            '--grep',
-            'PlayCanvas asset authorization isolates owner, admin, editor, member, and non-member access'
-        ],
-        env: generatedFixtureEnv
-    }
-]
+export const buildMmoommAppGateSteps = (suiteRunId = randomUUID()) => {
+    if (!SAFE_SUITE_RUN_ID.test(suiteRunId)) throw new Error('MMOOMM MVP Plus suite run id must be a safe artifact path segment')
+    const suiteSourceRunEnv = { ...suiteGeneratorEnv, MMOOMM_MVP_PLUS_SUITE_RUN_ID: suiteRunId }
+    const suiteTargetRunEnv = { ...localSupabaseEnv, MMOOMM_MVP_PLUS_SUITE_RUN_ID: suiteRunId }
+
+    return [
+        { command: 'pnpm', args: ['supabase:e2e:start:minimal'] },
+        { command: 'pnpm', args: ['env:e2e:local-supabase'] },
+        { command: 'pnpm', args: ['doctor:e2e:local-supabase'] },
+        { command: 'pnpm', args: ['build:e2e'], env: localSupabaseEnv },
+        { command: 'pnpm', args: ['--filter', '@universo-react/playcanvas-editor-frontend', 'editor:build'] },
+        {
+            command: process.execPath,
+            args: [
+                'tools/testing/e2e/run-playwright-suite.mjs',
+                'tools/testing/e2e/specs/generators/mmoomm-playcanvas-script-parser.spec.ts',
+                '--project',
+                'generators'
+            ],
+            env: localSupabaseEnv
+        },
+        {
+            command: process.execPath,
+            args: [
+                'tools/testing/e2e/run-playwright-suite.mjs',
+                'tools/testing/e2e/specs/contracts/runtime-ux-oracles.spec.ts',
+                '--project',
+                'chromium'
+            ],
+            env: localSupabaseEnv
+        },
+        { command: 'pnpm', args: ['prepare:mmoomm-shadow-plan'] },
+        {
+            command: process.execPath,
+            args: [
+                'tools/testing/e2e/run-playwright-suite.mjs',
+                'tools/testing/e2e/specs/generators/mmoomm-mvp-plus-suite-generator.spec.ts',
+                '--project',
+                'generators'
+            ],
+            // The source run creates the suite and exports a checksummed ZIP into
+            // an ignored run directory that survives the wrapper's database reset.
+            env: suiteSourceRunEnv
+        },
+        {
+            command: process.execPath,
+            args: [
+                'tools/testing/e2e/run-playwright-suite.mjs',
+                'tools/testing/e2e/specs/generators/mmoomm-mvp-plus-suite-import.spec.ts',
+                '--project',
+                'generators'
+            ],
+            // A second wrapper invocation resets the database before importing
+            // the source ZIP, so imported target records cannot resolve to the
+            // source applications that existed during generation.
+            env: suiteTargetRunEnv
+        },
+        {
+            command: process.execPath,
+            args: [
+                'tools/testing/e2e/run-playwright-suite.mjs',
+                '--project',
+                'generators',
+                '--grep',
+                'executes the product CLI plan and writes only ignored shadow artifacts'
+            ],
+            env: shadowEnv
+        },
+        { command: 'pnpm', args: ['check:mmoomm-app-fixture-drift', '--', fixturePath] },
+        {
+            command: process.execPath,
+            args: [
+                'tools/testing/e2e/run-playwright-suite.mjs',
+                'tools/testing/e2e/specs/flows/snapshot-import-mmoomm-app-economy.spec.ts',
+                '--project',
+                'chromium'
+            ],
+            env: generatedFixtureEnv
+        },
+        {
+            command: process.execPath,
+            args: [
+                'tools/testing/e2e/run-playwright-suite.mjs',
+                'tools/testing/e2e/specs/flows/snapshot-import-mmoomm-app-mining.spec.ts',
+                '--project',
+                'chromium'
+            ],
+            env: generatedFixtureEnv
+        },
+        {
+            command: process.execPath,
+            args: [
+                'tools/testing/e2e/run-playwright-suite.mjs',
+                'tools/testing/e2e/specs/flows/mmoomm-full-window-runtime.spec.ts',
+                '--project',
+                'chromium'
+            ],
+            env: generatedFixtureEnv
+        },
+        {
+            command: process.execPath,
+            args: [
+                'tools/testing/e2e/run-playwright-suite.mjs',
+                'tools/testing/e2e/specs/flows/mmoomm-full-window-runtime.spec.ts',
+                '--project',
+                'firefox'
+            ],
+            env: generatedFixtureEnv
+        },
+        {
+            command: process.execPath,
+            args: [
+                'tools/testing/e2e/run-playwright-suite.mjs',
+                'tools/testing/e2e/specs/flows/snapshot-import-mmoomm-app-editor-roundtrip.spec.ts',
+                '--project',
+                'chromium'
+            ],
+            env: generatedFixtureEnv
+        },
+        {
+            command: process.execPath,
+            args: [
+                'tools/testing/e2e/run-playwright-suite.mjs',
+                'tools/testing/e2e/specs/flows/playcanvas-editor-scene-save-conflict.spec.ts',
+                '--project',
+                'chromium',
+                '--grep',
+                'PlayCanvas Editor two-session stale checksum save conflict'
+            ],
+            env: generatedFixtureEnv
+        },
+        {
+            command: process.execPath,
+            args: ['tools/testing/e2e/run-playwright-suite.mjs', '--project', 'chromium', '--grep', 'PlayCanvas sourcefiles'],
+            env: generatedFixtureEnv
+        },
+        {
+            command: process.execPath,
+            args: [
+                'tools/testing/e2e/run-playwright-suite.mjs',
+                'tools/testing/e2e/specs/flows/playcanvas-editor-assets.spec.ts',
+                '--project',
+                'chromium',
+                '--grep',
+                'creates, renames, opens, and deletes'
+            ],
+            env: generatedFixtureEnv
+        },
+        {
+            command: process.execPath,
+            args: [
+                'tools/testing/e2e/run-playwright-suite.mjs',
+                'tools/testing/e2e/specs/flows/playcanvas-editor-assets.spec.ts',
+                '--project',
+                'chromium',
+                '--grep',
+                'PlayCanvas asset authorization isolates owner, admin, editor, member, and non-member access'
+            ],
+            env: generatedFixtureEnv
+        }
+    ]
+}
 
 const startSupabaseStep = { command: 'pnpm', args: ['supabase:e2e:start:minimal'] }
 const stopSupabaseStep = { command: 'pnpm', args: ['supabase:e2e:stop'] }

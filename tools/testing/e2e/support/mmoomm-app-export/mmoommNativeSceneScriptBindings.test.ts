@@ -62,14 +62,27 @@ const expectedBindings: MmoommNativeSceneScriptBinding[] = [
         sceneEntityStableId: 'camera',
         scriptName: 'followCamera',
         attributeValues: { controlledEntityId: 'ship', distance: 48 },
-        sortOrder: 2,
+        sortOrder: 0,
         enabled: false
     }
 ]
 
-test('reads tagged Editor v2.30.4 script components in scene traversal order', () => {
+test('reads tagged Editor v2.30.4 script components using per-entity script order', () => {
     assert.deepEqual(readMmoommNativeSceneScriptBindings(scenePayload()), expectedBindings)
     assertMmoommNativeSceneScriptBindings(scenePayload(), expectedBindings)
+})
+
+test('keeps binding order stable when Editor reorders scene entities', () => {
+    const original = scenePayload()
+    const reordered = scenePayload()
+    reordered.entities.reverse()
+
+    const project = (payload: ReturnType<typeof scenePayload>) =>
+        readMmoommNativeSceneScriptBindings(payload)
+            .map(({ sceneEntityStableId, scriptName, sortOrder }) => ({ sceneEntityStableId, scriptName, sortOrder }))
+            .sort((left, right) => left.scriptName.localeCompare(right.scriptName))
+
+    assert.deepEqual(project(reordered), project(original))
 })
 
 test('rejects duplicate scripts, malformed order and missing target entities without writing', () => {

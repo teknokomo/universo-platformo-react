@@ -23,6 +23,7 @@ import {
     assertRegisters
 } from './economy-validation'
 import { assertExport, assertLayouts, assertModules, assertPublication, assertRuntimeLayout, assertVerify } from './runtime-validation'
+import { assertDomainObjects, assertDomainRows } from './domain-validation'
 import type { MmoommShadowPlanStep, MmoommShadowStepType } from './types'
 
 const PARAMETER_KEYS: Record<MmoommShadowStepType, readonly string[]> = {
@@ -46,7 +47,9 @@ const PARAMETER_KEYS: Record<MmoommShadowStepType, readonly string[]> = {
     seedEconomyRows: ['rows'],
     createMiningEnumerationAndConstants: ['enumeration', 'constants'],
     createMiningObjects: ['object'],
+    createDomainObjects: ['objects'],
     seedAsteroidRows: ['objectCodename', 'rows'],
+    seedDomainRows: ['rows'],
     authorScripts: ['projectCodename', 'scripts'],
     bindSceneScripts: ['projectCodename', 'sceneCodename', 'bindings'],
     createRuntimeModules: ['modules'],
@@ -139,8 +142,14 @@ export const validateStepParams = (step: MmoommShadowPlanStep, path: string, inv
         case 'createMiningObjects':
             assertMiningObjects(params, `${path}.params`)
             break
+        case 'createDomainObjects':
+            assertDomainObjects(params, `${path}.params`)
+            break
         case 'seedAsteroidRows':
             assertAsteroidRows(params, `${path}.params`)
+            break
+        case 'seedDomainRows':
+            assertDomainRows(params, `${path}.params`)
             break
         case 'authorScripts':
             assertScripts(params, `${path}.params`, inventory)

@@ -19,11 +19,13 @@ import {
     Typography,
     CircularProgress,
     Alert,
+    Chip,
     List,
     ListItem,
     ListItemIcon,
     ListItemText,
     Divider,
+    Stack,
     Table,
     TableBody,
     TableCell,
@@ -48,6 +50,7 @@ import type {
     ApplicationLayoutChange,
     ApplicationLayoutSyncPolicy,
     ApplicationLayoutSyncResolution,
+    ApplicationPublicationCompositionLock,
     VersionedLocalizedContent
 } from '@universo-react/types'
 import { useApplicationDiff } from '../hooks/useConnectorSync'
@@ -217,11 +220,15 @@ export interface ConnectorDiffDialogProps {
     onClose: () => void
     onSync: (
         confirmDestructive: boolean,
-        layoutResolutionPolicy?: ApplicationLayoutSyncPolicy,
-        schemaOptions?: {
-            workspaceModeRequested?: 'enabled' | 'not_requested' | null
-            acknowledgeIrreversibleWorkspaceEnablement?: boolean
-        }
+        layoutResolutionPolicy: ApplicationLayoutSyncPolicy | undefined,
+        schemaOptions:
+            | {
+                  workspaceModeRequested?: 'enabled' | 'not_requested' | null
+                  acknowledgeIrreversibleWorkspaceEnablement?: boolean
+              }
+            | undefined,
+        sourceCompositionLock: ApplicationPublicationCompositionLock,
+        applicationVersion: number
     ) => Promise<void>
     isSyncing: boolean
     uiLocale: string
@@ -565,17 +572,22 @@ export function ConnectorDiffDialog({
 
     const handleSync = async (confirmDestructive: boolean) => {
         setSyncErrorMessage(null)
+        const sourceCompositionLock = diffData?.sourceCompositionLock
+        const applicationVersion = diffData?.applicationVersion
+        if (!sourceCompositionLock || !Number.isSafeInteger(applicationVersion)) {
+            setSyncErrorMessage(
+                t('connectors.diffDialog.sourcePreviewRequired', 'Refresh the publication preview before synchronizing this application.')
+            )
+            await refetchDiff()
+            return
+        }
         try {
             const layoutResolutionPolicy = buildLayoutResolutionPolicy()
             const schemaOptions = buildSchemaOptions()
-            if (schemaOptions) {
-                await onSync(confirmDestructive, layoutResolutionPolicy, schemaOptions)
-            } else {
-                await onSync(confirmDestructive, layoutResolutionPolicy)
-            }
+            await onSync(confirmDestructive, layoutResolutionPolicy, schemaOptions, sourceCompositionLock, applicationVersion!)
         } catch (error) {
             const responseData = (error as { response?: { data?: { error?: string; message?: string } } })?.response?.data
-            const errorCode = responseData?.error
+            const errorCode = (error as { response?: { data?: { code?: string } } })?.response?.data?.code ?? responseData?.error
             if (errorCode === 'APPLICATION_LAYOUT_STALE_DIFF' || errorCode === 'APPLICATION_LAYOUT_RESOLUTION_REQUIRED') {
                 setBulkLayoutResolution('')
                 setLayoutOverrides({})
@@ -603,6 +615,58 @@ export function ConnectorDiffDialog({
                 return
             }
 
+            if (errorCode === 'APPLICATION_PUBLICATION_PREVIEW_STALE') {
+                setSyncErrorMessage(
+                    t(
+                        'connectors.diffDialog.publicationPreviewStale',
+                        'The linked publications changed after preview. Review the refreshed source list before synchronizing.'
+                    )
+                )
+                await refetchDiff()
+                return
+            }
+
+            if (errorCode === 'APPLICATION_PUBLICATION_SOURCE_UNAVAILABLE') {
+                setSyncErrorMessage(
+                    t(
+                        'connectors.diffDialog.sourceUnavailable',
+                        'A linked publication is no longer available to your account. Ask its owner to restore access or remove the source.'
+                    )
+                )
+                await refetchDiff()
+                return
+            }
+
+            if (errorCode === 'APPLICATION_PUBLICATION_COMPOSITION_INVALID' || errorCode === 'APPLICATION_PUBLICATION_COMPOSITION_EMPTY') {
+                setSyncErrorMessage(
+                    t(
+                        'connectors.diffDialog.sourceCompositionInvalid',
+                        'The linked publications cannot be combined safely. Resolve the source conflicts and refresh the preview.'
+                    )
+                )
+                await refetchDiff()
+                return
+            }
+
+            if (errorCode === 'APPLICATION_PUBLICATION_SCHEMA_OPTIONS_CONFLICT') {
+                setSyncErrorMessage(
+                    t(
+                        'connectors.diffDialog.sourceSchemaOptionsConflict',
+                        'The linked sources request different workspace settings. Align their settings and refresh the preview.'
+                    )
+                )
+                await refetchDiff()
+                return
+            }
+
+            if (errorCode === 'APPLICATION_PUBLICATION_SOURCE_REQUIRED') {
+                setSyncErrorMessage(
+                    t('connectors.diffDialog.sourceRequired', 'Link at least one published metahub before synchronizing this application.')
+                )
+                await refetchDiff()
+                return
+            }
+
             setSyncErrorMessage(responseData?.message ?? t('errors.connectionFailed', 'Failed to load schema changes'))
         }
     }
@@ -613,9 +677,112 @@ export function ConnectorDiffDialog({
     const additiveStructured = (diffData?.diff?.details?.changes?.additive ?? []) as StructuredDiffChange[]
     const destructiveStructured = (diffData?.diff?.details?.changes?.destructive ?? []) as StructuredDiffChange[]
     const hasCreateEntityGroupDetails = createEntityGroups.length > 0
+    const graphSources = diffData?.sourceCompositionLock?.sourceGraphLock?.sources ?? []
+    const graphRootsByLinkId = new Map<string, (typeof graphSources)[number]>()
+    graphSources.forEach((source) => {
+        if (source.origin.kind === 'connector') graphRootsByLinkId.set(source.origin.linkId, source)
+    })
     const workspaceModeSection =
         diffData && !diffError ? (
             <Box sx={{ mb: 2 }}>
+                {diffData.sourcePreview ? (
+                    <Box sx={{ mb: 2 }}>
+                        <Typography variant='subtitle1' sx={{ fontWeight: 600, mb: 1 }}>
+                            {t('connectors.diffDialog.sourcePreviewTitle', 'Linked publication sources')}
+                        </Typography>
+                        <Alert severity='info' sx={{ mb: 1 }}>
+                            {t(
+                                'connectors.diffDialog.sourcePreviewReadOnly',
+                                'These are read-only links. Applying sync materializes the published revisions in this application and does not change the source metahubs.'
+                            )}
+                        </Alert>
+                        <List dense disablePadding aria-label={t('connectors.diffDialog.sourcePreviewTitle', 'Linked publication sources')}>
+                            {diffData.sourcePreview.map((source, index) => {
+                                const metahubName =
+                                    resolveSchemaDisplayText(source.metahubName, uiLocale, true) ||
+                                    t('connectors.diffDialog.unnamedSource', 'Linked metahub')
+                                const publicationName =
+                                    resolveSchemaDisplayText(source.publicationName, uiLocale, true) ||
+                                    t('connectors.diffDialog.unnamedPublication', 'Published content')
+                                const connectorName = resolveSchemaDisplayText(source.connectorName, uiLocale, true)
+                                const revision =
+                                    source.publicationVersionNumber === null
+                                        ? t('connectors.diffDialog.revisionUnavailable', 'Revision unavailable')
+                                        : t('connectors.diffDialog.sourceRevision', 'Version {{version}}', {
+                                              version: source.publicationVersionNumber
+                                          })
+                                const directSource = diffData.sourceCompositionLock?.sources[index]
+                                const graphRoot = directSource ? graphRootsByLinkId.get(directSource.linkId) : undefined
+                                const dependencies = graphRoot?.dependencies.map((dependency) => dependency.namespace) ?? []
+                                const key = directSource?.linkId ?? source.order
+                                return (
+                                    <ListItem key={key} disableGutters alignItems='flex-start'>
+                                        <ListItemIcon sx={{ minWidth: 36 }}>
+                                            <CheckCircleOutlineIcon color='primary' fontSize='small' />
+                                        </ListItemIcon>
+                                        <Box sx={{ minWidth: 0, flex: 1 }}>
+                                            <ListItemText
+                                                primary={metahubName}
+                                                secondary={[publicationName, revision, connectorName].filter(Boolean).join(' · ')}
+                                                slotProps={{
+                                                    primary: { sx: { overflowWrap: 'anywhere' } },
+                                                    secondary: { sx: { overflowWrap: 'anywhere' } }
+                                                }}
+                                            />
+                                            <Stack
+                                                direction='row'
+                                                spacing={1}
+                                                useFlexGap
+                                                sx={[{ flexWrap: 'wrap' }, { mt: 0.5, alignItems: 'center' }]}
+                                            >
+                                                <Chip
+                                                    label={t('connectors.diffDialog.sourceOrder', 'Source {{order}}', { order: index + 1 })}
+                                                    size='small'
+                                                    variant='outlined'
+                                                />
+                                                {graphRoot?.accessState === 'available' && (
+                                                    <Chip
+                                                        label={t('connectors.diffDialog.sourceAvailable', 'Available')}
+                                                        color='success'
+                                                        size='small'
+                                                        variant='outlined'
+                                                    />
+                                                )}
+                                            </Stack>
+                                            {graphRoot && (
+                                                <Typography
+                                                    variant='caption'
+                                                    component='div'
+                                                    sx={[{ color: 'text.secondary' }, { mt: 0.5 }]}
+                                                >
+                                                    {t(
+                                                        'connectors.diffDialog.sourceTracksActive',
+                                                        'Tracks the active publication between previews; sync pins the version shown above.'
+                                                    )}
+                                                </Typography>
+                                            )}
+                                            {dependencies.length > 0 && (
+                                                <Typography
+                                                    variant='caption'
+                                                    component='div'
+                                                    sx={[{ color: 'text.secondary' }, { mt: 0.5, overflowWrap: 'anywhere' }]}
+                                                >
+                                                    {t(
+                                                        'connectors.diffDialog.sourceDependencies',
+                                                        'Depends on pinned sources: {{namespaces}}',
+                                                        {
+                                                            namespaces: dependencies.join(', ')
+                                                        }
+                                                    )}
+                                                </Typography>
+                                            )}
+                                        </Box>
+                                    </ListItem>
+                                )
+                            })}
+                        </List>
+                    </Box>
+                ) : null}
                 {runtimeWorkspacePolicy === 'required' ? (
                     <>
                         <Alert severity='info' sx={{ mb: 1 }}>
@@ -922,6 +1089,39 @@ export function ConnectorDiffDialog({
         </Box>
     )
 
+    const diffErrorCode = (diffError as { response?: { data?: { code?: string; error?: string } } } | null)?.response?.data
+    const resolvedDiffErrorCode = diffErrorCode?.code ?? diffErrorCode?.error
+    const diffErrorMessage =
+        resolvedDiffErrorCode === 'APPLICATION_PUBLICATION_SOURCE_REQUIRED'
+            ? t('connectors.diffDialog.sourceRequired', 'Link at least one published metahub before synchronizing this application.')
+            : resolvedDiffErrorCode === 'APPLICATION_PUBLICATION_SOURCE_UNAVAILABLE'
+            ? t(
+                  'connectors.diffDialog.sourceUnavailable',
+                  'A linked publication is no longer available to your account. Ask its owner to restore access or remove the source.'
+              )
+            : resolvedDiffErrorCode === 'APPLICATION_PUBLICATION_COMPOSITION_INVALID'
+            ? t(
+                  'connectors.diffDialog.sourceCompositionInvalid',
+                  'The linked publications cannot be combined safely. Resolve the source conflicts and refresh the preview.'
+              )
+            : resolvedDiffErrorCode === 'APPLICATION_PUBLICATION_SOURCE_GRAPH_INVALID' ||
+              resolvedDiffErrorCode === 'APPLICATION_PUBLICATION_SOURCE_GRAPH_STALE'
+            ? t(
+                  'connectors.diffDialog.sourceCompositionInvalid',
+                  'The linked publications cannot be combined safely. Resolve the source conflicts and refresh the preview.'
+              )
+            : resolvedDiffErrorCode === 'APPLICATION_PUBLICATION_SCHEMA_OPTIONS_CONFLICT'
+            ? t(
+                  'connectors.diffDialog.sourceSchemaOptionsConflict',
+                  'The linked sources request different workspace settings. Align their settings and refresh the preview.'
+              )
+            : resolvedDiffErrorCode === 'APPLICATION_PUBLICATION_SOURCE_LIMIT_EXCEEDED'
+            ? t(
+                  'connectors.diffDialog.sourceLimitExceeded',
+                  'This application has too many linked publications to preview. Remove a source and refresh the preview.'
+              )
+            : t('errors.connectionFailed', 'Failed to load schema changes')
+
     return (
         <Dialog open={open} onClose={onClose} maxWidth='md' fullWidth aria-labelledby='connector-diff-dialog-title'>
             <DialogTitle id='connector-diff-dialog-title' component='div'>
@@ -944,7 +1144,7 @@ export function ConnectorDiffDialog({
                         <CircularProgress />
                     </Box>
                 ) : diffError ? (
-                    <Alert severity='error'>{t('errors.connectionFailed', 'Failed to load schema changes')}</Alert>
+                    <Alert severity='error'>{diffErrorMessage}</Alert>
                 ) : needsCreate ? (
                     <Box>
                         {workspaceModeSection}

@@ -1,6 +1,6 @@
 ---
 name: browser-3d-runtime-integration
-description: Use when planning, implementing, or reviewing a browser 3D/game runtime surface inside Universo published applications, especially PlayCanvas canvas widgets, Colyseus realtime clients, game HUDs, lazy-loaded engine widgets, input ownership, game loops, cleanup, or Playwright proof in `apps-template-mui`. Requires the Runtime UI UX Quality Gate for any user-facing screen, dialog, card, table, HUD, widget, or canvas surface.
+description: Use when planning, implementing, or reviewing a browser 3D/game runtime surface inside Universo published applications, including bounded `apps-template-mui` canvas widgets and the approved full-window MMOOMM renderer, Colyseus realtime clients, game HUDs, lazy loading, input ownership, game loops, cleanup, or Playwright proof. Requires the Runtime UI UX Quality Gate for any user-facing screen, dialog, card, table, HUD, widget, or canvas surface.
 metadata:
     version: '1.0.0'
     scope: 'mmoomm-browser-3d-runtime-integration'
@@ -10,7 +10,18 @@ metadata:
 # Browser 3D Runtime Integration
 
 Use this skill for the glue between PlayCanvas/Colyseus and the Universo
-React/MUI runtime shell.
+React runtime.
+
+The normal published-app surface is a bounded `apps-template-mui` widget with
+MUI controls. A narrowly scoped, owner-authorized MMOOMM exception adds the
+Platformo `apps-template-playcanvas` full-window renderer and a separate
+MMOOMM browser-UI extension. That renderer uses the existing authenticated
+`/a/:applicationId` route and host providers; it must not create a second React
+root, auth shell, or query client. Product UI bytes must come from the trusted
+product artifact registry and pass exact hash and compatibility checks before
+execution. PCUI DOM controls are allowed only inside this isolated renderer;
+the existing bounded widget stays MUI-based and MMOOMM `packages/runtime`
+stays free of React and PCUI.
 
 ## Required Companion Skills
 
@@ -27,8 +38,10 @@ decisions, use `colyseus-authoritative-multiplayer`.
 
 Before implementation, state:
 
--   the `apps-template-mui` widget zone or runtime surface that owns the canvas;
--   existing MUI/app-template primitives being reused;
+-   the owning surface: bounded `apps-template-mui` widget or the approved
+    full-window `apps-template-playcanvas` renderer;
+-   existing MUI/app-template primitives being reused for platform surfaces,
+    and the PCUI/DOM boundary used by the product extension;
 -   engine and multiplayer package imports and runtime targets;
 -   lazy-loading strategy if bundle cost matters;
 -   game loop, input, focus, pointer lock, and cleanup ownership;
@@ -38,15 +51,18 @@ Before implementation, state:
 
 ## Workflow
 
-1. Mount the 3D experience inside `apps-template-mui`; do not build a parallel
-   application shell.
+1. Mount the normal 3D widget inside `apps-template-mui`. For the approved
+   full-window MMOOMM renderer, use `apps-template-playcanvas` on the existing
+   authenticated application route; do not build another application shell.
 2. Reuse existing dashboard, widget, dialog, list, table, DataGrid, card, and
    toolbar primitives before proposing a new UI primitive.
 3. Lazy-load PlayCanvas and Colyseus client code when route-level bundle size or
    first paint matters.
 4. Separate platform data from realtime state: use platform/TanStack Query data
    for slow metadata and Colyseus for realtime room state.
-5. Keep HUD/dialog/list controls in MUI and world rendering in the canvas.
+5. Keep controls in MUI for the bounded widget. The isolated full-window
+   product extension may use PCUI DOM controls and semantic HTML; world
+   rendering remains in the single PlayCanvas canvas.
 6. Keep game loops outside React render loops; bridge summarized UI state only.
 7. Define input ownership for keyboard, pointer, pointer lock, focus, Escape,
    dialogs, and text fields.

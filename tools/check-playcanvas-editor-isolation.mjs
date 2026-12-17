@@ -7,6 +7,14 @@ import path from 'node:path'
 const ROOT = process.cwd()
 const PACKAGES_DIR = path.join(ROOT, 'packages')
 const EDITOR_PACKAGE_DIR = 'packages/universo-react-playcanvas-editor-frontend'
+const PLAYCANVAS_APP_TEMPLATE_DIR = 'packages/universo-react-apps-template-playcanvas'
+const EDITOR_UPSTREAM_METADATA_FILE = 'packages/universo-react-metahubs-backend/src/domains/packages/data/seed-packages.json'
+const EDITOR_UPSTREAM_METADATA_REFERENCE_FILES = new Set([
+    EDITOR_UPSTREAM_METADATA_FILE,
+    'packages/universo-react-metahubs-backend/src/tests/services/PackageSeeder.test.ts'
+])
+const EDITOR_PACKAGE_METADATA_VALUE = /(?:^|[\s,{])["']?packageName["']?\s*:\s*(["'])@universo-react\/playcanvas-editor-frontend\1/u
+const PLAYCANVAS_EDITOR_UPSTREAM_METADATA_VALUE = /(?:^|[\s,{])["']?upstreamPackageName["']?\s*:\s*(["'])@playcanvas\/editor\1/u
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json', '.md', '.mdx'])
 const IGNORED_DIRS = new Set(['node_modules', 'dist', 'build', 'coverage', '.turbo', '.tmp'])
 const BLOCKED_REFERENCES = [
@@ -78,13 +86,30 @@ const isAllowedEditorPackageMetadataReference = (relativeFile, blocked) =>
 // Project fixture metadata legitimately stores the editor package name as a
 // value. Only that assignment form is metadata; imports, requires, re-exports
 // and dependency fields still fail the boundary check.
-const isPackageNameMetadataValue = (content, index, blocked) => {
-    if (blocked !== '@universo-react/playcanvas-editor-frontend') return false
+const isPackageNameMetadataValue = (relativeFile, content, index, blocked) => {
     const lineStart = content.lastIndexOf('\n', index) + 1
     const lineEnd = content.indexOf('\n', index)
     const line = content.slice(lineStart, lineEnd === -1 ? content.length : lineEnd)
-    return /(?:^|[\s,{])["']?packageName["']?\s*:\s*["']@universo-react\/playcanvas-editor-frontend["']/u.test(line)
+    let metadataMatch
+    let metadataValue
+
+    if (blocked === '@universo-react/playcanvas-editor-frontend') {
+        metadataMatch = EDITOR_PACKAGE_METADATA_VALUE.exec(line)
+        metadataValue = '@universo-react/playcanvas-editor-frontend'
+    } else if (blocked === '@playcanvas/editor' && EDITOR_UPSTREAM_METADATA_REFERENCE_FILES.has(relativeFile)) {
+        metadataMatch = PLAYCANVAS_EDITOR_UPSTREAM_METADATA_VALUE.exec(line)
+        metadataValue = '@playcanvas/editor'
+    } else {
+        return false
+    }
+
+    if (!metadataMatch) return false
+    const valueOffset = metadataMatch.index + metadataMatch[0].lastIndexOf(metadataValue)
+    return lineStart + valueOffset === index
 }
+
+const isAllowedPlayCanvasRuntimeUiReference = (relativeFile, blocked) =>
+    blocked === '@playcanvas/pcui' && relativeFile.startsWith(`${PLAYCANVAS_APP_TEMPLATE_DIR}/`)
 
 const violations = []
 
@@ -132,7 +157,8 @@ for await (const file of walk(PACKAGES_DIR)) {
             if (
                 !isAllowedEditorPackageFile(relativeFile) &&
                 !isAllowedEditorPackageMetadataReference(relativeFile, blocked) &&
-                !isPackageNameMetadataValue(content, index, blocked)
+                !isPackageNameMetadataValue(relativeFile, content, index, blocked) &&
+                !isAllowedPlayCanvasRuntimeUiReference(relativeFile, blocked)
             ) {
                 violations.push(`${relativeFile}:${lineNumberFor(content, index)}: blocked PlayCanvas Editor boundary reference ${blocked}`)
             }
