@@ -3162,6 +3162,11 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         await expect(sharedConversation).not.toContainText(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/iu)
         await sharedConversation.click()
         await expect(ringoPanel.getByText(standaloneMessage, { exact: true })).toBeVisible({ timeout: 120_000 })
+        await expect(
+            ringoPanel.locator('.mmoomm-browser-ui__ringo-participant-status[data-tone="error"]'),
+            'Embedded Ringo must load participants backed by external auth UUIDs'
+        ).toBeHidden({ timeout: 30_000 })
+        await expect(ringoPanel.locator('.mmoomm-browser-ui__ringo-participant')).not.toHaveCount(0, { timeout: 30_000 })
         const standaloneMessageRow = ringoPanel.locator('.mmoomm-browser-ui__ringo-message').filter({ hasText: standaloneMessage })
         await expect(standaloneMessageRow).toHaveCount(1)
         await expect(standaloneMessageRow.getByText(ringoAttachment.fileName, { exact: true })).toBeVisible()
