@@ -53,6 +53,13 @@ const ledger = {
         'SourceLineId'
     ].map((codename) => ({ id: codename, codename, columnName: codename, dataType: 'STRING', role: null, aggregate: null, required: true }))
 } as unknown as RuntimeLedgerMetadata
+const ledgerWithoutStationProjection = {
+    ...ledger,
+    config: {
+        ...ledger.config,
+        projections: ledger.config.projections.filter((projection) => projection.codename !== 'stockByStation')
+    }
+} as RuntimeLedgerMetadata
 
 describe('MMOOMM canonical InventoryLedger access', () => {
     const listLedgers = jest.spyOn(RuntimeLedgerService.prototype, 'listLedgers')
@@ -94,6 +101,37 @@ describe('MMOOMM canonical InventoryLedger access', () => {
                 filters: { OwnerKey: ids.actor }
             })
         )
+    })
+
+    it('keeps global inventory reads and writes available when the station projection is absent', async () => {
+        listLedgers.mockResolvedValue([ledgerWithoutStationProjection])
+        queryProjection.mockResolvedValue({
+            projection: {
+                codename: 'stockBalance',
+                dimensions: ['OwnerKey', 'NomenclatureCode'],
+                resources: ['Quantity']
+            },
+            rows: [{ OwnerKey: ids.actor, NomenclatureCode: 'ORE', Quantity: 2 }],
+            limit: 1000,
+            offset: 0
+        } as RuntimeLedgerProjectionResult)
+        appendFacts.mockResolvedValue([{ id: ids.fact, idempotent: false }])
+
+        await expect(readRuntimeMmoommInventory(context)).resolves.toEqual({ ORE: 2 })
+        await expect(
+            appendRuntimeMmoommInventoryMovement(context, {
+                itemCode: 'ORE',
+                quantityDelta: -1,
+                stationCode: 'SHIP-CARGO',
+                sourceObjectId: ids.sourceObject,
+                sourceRowId: ids.operation,
+                sourceLineId: 'ship-cargo:remove:ORE',
+                occurredAtMs: 1_800_000_000_050
+            })
+        ).resolves.toMatchObject({ factId: ids.fact, idempotent: false })
+        await expect(readRuntimeMmoommWarehouseInventory(context, 'SOL')).rejects.toMatchObject({
+            body: { code: 'MMOOMM_INVENTORY_UNAVAILABLE' }
+        })
     })
 
     it('reads only the authenticated owner warehouse at a server-resolved location', async () => {

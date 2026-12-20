@@ -96,23 +96,27 @@ describe('Action descriptors (coverage)', () => {
         render(extraEl)
 
         // Validation branches
-        expect(props.validate({ nameVlc: null, codename: '' })).toMatchObject({
+        expect(props.validate({ nameVlc: null, codename: '', sortOrder: 1 })).toMatchObject({
             nameVlc: 'Name is required'
         })
-        expect(props.validate({ nameVlc: makeVlc('X'), codename: 'Bad Code' })).toBeNull()
+        expect(props.validate({ nameVlc: makeVlc('X'), codename: 'Bad Code', sortOrder: 0 })).toMatchObject({
+            sortOrder: 'Enter a whole number greater than zero'
+        })
+        expect(props.validate({ nameVlc: makeVlc('X'), codename: 'Bad Code', sortOrder: 1 })).toBeNull()
 
         // canSave branches
-        expect(props.canSave({ nameVlc: null, codename: 'ok' })).toBe(false)
-        expect(props.canSave({ nameVlc: makeVlc('X'), codename: '' })).toBe(true)
-        expect(props.canSave({ nameVlc: makeVlc('X'), codename: 'Bad Code' })).toBe(true)
-        expect(props.canSave({ nameVlc: makeVlc('X'), codename: 'good-code' })).toBe(true)
+        expect(props.canSave({ nameVlc: null, codename: 'ok', sortOrder: 1 })).toBe(false)
+        expect(props.canSave({ nameVlc: makeVlc('X'), codename: '', sortOrder: 1 })).toBe(true)
+        expect(props.canSave({ nameVlc: makeVlc('X'), codename: 'Bad Code', sortOrder: 1 })).toBe(true)
+        expect(props.canSave({ nameVlc: makeVlc('X'), codename: 'good-code', sortOrder: 1 })).toBe(true)
 
         // Save success path
         await expect(
             props.onSave({
                 nameVlc: makeVlc('Connector One'),
                 descriptionVlc: makeVlc('Desc'),
-                codename: '  good-code  '
+                codename: '  good-code  ',
+                sortOrder: 1
             })
         ).resolves.toBeUndefined()
         expect(updateEntity).toHaveBeenCalledWith(

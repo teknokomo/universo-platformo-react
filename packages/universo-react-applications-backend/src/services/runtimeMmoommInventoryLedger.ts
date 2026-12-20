@@ -69,7 +69,11 @@ const assertContext = (context: RuntimeMmoommInventoryContext): void => {
 const isBoundedSource = (value: unknown): value is string =>
     typeof value === 'string' && value.trim().length > 0 && value.length <= MAX_SOURCE_LENGTH
 
-const resolveInventoryLedger = async (executor: DbExecutor, schemaName: string): Promise<RuntimeLedgerMetadata> => {
+const resolveInventoryLedger = async (
+    executor: DbExecutor,
+    schemaName: string,
+    requireStationProjection = false
+): Promise<RuntimeLedgerMetadata> => {
     const service = new RuntimeLedgerService()
     const ledgers = await service.listLedgers({ executor, schemaName })
     const matches = ledgers.filter((ledger) => ledger.codename.trim().toLowerCase() === INVENTORY_LEDGER_CODE.toLowerCase())
@@ -100,11 +104,12 @@ const resolveInventoryLedger = async (executor: DbExecutor, schemaName: string):
                 projection.dimensions.some((field) => field.trim().toLowerCase() === 'nomenclaturecode') &&
                 projection.resources.some((field) => field.trim().toLowerCase() === 'quantity')
         ) ||
-        !stockByStation ||
-        !['ownerkey', 'stationcode', 'nomenclaturecode'].every((field) =>
-            stockByStation.dimensions.some((dimension) => dimension.trim().toLowerCase() === field)
-        ) ||
-        !stockByStation.resources.some((field) => field.trim().toLowerCase() === 'quantity')
+        (requireStationProjection &&
+            (!stockByStation ||
+                !['ownerkey', 'stationcode', 'nomenclaturecode'].every((field) =>
+                    stockByStation.dimensions.some((dimension) => dimension.trim().toLowerCase() === field)
+                ) ||
+                !stockByStation.resources.some((field) => field.trim().toLowerCase() === 'quantity')))
     ) {
         return unavailable()
     }
@@ -135,7 +140,7 @@ const readStationBalances = async (
     filters: Record<string, unknown>,
     allowNamespacedOwnerRead = false
 ): Promise<RuntimeLedgerProjectionResult> => {
-    const ledger = await resolveInventoryLedger(context.executor, context.schemaName)
+    const ledger = await resolveInventoryLedger(context.executor, context.schemaName, true)
     return new RuntimeLedgerService().queryProjection({
         executor: context.executor,
         schemaName: context.schemaName,
@@ -251,7 +256,8 @@ export const lockRuntimeMmoommOrganizationMarketInventory = async (
 const appendInventoryMovements = async (
     context: RuntimeMmoommInventoryContext,
     movements: readonly RuntimeMmoommInventoryMovement[],
-    ownerKey: string
+    ownerKey: string,
+    requireStationProjection = false
 ): Promise<Array<{ factId: string; idempotent: boolean }>> => {
     assertContext(context)
     if (movements.length === 0 || movements.length > 100) return unavailable()
@@ -276,7 +282,7 @@ const appendInventoryMovements = async (
         return { ...movement, itemCode }
     })
     if (new Set(normalizedMovements.map((movement) => movement.sourceLineId)).size !== normalizedMovements.length) return unavailable()
-    const ledger = await resolveInventoryLedger(context.executor, context.schemaName)
+    const ledger = await resolveInventoryLedger(context.executor, context.schemaName, requireStationProjection)
     const results = await new RuntimeLedgerService().appendFacts({
         executor: context.executor,
         schemaName: context.schemaName,
@@ -346,7 +352,8 @@ export const appendRuntimeMmoommWarehouseMovement = async (
                 stationCode: warehouseStationCode(locationCode)
             }
         ],
-        warehouseOwnerKey(context.actorId)
+        warehouseOwnerKey(context.actorId),
+        true
     )
     if (!result) return unavailable()
     return result
@@ -364,7 +371,8 @@ export const appendRuntimeMmoommOrganizationMarketMovement = async (
     const [result] = await appendInventoryMovements(
         context,
         [{ ...movement, stationCode: `${MARKET_STATION_PREFIX}${marketCode}` }],
-        `${ORGANIZATION_OWNER_KEY_PREFIX}${organizationId.toLowerCase()}`
+        `${ORGANIZATION_OWNER_KEY_PREFIX}${organizationId.toLowerCase()}`,
+        true
     )
     if (!result) return unavailable()
     return result
@@ -406,6 +414,7 @@ export const appendRuntimeMmoommWarehouseTransfer = async (
                 occurredAtMs: input.occurredAtMs
             }
         ],
-        warehouseOwnerKey(context.actorId)
+        warehouseOwnerKey(context.actorId),
+        true
     )
 }

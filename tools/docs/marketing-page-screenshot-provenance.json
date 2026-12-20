@@ -1,6 +1,6 @@
 {
     "version": 3,
-    "generatedAt": "2026-12-14T20:46:27.425Z",
+    "generatedAt": "2026-12-20T16:46:43.211Z",
     "generator": "tools/testing/e2e/specs/generators/docs-marketing-page-screenshots.spec.ts",
     "generatorSha256": "9e019cf5e8cf08007cc44891fd5fcb29bef3f8de03999ea9546ca83060fb87ab",
     "manifest": "tools/docs/marketing-page-screenshot-manifest.json",

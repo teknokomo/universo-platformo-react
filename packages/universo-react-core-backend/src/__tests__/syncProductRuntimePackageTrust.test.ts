@@ -12,6 +12,17 @@ jest.mock('@universo-react/metahubs-backend', () => ({
     ingestGitPackage: jest.fn(async (_executor, input) => input)
 }))
 
+jest.mock('@universo-react/applications-backend', () => ({
+    ProductRuntimeAdapterError: class ProductRuntimeAdapterError extends Error {
+        readonly code: string
+
+        constructor(code: string) {
+            super(code)
+            this.code = code
+        }
+    }
+}))
+
 const ingestGitPackageMock = jest.mocked(ingestGitPackage)
 const revision = 'a'.repeat(40)
 const integrity = 'b'.repeat(64)

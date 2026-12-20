@@ -1,5 +1,6 @@
 import { computePlayCanvasRuntimeManifestChecksum } from '@universo-react/utils/serialization/playCanvasRuntimeManifest'
 import {
+    projectPlayCanvasEditorSceneMetadata,
     projectPlayCanvasRuntimeManifestMetadata,
     projectPlayCanvasRuntimeManifestsInSnapshot
 } from '../../domains/playcanvas-projects/services/playCanvasRuntimeManifestMetadata'
@@ -40,6 +41,25 @@ const normalizeProductMetadata = (value: unknown): Record<string, unknown> | und
 }
 
 describe('PlayCanvas runtime manifest metadata projection', () => {
+    it('passes neutral scene summaries through the trusted product projector boundary', () => {
+        const metadata = { customMarker: true }
+        const entities = [
+            {
+                id: 'entity-1',
+                name: 'Generic renderable',
+                enabled: true,
+                renderable: true,
+                position: [1, 2, 3],
+                scale: [1, 1, 1]
+            }
+        ]
+        const projectedMetadata = { customMarker: true, projectedBy: 'trusted-product' }
+        const projector = jest.fn(() => projectedMetadata)
+
+        expect(projectPlayCanvasEditorSceneMetadata(metadata, entities, projector)).toEqual(projectedMetadata)
+        expect(projector).toHaveBeenCalledWith({ metadata, entities })
+    })
+
     it('keeps only trusted host metadata when no product metadata is present', () => {
         expect(
             projectPlayCanvasRuntimeManifestMetadata({

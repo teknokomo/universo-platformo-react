@@ -1167,7 +1167,7 @@ describe('systemAppSchemaCompiler', () => {
                 'system_app_compiled.attribute.target.profiles.profiles.obj_profiles.nickname'
             ])
         )
-        expect(metahubNames.slice(0, 12)).toEqual([
+        expect(metahubNames.slice(0, 14)).toEqual([
             'system_app_compiled.schema.target.metahubs.metahubs',
             'system_app_compiled.table.target.metahubs.metahubs._app_migrations',
             'system_app_compiled.table.target.metahubs.metahubs._app_settings',
@@ -1177,6 +1177,8 @@ describe('systemAppSchemaCompiler', () => {
             'system_app_compiled.table.target.metahubs.metahubs.obj_metahub_branches',
             'system_app_compiled.table.target.metahubs.metahubs.rel_metahub_users',
             'system_app_compiled.table.target.metahubs.metahubs.obj_templates',
+            'system_app_compiled.table.target.metahubs.metahubs.obj_packages',
+            'system_app_compiled.table.target.metahubs.metahubs.rel_metahub_packages',
             'system_app_compiled.table.target.metahubs.metahubs.doc_template_versions',
             'system_app_compiled.table.target.metahubs.metahubs.doc_publications',
             'system_app_compiled.table.target.metahubs.metahubs.doc_publication_versions'

@@ -7,6 +7,7 @@ const runtimeSources = new Map<string, Record<string, unknown>>()
 const publicationByApplicationId = new Map<string, string>()
 const mockExecutor = { query: jest.fn() }
 const mockRequestExecutor = { query: jest.fn() }
+let mockEnsureAuthWithRlsOptions: Record<string, unknown> | undefined
 
 jest.mock('../utils/logger', () => ({
     __esModule: true,
@@ -35,7 +36,10 @@ jest.mock('@universo-react/auth-backend', () => {
         __esModule: true,
         ensureAuth,
         ensureAuthWithRls,
-        createEnsureAuthWithRls: jest.fn(() => ensureAuthWithRls),
+        createEnsureAuthWithRls: jest.fn((options: Record<string, unknown>) => {
+            mockEnsureAuthWithRlsOptions = options
+            return ensureAuthWithRls
+        }),
         createPermissionService: jest.fn(() => ({}))
     }
 })
@@ -79,6 +83,7 @@ jest.mock('@universo-react/metahubs-backend', () => {
     return {
         __esModule: true,
         initializeRateLimiters: jest.fn(),
+        createSuiteArchiveMetahubRestoreHost: jest.fn(() => ({})),
         createPublicMetahubsServiceRoutes: jest.fn(() => expressModule.Router()),
         loadPublishedPublicationRuntimeSource,
         createMetahubsServiceRoutes: jest.fn(() => {
@@ -272,7 +277,7 @@ describe('core route composition publication -> application sync flow', () => {
             syncEnsureAuth: authModule.ensureAuth,
             getRequestDbExecutor: expect.any(Function)
         })
-        const authOptions = authModule.createEnsureAuthWithRls.mock.calls[0]?.[0] as {
+        const authOptions = mockEnsureAuthWithRlsOptions as {
             resolveTransactionIsolation?: (req: Pick<express.Request, 'method' | 'originalUrl' | 'url' | 'path'>) => string | undefined
         }
         expect(
@@ -281,6 +286,22 @@ describe('core route composition publication -> application sync flow', () => {
                 originalUrl: '/api/v1/applications/suite-archive/export?download=1',
                 url: '/api/v1/applications/suite-archive/export?download=1',
                 path: '/api/v1/applications/suite-archive/export'
+            })
+        ).toBe('repeatable-read')
+        expect(
+            authOptions.resolveTransactionIsolation?.({
+                method: 'POST',
+                originalUrl: '/api/v1/applications/suite-archive/export/?download=1',
+                url: '/api/v1/applications/suite-archive/export/?download=1',
+                path: '/api/v1/applications/suite-archive/export/'
+            })
+        ).toBe('repeatable-read')
+        expect(
+            authOptions.resolveTransactionIsolation?.({
+                method: 'POST',
+                originalUrl: '/API/V1/Applications/Suite-Archive/Export?download=1',
+                url: '/API/V1/Applications/Suite-Archive/Export?download=1',
+                path: '/API/V1/Applications/Suite-Archive/Export'
             })
         ).toBe('repeatable-read')
         expect(

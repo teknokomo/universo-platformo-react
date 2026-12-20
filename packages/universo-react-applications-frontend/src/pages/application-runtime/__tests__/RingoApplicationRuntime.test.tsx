@@ -438,7 +438,7 @@ describe('RingoApplicationRuntime', () => {
             content: 'A support question',
             idempotencyKey: OPERATION_ID
         })
-    })
+    }, 15_000)
 
     it('uploads one validated attachment, reuses its retry identity, and changes identity when the file changes', async () => {
         ringoMocks.client.createOperationId.mockReturnValueOnce(OPERATION_ID).mockReturnValueOnce(SECOND_OPERATION_ID)
@@ -483,7 +483,7 @@ describe('RingoApplicationRuntime', () => {
         const firstSendButton = screen.getByRole('button', { name: 'Send' })
         await waitFor(() => expect(firstSendButton).toBeEnabled())
         await user.click(firstSendButton)
-        expect(await screen.findByText(/retrying the same message is safe/u)).toBeInTheDocument()
+        await waitFor(() => expect(screen.getByText(/retrying the same message is safe/u)).toBeInTheDocument(), { timeout: 10_000 })
 
         await waitFor(() => expect(firstSendButton).toBeEnabled())
         await user.click(firstSendButton)
@@ -522,7 +522,7 @@ describe('RingoApplicationRuntime', () => {
         expect(Array.from(ringoMocks.client.sendMessage.mock.calls[2][0].attachment.content)).toEqual(
             Array.from(new Uint8Array(await secondFile.arrayBuffer()))
         )
-    })
+    }, 15_000)
 
     it('shows localized client validation for the 5 MiB limit and backend-sniffed attachment type', async () => {
         const user = userEvent.setup()

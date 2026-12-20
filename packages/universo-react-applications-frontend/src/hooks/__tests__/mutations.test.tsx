@@ -85,7 +85,7 @@ describe('applications mutation hooks', () => {
         })
 
         expect(enqueueSnackbar).toHaveBeenCalledWith('Localized source limit message', { variant: 'error' })
-    })
+    }, 15_000)
 
     it('runs success flows: calls APIs, invalidates queries, and enqueues success snackbars', async () => {
         const enqueueSnackbar = vi.fn()

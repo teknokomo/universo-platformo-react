@@ -375,7 +375,7 @@ describe('MMOOMM logistics runtime commands', () => {
         expect(policy.transitionMmoommLogisticsShipment).not.toHaveBeenCalled()
     })
 
-    it('imports legacy logistics stock even when the warehouse already contains the same item', async () => {
+    it('uses the ledger as the warehouse stock source without importing or mirroring StockJson', async () => {
         const { policy, state } = createLogisticsPolicy()
         const stateRowId = '018f0000-0000-7000-8000-000000000530'
         const inventoryRowId = '018f0000-0000-7000-8000-000000000531'
@@ -456,16 +456,10 @@ describe('MMOOMM logistics runtime commands', () => {
             nowMs: 1_000
         })
 
-        expect(appendRuntimeMmoommWarehouseMovement).toHaveBeenCalledWith(expect.objectContaining({ actorId: ids.actor }), {
-            itemCode: 'ORE',
-            quantityDelta: 10,
-            locationCode: 'SOL',
-            sourceObjectId: ids.application,
-            sourceRowId: inventoryRowId,
-            sourceLineId: 'legacy-logistics-inventory:ORE',
-            occurredAtMs: 900
-        })
-        expect(result.response).toMatchObject({ result: { inventory: [{ itemId: 'ORE', quantity: 13 }] } })
+        expect(appendRuntimeMmoommWarehouseMovement).not.toHaveBeenCalled()
+        expect(domainStore.insert).not.toHaveBeenCalled()
+        expect(domainStore.update).not.toHaveBeenCalled()
+        expect(result.response).toMatchObject({ result: { inventory: [{ itemId: 'ORE', quantity: 3 }] } })
     })
 
     it('rejects unrecognized or over-broad logistics updates before policy execution', async () => {
@@ -737,7 +731,7 @@ describe('MMOOMM logistics runtime commands', () => {
             expect.objectContaining({ ownerUserId: ids.actor, revision: 0 }),
             expect.objectContaining({ type: 'reserve', expectedRevision: 0, shipmentId: ids.operation })
         )
-        expect(domainStore.insert).toHaveBeenCalledTimes(2)
+        expect(domainStore.insert).toHaveBeenCalledTimes(1)
         expect(result.response).toMatchObject({
             operationId: ids.operation,
             result: { kind: 'updated', shipmentId: ids.operation, status: 'reserved', revision: 1, changed: true }

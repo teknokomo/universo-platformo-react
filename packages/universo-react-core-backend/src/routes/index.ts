@@ -77,8 +77,8 @@ const requireConfiguredCsrfProtection: RequestHandler = (req, res, next) => {
 const ensureAuthWithRls = createEnsureAuthWithRls({
     getKnex,
     resolveTransactionIsolation: (req) => {
-        const requestPath = (req.originalUrl || req.url || req.path).split('?')[0]
-        return req.method === 'POST' && requestPath.endsWith('/applications/suite-archive/export') ? 'repeatable-read' : undefined
+        const requestPath = (req.originalUrl || req.url || req.path).split('?')[0]?.replace(/\/+$/u, '').toLowerCase()
+        return req.method === 'POST' && requestPath?.endsWith('/applications/suite-archive/export') ? 'repeatable-read' : undefined
     }
 })
 

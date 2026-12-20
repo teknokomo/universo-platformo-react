@@ -51,6 +51,7 @@ export default mergeConfig(
         test: {
             globals: true,
             include: ['src/**/*.{test,spec}.{ts,tsx,js,jsx}'],
+            maxWorkers: 2,
             setupFiles: [...sharedSetupFiles, path.resolve(__dirname, 'setupTests.ts')],
             coverage: {
                 enabled: coverageEnabled,

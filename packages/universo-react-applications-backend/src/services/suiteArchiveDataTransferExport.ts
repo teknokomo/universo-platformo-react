@@ -12,7 +12,6 @@ import {
     validateSuiteDataTransferRecords,
     type SuiteDataTransferManifest
 } from '@teknokomo/platformo-react-contracts/archive'
-import { qColumn, qSchemaTable } from '@universo-react/database'
 import { isCanonicalSchemaName } from '@universo-react/migrations-core'
 import { generateUuidV7, isUuidV7, isValidUuid, type DbExecutor } from '@universo-react/utils'
 import type { ProductRuntimeAdapter, ProductRuntimeAdapterRegistry } from '../realtime/productRuntimeAdapterRegistry'
@@ -22,27 +21,20 @@ import type {
 } from '../realtime/productRuntimeAdapterTypes'
 import type { PreparedApplication } from './suiteArchiveExportPlanning'
 import { SuiteArchiveExportError } from './suiteArchiveExportPlanning'
-import { IDENTIFIER_REGEX, runtimeCodenameTextSql, runtimeObjectFilterSql } from '../shared/runtimeHelpers'
+import { IDENTIFIER_REGEX } from '../shared/runtimeHelpers'
 import { asRecord } from './suiteArchiveImportValidationUtils'
+import {
+    createSuiteArchiveDataTransferExportStore,
+    type SuiteArchiveDataTransferSourceFieldRow
+} from '../persistence/suiteArchiveDataTransferExportStore'
 
 const MAX_RECORDS_PER_PRODUCT_DATASET = 1
 const RUNTIME_CODENAME_REGEX = /^[A-Za-z][A-Za-z0-9._-]{0,127}$/u
-const SOURCE_ROW_ACTIVE_FILTER = [
-    'source_row."_upl_archived" = false',
-    'source_row."_upl_deleted" = false',
-    'source_row."_app_archived" = false',
-    'source_row."_app_deleted" = false'
-].join(' AND ')
-
-type SourceObjectRow = { id: string; table_name: string | null }
-type SourceFieldRow = { codename: string; column_name: string; data_type: string }
 type SourceObject = Readonly<{
     id: string
     tableName: string
-    fields: ReadonlyMap<string, SourceFieldRow>
+    fields: ReadonlyMap<string, SuiteArchiveDataTransferSourceFieldRow>
 }>
-type SourceRuntimeRow = Record<string, unknown> & { id: string }
-
 type PackageProductArtifact = Readonly<{
     productId: string
     revision: string
@@ -156,7 +148,7 @@ const resolveTrustedProductAdapter = (
 }
 
 const resolveSourceObject = async (input: {
-    readonly executor: DbExecutor
+    readonly store: ReturnType<typeof createSuiteArchiveDataTransferExportStore>
     readonly schemaName: string
     readonly objectCodename: string
     readonly requiredFields: readonly Readonly<{ codename: string; dataType: string }>[]
@@ -164,37 +156,14 @@ const resolveSourceObject = async (input: {
     if (!isCanonicalSchemaName(input.schemaName) || !RUNTIME_CODENAME_REGEX.test(input.objectCodename)) {
         return failExport(409, 'SUITE_ARCHIVE_PRODUCT_DATASET_SCHEMA_INVALID')
     }
-    const objects = await input.executor.query<SourceObjectRow>(
-        `SELECT id, table_name
-           FROM ${qSchemaTable(input.schemaName, '_app_objects')}
-          WHERE ${runtimeObjectFilterSql('kind', 'config')}
-            AND ${runtimeCodenameTextSql('codename')} = $1
-            AND _upl_archived = false
-            AND _upl_deleted = false
-            AND _app_archived = false
-            AND _app_deleted = false
-          ORDER BY id ASC
-          LIMIT 2`,
-        [input.objectCodename]
-    )
+    const objects = await input.store.findActiveObject(input.schemaName, input.objectCodename)
     const object = objects[0]
     if (!object || objects.length !== 1 || typeof object.table_name !== 'string' || !IDENTIFIER_REGEX.test(object.table_name)) {
         return failExport(409, 'SUITE_ARCHIVE_PRODUCT_DATASET_OBJECT_UNAVAILABLE')
     }
 
-    const components = await input.executor.query<SourceFieldRow>(
-        `SELECT ${runtimeCodenameTextSql('codename')} AS codename, column_name, data_type
-           FROM ${qSchemaTable(input.schemaName, '_app_components')}
-          WHERE object_id = $1
-            AND parent_component_id IS NULL
-            AND _upl_archived = false
-            AND _upl_deleted = false
-            AND _app_archived = false
-            AND _app_deleted = false
-          ORDER BY sort_order ASC, id ASC`,
-        [object.id]
-    )
-    const fields = new Map<string, SourceFieldRow>()
+    const components = await input.store.listActiveRootFields(input.schemaName, object.id)
+    const fields = new Map<string, SuiteArchiveDataTransferSourceFieldRow>()
     const columnNames = new Set<string>()
     for (const component of components) {
         if (
@@ -235,7 +204,7 @@ const resolveIdentityAndOwnerFields = (
 }
 
 const loadOwnedSourceRows = async (input: {
-    readonly executor: DbExecutor
+    readonly store: ReturnType<typeof createSuiteArchiveDataTransferExportStore>
     readonly schemaName: string
     readonly authenticatedOwnerId: string
     readonly storageBinding: ProductRuntimeSuiteDataTransferCodec['storageBinding']
@@ -243,7 +212,7 @@ const loadOwnedSourceRows = async (input: {
 }): Promise<readonly Readonly<{ id: string; fields: Readonly<Record<string, unknown>> }>[]> => {
     const binding = input.storageBinding
     const object = await resolveSourceObject({
-        executor: input.executor,
+        store: input.store,
         schemaName: input.schemaName,
         objectCodename: binding.objectCodename,
         requiredFields: [
@@ -256,20 +225,16 @@ const loadOwnedSourceRows = async (input: {
         object.fields.get(codename)
     )
     if (sourceFields.some((field) => !field)) return failExport(409, 'SUITE_ARCHIVE_PRODUCT_DATASET_SCHEMA_INVALID')
-    const resolvedSourceFields = sourceFields as SourceFieldRow[]
+    const resolvedSourceFields = sourceFields as SuiteArchiveDataTransferSourceFieldRow[]
     const ownerField = resolvedSourceFields[0]!
-    const projection = resolvedSourceFields.map(
-        (field, index) => `source_row.${qColumn(field.column_name)} AS ${qColumn(`field_${index}`)}`
-    )
-    const rows = await input.executor.query<SourceRuntimeRow>(
-        `SELECT source_row.${qColumn('id')} AS id, ${projection.join(', ')}
-           FROM ${qSchemaTable(input.schemaName, object.tableName)} AS source_row
-          WHERE ${SOURCE_ROW_ACTIVE_FILTER}
-            AND LOWER(source_row.${qColumn(ownerField.column_name)}::text) = LOWER($1::text)
-          ORDER BY source_row.${qColumn('id')} ASC
-          LIMIT $2`,
-        [input.authenticatedOwnerId, input.maxRecords + 1]
-    )
+    const rows = await input.store.listOwnedActiveRows({
+        schemaName: input.schemaName,
+        tableName: object.tableName,
+        ownerColumnName: ownerField.column_name,
+        projectedColumnNames: resolvedSourceFields.map((field) => field.column_name),
+        ownerId: input.authenticatedOwnerId,
+        maxRecords: input.maxRecords
+    })
     if (rows.length > input.maxRecords) return failExport(409, 'SUITE_ARCHIVE_PRODUCT_DATASET_RECORD_LIMIT_EXCEEDED')
     return rows.map((row) => {
         if (!isUuidV7(row.id)) return failExport(409, 'SUITE_ARCHIVE_PRODUCT_DATASET_RECORD_INVALID')
@@ -306,7 +271,7 @@ const captureDataset = async (input: {
     const { idFieldName, targetIdFieldName, ownerFieldName } = resolveIdentityAndOwnerFields(input.entry)
     const maxRecords = Math.min(input.entry.maxRecordCount, MAX_RECORDS_PER_PRODUCT_DATASET)
     const rows = await loadOwnedSourceRows({
-        executor: input.executor,
+        store: createSuiteArchiveDataTransferExportStore(input.executor),
         schemaName: input.schemaName,
         authenticatedOwnerId: input.authenticatedOwnerId,
         storageBinding: input.codec.storageBinding,
