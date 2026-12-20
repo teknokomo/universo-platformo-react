@@ -37,6 +37,7 @@ type ImportProgress = 'inspect' | 'preview' | 'apply' | null
 const UUID_PATTERN = /[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/giu
 const UUID_ONLY_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu
 const MAX_VISIBLE_FILES = 100
+type DataTransferCountLabel = 'applicationManifests' | 'datasets' | 'dataFiles' | 'records'
 
 const safeArchivePath = (path: string, hiddenReference: string): string => {
     const safePath = path.replace(UUID_PATTERN, hiddenReference)
@@ -92,6 +93,8 @@ const formatFileSize = (
 const SuiteArchiveImport = () => {
     const { t, i18n } = useTranslation('applications')
     const locale = (i18n.resolvedLanguage ?? i18n.language).toLowerCase().startsWith('ru') ? 'ru-RU' : 'en-US'
+    const formatDataTransferCount = (label: DataTransferCountLabel, count: number): string =>
+        t(`suiteArchiveImport.dataTransfer.countLabels.${label}`, { count })
     const [archiveFile, setArchiveFile] = useState<File | null>(null)
     const [archiveFileLabel, setArchiveFileLabel] = useState('')
     const [inspection, setInspection] = useState<SuiteArchiveInspection | null>(null)
@@ -301,7 +304,15 @@ const SuiteArchiveImport = () => {
                                         {t('suiteArchiveImport.dataTransfer.title')}
                                     </Typography>
                                     <Typography variant='body2'>
-                                        {t('suiteArchiveImport.dataTransfer.inventorySummary', inspection.dataTransferSummary)}
+                                        {t('suiteArchiveImport.dataTransfer.inventorySummary', {
+                                            applications: formatDataTransferCount(
+                                                'applicationManifests',
+                                                inspection.dataTransferSummary.applications
+                                            ),
+                                            datasets: formatDataTransferCount('datasets', inspection.dataTransferSummary.datasets),
+                                            files: formatDataTransferCount('dataFiles', inspection.dataTransferSummary.files),
+                                            records: formatDataTransferCount('records', inspection.dataTransferSummary.records)
+                                        })}
                                     </Typography>
                                 </Alert>
                             ) : null}
@@ -321,7 +332,7 @@ const SuiteArchiveImport = () => {
                                             onChange={(event) => {
                                                 setSelectedApplicationIndex(Number(event.target.value))
                                                 setPreview(null)
-                                                setImportedApplicationCount(null)
+                                                setImportResult(null)
                                                 setPageErrorKey(null)
                                             }}
                                         >
@@ -458,14 +469,22 @@ const SuiteArchiveImport = () => {
                                             {t('suiteArchiveImport.dataTransfer.title')}
                                         </Typography>
                                         <Typography variant='body2' sx={{ overflowWrap: 'anywhere' }}>
-                                            {t('suiteArchiveImport.dataTransfer.previewSummary', preview.dataTransferSummary)}
+                                            {t('suiteArchiveImport.dataTransfer.previewSummary', {
+                                                applications: formatDataTransferCount(
+                                                    'applicationManifests',
+                                                    preview.dataTransferSummary.applications
+                                                ),
+                                                datasets: formatDataTransferCount('datasets', preview.dataTransferSummary.datasets),
+                                                files: formatDataTransferCount('dataFiles', preview.dataTransferSummary.files),
+                                                records: formatDataTransferCount('records', preview.dataTransferSummary.records)
+                                            })}
                                         </Typography>
                                         {preview.dataTransferSummary.recordCategories.map(({ category, datasets, records }) => (
                                             <Typography key={category} variant='body2' sx={{ overflowWrap: 'anywhere' }}>
                                                 {t('suiteArchiveImport.dataTransfer.categorySummary', {
                                                     category: t(getDataTransferCategoryTranslationKey(category)),
-                                                    datasets,
-                                                    records
+                                                    datasets: formatDataTransferCount('datasets', datasets),
+                                                    records: formatDataTransferCount('records', records)
                                                 })}
                                             </Typography>
                                         ))}
@@ -485,7 +504,7 @@ const SuiteArchiveImport = () => {
                                                         .map(({ role, datasets }) =>
                                                             t('suiteArchiveImport.dataTransfer.ownerRoleSummary', {
                                                                 role: t(getDataTransferOwnerRoleTranslationKey(role)),
-                                                                datasets
+                                                                datasets: formatDataTransferCount('datasets', datasets)
                                                             })
                                                         )
                                                         .join(', ')
