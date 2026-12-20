@@ -25,6 +25,9 @@ export const MAX_LOGISTICS_SNAPSHOT_SHIPMENTS = 512
 export const MAX_LOGISTICS_SNAPSHOT_CARGO_LINES = 4_096
 export const MAX_LOGISTICS_QUANTITY = 1_000_000_000
 export const MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER
+export const DEFAULT_LOGISTICS_TRANSIT_DURATION_MS = 60_000
+export const MIN_LOGISTICS_TRANSIT_DURATION_MS = 1_000
+export const MAX_LOGISTICS_TRANSIT_DURATION_MS = 7 * 24 * 60 * 60 * 1_000
 
 const userIdSchema = z.string().uuid()
 const CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u
@@ -32,6 +35,7 @@ const UUID_V7_FRAGMENT = /[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}
 export const logisticsCodeSchema = z.string().min(1).max(128).regex(CODE_PATTERN)
 export const positiveQuantitySchema = z.number().int().min(1).max(MAX_LOGISTICS_QUANTITY)
 export const revisionSchema = z.number().int().min(0).max(MAX_SAFE_INTEGER)
+export const logisticsTransitDurationSchema = z.number().int().min(MIN_LOGISTICS_TRANSIT_DURATION_MS).max(MAX_LOGISTICS_TRANSIT_DURATION_MS)
 export const localizedNameSchema = z.object({ en: z.string().trim().min(1).max(120), ru: z.string().trim().min(1).max(120) }).strict()
 export const logisticsCargoCapacityLineSchema = z
     .object({
@@ -80,6 +84,7 @@ export type LogisticsShipment = Readonly<{
     reservedAtMs: number
     reservationExpiresAtMs: number
     dispatchedAtMs?: number
+    deliveryAvailableAtMs?: number
     deliveredAtMs?: number
     cancelledAtMs?: number
 }>
@@ -99,7 +104,7 @@ export type LocalizedName = Readonly<{ en: string; ru: string }>
 export type WorldView = Readonly<{ id: string; code: string; name: LocalizedName }>
 export type LogisticsPolicy = MmoommCommandPolicy & {
     createMmoommLogisticsState: (input: unknown) => unknown
-    transitionMmoommLogisticsShipment: (state: unknown, command: unknown) => unknown
+    transitionMmoommLogisticsShipment: (state: unknown, command: unknown, policyConfiguration?: unknown) => unknown
     parseMmoommLogisticsState: (input: unknown) => unknown
     calculateMmoommShipOperationsCargo: MmoommShipOperationsPolicy['calculateMmoommShipOperationsCargo']
 }
@@ -291,6 +296,7 @@ export const parseTransition = (
             reservedAtMs: revisionSchema,
             reservationExpiresAtMs: revisionSchema,
             dispatchedAtMs: revisionSchema.optional(),
+            deliveryAvailableAtMs: revisionSchema.optional(),
             deliveredAtMs: revisionSchema.optional(),
             cancelledAtMs: revisionSchema.optional()
         })

@@ -77,6 +77,27 @@ export const organizationPayloadSchemas = {
             resourceCode: resourceCodeSchema,
             quantity: z.number().int().min(1).max(MAX_QUANTITY)
         })
+        .strict(),
+    'mmoomm.organization.treasury.snapshot': z.object({ organizationId: uuidV7Schema }).strict(),
+    'mmoomm.organization.treasury.deposit': z
+        .object({
+            organizationId: uuidV7Schema,
+            amountMinorUnits: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).refine(Number.isSafeInteger)
+        })
+        .strict(),
+    'mmoomm.organization.treasury.withdraw': z
+        .object({
+            organizationId: uuidV7Schema,
+            amountMinorUnits: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).refine(Number.isSafeInteger)
+        })
+        .strict(),
+    'mmoomm.organization.market-inventory.deposit': z
+        .object({
+            organizationId: uuidV7Schema,
+            expectedRevision: revisionSchema,
+            resourceCode: resourceCodeSchema,
+            quantity: z.number().int().min(1).max(MAX_QUANTITY)
+        })
         .strict()
 } as const
 
@@ -92,7 +113,11 @@ export const MMOOMM_ORGANIZATION_COMMAND_NAMES = [
     'mmoomm.organization.member.role.update',
     'mmoomm.organization.member.remove',
     'mmoomm.organization.storage.deposit',
-    'mmoomm.organization.storage.withdraw'
+    'mmoomm.organization.storage.withdraw',
+    'mmoomm.organization.treasury.snapshot',
+    'mmoomm.organization.treasury.deposit',
+    'mmoomm.organization.treasury.withdraw',
+    'mmoomm.organization.market-inventory.deposit'
 ] as const satisfies readonly MmoommOrganizationCommandName[]
 
 export type MmoommOrganizationCommandPayload = {
@@ -188,8 +213,7 @@ export const organizationPolicyOutcomeSchema = z.discriminatedUnion('ok', [
 
 /**
  * Implemented by the exact-hash trusted product adapter; no Platformo code imports MMOOMM source.
- * Organization wallets remain an integration gap: the current accounting path owns user wallets only.
- * Do not add an organization balance here until the shared ledger supports organization-scoped accounts.
+ * Organization treasury accounts are hosted separately from WalletLedger; member wallets remain player-owned.
  */
 export type MmoommOrganizationPolicyBridge = MmoommShipOperationsPolicy &
     Readonly<{
@@ -224,5 +248,9 @@ export const organizationErrorMessages = Object.freeze({
         ru: 'Организация изменилась или этот запрос уже использован.'
     },
     unavailable: { en: 'Organization storage is temporarily unavailable.', ru: 'Хранилище организаций временно недоступно.' },
+    treasury_insufficient_funds: {
+        en: 'The available player wallet or organization treasury balance is insufficient.',
+        ru: 'Недостаточно средств в личном кошельке или казначействе организации.'
+    },
     invalid_input: { en: 'The organization request is invalid.', ru: 'Запрос организации заполнен неверно.' }
 } as const)

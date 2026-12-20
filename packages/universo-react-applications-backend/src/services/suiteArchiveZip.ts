@@ -66,11 +66,44 @@ export interface SuiteArchiveZipWriteResult {
     readonly manifest: SuiteArchiveManifest
 }
 
-export interface SuiteArchiveZipReadResult<TManifest extends SuiteArchiveManifest> {
+export interface BoundedZipArchiveReadResult<TManifest> {
     readonly manifest: TManifest
     readonly manifestBytes: Uint8Array
     readonly files: ReadonlyMap<string, Uint8Array>
 }
+
+export type SuiteArchiveZipReadResult<TManifest extends SuiteArchiveManifest> = BoundedZipArchiveReadResult<TManifest>
+
+export interface BoundedZipArchiveFileDeclaration {
+    readonly path: string
+    readonly size: number
+    readonly compressedSize: number
+    readonly sha256: string
+}
+
+export interface BoundedZipArchiveInventory {
+    readonly files: readonly BoundedZipArchiveFileDeclaration[]
+    readonly totalCompressedBytes: number
+    readonly totalUncompressedBytes: number
+}
+
+export interface BoundedZipArchiveReadLimits {
+    readonly compressedArchiveBytes?: number
+    readonly uncompressedBytes?: number
+    readonly manifestBytes?: number
+    readonly fileBytes?: number
+    readonly files?: number
+}
+
+const SUITE_ARCHIVE_READ_LIMITS: Required<BoundedZipArchiveReadLimits> = {
+    compressedArchiveBytes: SUITE_ARCHIVE_ZIP_LIMITS.compressedArchiveBytes,
+    uncompressedBytes: SUITE_ARCHIVE_ZIP_LIMITS.uncompressedBytes,
+    manifestBytes: SUITE_ARCHIVE_ZIP_LIMITS.manifestBytes,
+    fileBytes: SUITE_ARCHIVE_ZIP_LIMITS.fileBytes,
+    files: SUITE_ARCHIVE_ZIP_LIMITS.fileCount
+}
+
+export type BoundedZipArchiveManifestParser<TManifest> = (value: unknown) => TManifest
 
 export type SuiteArchiveManifestParser<TManifest extends SuiteArchiveManifest> = (value: unknown) => TManifest
 
@@ -337,7 +370,7 @@ const assertSafeManifestFile = (file: SuiteArchiveFileEntry): void => {
     }
 }
 
-const assertEntryMetadata = (entry: ZipEntryMetadata, path: string): void => {
+const assertEntryMetadata = (entry: ZipEntryMetadata, path: string, limits: Required<BoundedZipArchiveReadLimits>): void => {
     if (entry.encrypted !== false || entry.directory === true || entry.symlink === true) {
         fail('UNSUPPORTED_ENTRY', 'Encrypted, directory, and symbolic-link entries are not supported')
     }
@@ -363,8 +396,8 @@ const assertEntryMetadata = (entry: ZipEntryMetadata, path: string): void => {
     }
 
     const isManifest = path === MANIFEST_PATH
-    const perEntryLimit = isManifest ? SUITE_ARCHIVE_ZIP_LIMITS.manifestBytes : SUITE_ARCHIVE_ZIP_LIMITS.fileBytes
-    if (entry.compressedSize > perEntryLimit || entry.uncompressedSize > perEntryLimit) {
+    const perEntryUncompressedLimit = isManifest ? limits.manifestBytes : limits.fileBytes
+    if (entry.compressedSize > limits.compressedArchiveBytes || entry.uncompressedSize > perEntryUncompressedLimit) {
         fail('ARCHIVE_TOO_LARGE', 'A ZIP entry exceeds its size limit')
     }
 
@@ -376,7 +409,7 @@ const assertEntryMetadata = (entry: ZipEntryMetadata, path: string): void => {
     }
 }
 
-const preflightArchiveEntries = (entries: readonly ZipEntryMetadata[]): PreflightEntry[] => {
+const preflightArchiveEntries = (entries: readonly ZipEntryMetadata[], limits: Required<BoundedZipArchiveReadLimits>): PreflightEntry[] => {
     if (entries.length === 0 || entries.length > MAX_ARCHIVE_ENTRY_COUNT) {
         fail('ENTRY_LIMIT_EXCEEDED', 'The ZIP archive has an invalid number of entries')
     }
@@ -388,16 +421,16 @@ const preflightArchiveEntries = (entries: readonly ZipEntryMetadata[]): Prefligh
 
     for (const metadata of entries) {
         const path = validateUtf8Name(metadata)
-        assertEntryMetadata(metadata, path)
+        assertEntryMetadata(metadata, path, limits)
         if (path === MANIFEST_PATH) manifestCount += 1
 
         compressedTotal += metadata.compressedSize
         uncompressedTotal += metadata.uncompressedSize
         if (
             !Number.isSafeInteger(compressedTotal) ||
-            compressedTotal > SUITE_ARCHIVE_ZIP_LIMITS.compressedArchiveBytes ||
+            compressedTotal > limits.compressedArchiveBytes ||
             !Number.isSafeInteger(uncompressedTotal) ||
-            uncompressedTotal > SUITE_ARCHIVE_ZIP_LIMITS.uncompressedBytes
+            uncompressedTotal > limits.uncompressedBytes
         ) {
             fail('ARCHIVE_TOO_LARGE', 'The ZIP archive exceeds its aggregate size limit')
         }
@@ -425,42 +458,57 @@ const readEntryBytes = async (entry: ZipEntryMetadata, maximumBytes: number): Pr
     return bytes
 }
 
-const validateParsedManifest = (manifest: SuiteArchiveManifest): readonly SuiteArchiveFileEntry[] => {
-    if (!manifest || typeof manifest !== 'object' || !Array.isArray(manifest.files) || manifest.files.length > MAX_SUITE_ARCHIVE_FILES) {
-        fail('INVALID_MANIFEST', 'The suite manifest has an invalid file list')
+const validateBoundedArchiveInventory = (
+    inventory: BoundedZipArchiveInventory,
+    limits: Required<BoundedZipArchiveReadLimits>
+): readonly BoundedZipArchiveFileDeclaration[] => {
+    if (!Array.isArray(inventory.files) || inventory.files.length > limits.files) {
+        fail('INVALID_MANIFEST', 'The archive manifest has an invalid file inventory')
     }
 
-    const files = manifest.files
     const paths = [MANIFEST_PATH]
     let totalCompressedBytes = 0
     let totalUncompressedBytes = 0
+    for (const file of inventory.files) {
+        if (
+            !file ||
+            typeof file.path !== 'string' ||
+            typeof file.sha256 !== 'string' ||
+            file.path === MANIFEST_PATH ||
+            !Number.isSafeInteger(file.size) ||
+            file.size < 0 ||
+            file.size > limits.fileBytes ||
+            !Number.isSafeInteger(file.compressedSize) ||
+            file.compressedSize < 0 ||
+            file.compressedSize > limits.compressedArchiveBytes ||
+            !SHA256_PATTERN.test(file.sha256)
+        ) {
+            fail('INVALID_MANIFEST', 'The archive manifest contains an invalid file declaration')
+        }
 
-    for (const file of files) {
-        assertSafeManifestFile(file)
+        validateArchivePath(file.path)
         paths.push(file.path)
         totalCompressedBytes += file.compressedSize
         totalUncompressedBytes += file.size
-
         if (
             !Number.isSafeInteger(totalCompressedBytes) ||
-            totalCompressedBytes > SUITE_ARCHIVE_ZIP_LIMITS.compressedArchiveBytes ||
+            totalCompressedBytes > limits.compressedArchiveBytes ||
             !Number.isSafeInteger(totalUncompressedBytes) ||
-            totalUncompressedBytes > SUITE_ARCHIVE_ZIP_LIMITS.uncompressedBytes
+            totalUncompressedBytes > limits.uncompressedBytes
         ) {
-            fail('ARCHIVE_TOO_LARGE', 'The suite manifest exceeds the runtime archive size limits')
+            fail('ARCHIVE_TOO_LARGE', 'The archive manifest exceeds its declared payload limits')
         }
 
         if (file.size > 0 && (file.compressedSize === 0 || file.size > file.compressedSize * SUITE_ARCHIVE_ZIP_LIMITS.compressionRatio)) {
-            fail('COMPRESSION_RATIO_EXCEEDED', 'A manifest file exceeds the allowed compression ratio')
+            fail('COMPRESSION_RATIO_EXCEEDED', 'An archive file exceeds the allowed compression ratio')
         }
     }
 
     assertUniquePaths(paths)
-    if (manifest.totalCompressedBytes !== totalCompressedBytes || manifest.totalUncompressedBytes !== totalUncompressedBytes) {
-        fail('INVALID_MANIFEST', 'The suite manifest totals do not match its file declarations')
+    if (inventory.totalCompressedBytes !== totalCompressedBytes || inventory.totalUncompressedBytes !== totalUncompressedBytes) {
+        fail('INVALID_MANIFEST', 'The archive manifest totals do not match its file declarations')
     }
-
-    return files
+    return inventory.files
 }
 
 const prepareWriteFiles = (
@@ -522,7 +570,7 @@ const prepareWriteFiles = (
 }
 
 const validateWrittenEntry = (entry: ZipEntryMetadata, path: string): void => {
-    assertEntryMetadata(entry, path)
+    assertEntryMetadata(entry, path, SUITE_ARCHIVE_READ_LIMITS)
     if (entry.uncompressedSize > entry.compressedSize * SUITE_ARCHIVE_ZIP_LIMITS.compressionRatio && entry.uncompressedSize > 0) {
         fail('COMPRESSION_RATIO_EXCEEDED', 'A written ZIP entry exceeds the allowed compression ratio')
     }
@@ -609,27 +657,46 @@ export const writeSuiteArchiveZip = async (
     return { archive, manifest: finalManifest }
 }
 
-/** Read a suite ZIP only after validating all central-directory metadata; files are extracted sequentially. */
-export const readSuiteArchiveZip = async <TManifest extends SuiteArchiveManifest>(
+/** Read a bounded ZIP only after validating all central-directory metadata; files are extracted sequentially. */
+export const readBoundedZipArchive = async <TManifest>(
     archiveBytes: Uint8Array,
-    parseManifest: SuiteArchiveManifestParser<TManifest>
-): Promise<SuiteArchiveZipReadResult<TManifest>> => {
-    if (!(archiveBytes instanceof Uint8Array) || archiveBytes.byteLength > SUITE_ARCHIVE_ZIP_LIMITS.compressedArchiveBytes) {
+    parseManifest: BoundedZipArchiveManifestParser<TManifest>,
+    getInventory: (manifest: TManifest) => BoundedZipArchiveInventory,
+    requestedLimits: BoundedZipArchiveReadLimits = {}
+): Promise<BoundedZipArchiveReadResult<TManifest>> => {
+    const limits: Required<BoundedZipArchiveReadLimits> = {
+        compressedArchiveBytes: Math.min(
+            requestedLimits.compressedArchiveBytes ?? RUNTIME_MAX_COMPRESSED_ARCHIVE_BYTES,
+            RUNTIME_MAX_COMPRESSED_ARCHIVE_BYTES
+        ),
+        uncompressedBytes: Math.min(
+            requestedLimits.uncompressedBytes ?? SUITE_ARCHIVE_ZIP_LIMITS.uncompressedBytes,
+            RUNTIME_MAX_UNCOMPRESSED_BYTES + RUNTIME_MAX_MANIFEST_BYTES
+        ),
+        manifestBytes: Math.min(
+            requestedLimits.manifestBytes ?? SUITE_ARCHIVE_ZIP_LIMITS.manifestBytes,
+            SUITE_ARCHIVE_ZIP_LIMITS.manifestBytes
+        ),
+        fileBytes: Math.min(requestedLimits.fileBytes ?? RUNTIME_MAX_UNCOMPRESSED_BYTES, RUNTIME_MAX_UNCOMPRESSED_BYTES),
+        files: Math.min(requestedLimits.files ?? SUITE_ARCHIVE_ZIP_LIMITS.fileCount, SUITE_ARCHIVE_ZIP_LIMITS.fileCount)
+    }
+
+    if (!(archiveBytes instanceof Uint8Array) || archiveBytes.byteLength > limits.compressedArchiveBytes) {
         fail('ARCHIVE_TOO_LARGE', 'The supplied ZIP archive exceeds its compressed size limit')
     }
 
     preflightCentralDirectory(archiveBytes)
     const zipReader = new ZipReader(new Uint8ArrayReader(archiveBytes))
     let closeFailed = false
-    let result: SuiteArchiveZipReadResult<TManifest> | undefined
+    let result: BoundedZipArchiveReadResult<TManifest> | undefined
 
     try {
         const zipEntries = await zipReader.getEntries({ checkAmbiguity: true, filenameValidation: 'strict' })
-        const preflightEntries = preflightArchiveEntries(zipEntries as unknown as readonly ZipEntryMetadata[])
+        const preflightEntries = preflightArchiveEntries(zipEntries as unknown as readonly ZipEntryMetadata[], limits)
         const manifestEntry = preflightEntries.find(({ path }) => path === MANIFEST_PATH)
         if (!manifestEntry) return fail('INVALID_MANIFEST', 'The ZIP archive has no root manifest.json')
 
-        const manifestBytes = await readEntryBytes(manifestEntry.metadata, SUITE_ARCHIVE_ZIP_LIMITS.manifestBytes)
+        const manifestBytes = await readEntryBytes(manifestEntry.metadata, limits.manifestBytes)
         let decodedManifest: unknown
         try {
             const jsonText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(manifestBytes)
@@ -646,7 +713,8 @@ export const readSuiteArchiveZip = async <TManifest extends SuiteArchiveManifest
             }
         })()
 
-        const manifestFiles = validateParsedManifest(manifest)
+        const inventory = getInventory(manifest)
+        const manifestFiles = validateBoundedArchiveInventory(inventory, limits)
         const payloadEntries = preflightEntries.filter(({ path }) => path !== MANIFEST_PATH)
         if (payloadEntries.length !== manifestFiles.length) {
             fail('INVALID_MANIFEST', 'The ZIP entries do not match the root manifest file list')
@@ -665,14 +733,14 @@ export const readSuiteArchiveZip = async <TManifest extends SuiteArchiveManifest
             archiveUncompressedTotal += metadata.uncompressedSize
         }
 
-        if (archiveCompressedTotal !== manifest.totalCompressedBytes || archiveUncompressedTotal !== manifest.totalUncompressedBytes) {
+        if (archiveCompressedTotal !== inventory.totalCompressedBytes || archiveUncompressedTotal !== inventory.totalUncompressedBytes) {
             fail('INVALID_MANIFEST', 'The manifest totals do not match the ZIP entry metadata')
         }
 
         const files = new Map<string, Uint8Array>()
         let actualUncompressedTotal = manifestBytes.byteLength
         for (const { metadata, path } of payloadEntries) {
-            const bytes = await readEntryBytes(metadata, SUITE_ARCHIVE_ZIP_LIMITS.fileBytes)
+            const bytes = await readEntryBytes(metadata, limits.fileBytes)
             const declaration = manifestFilesByPath.get(path)
             if (!declaration) return fail('INVALID_MANIFEST', 'A ZIP entry has no manifest declaration')
             if (bytes.byteLength !== declaration.size) {
@@ -683,7 +751,7 @@ export const readSuiteArchiveZip = async <TManifest extends SuiteArchiveManifest
             }
 
             actualUncompressedTotal += bytes.byteLength
-            if (actualUncompressedTotal > SUITE_ARCHIVE_ZIP_LIMITS.uncompressedBytes) {
+            if (actualUncompressedTotal > limits.uncompressedBytes) {
                 fail('ARCHIVE_TOO_LARGE', 'Extracted files exceed the runtime size limit')
             }
             files.set(path, bytes)
@@ -705,3 +773,19 @@ export const readSuiteArchiveZip = async <TManifest extends SuiteArchiveManifest
     if (!result) return fail('INVALID_ARCHIVE', 'The suite ZIP reader did not produce an archive result')
     return result
 }
+
+/** Read a suite ZIP using the shared bounded archive reader and the suite v1 inventory. */
+export const readSuiteArchiveZip = async <TManifest extends SuiteArchiveManifest>(
+    archiveBytes: Uint8Array,
+    parseManifest: SuiteArchiveManifestParser<TManifest>
+): Promise<SuiteArchiveZipReadResult<TManifest>> =>
+    readBoundedZipArchive(
+        archiveBytes,
+        parseManifest,
+        (manifest) => ({
+            files: manifest.files,
+            totalCompressedBytes: manifest.totalCompressedBytes,
+            totalUncompressedBytes: manifest.totalUncompressedBytes
+        }),
+        { fileBytes: SUITE_ARCHIVE_ZIP_LIMITS.fileBytes, files: MAX_SUITE_ARCHIVE_FILES }
+    )

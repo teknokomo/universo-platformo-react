@@ -2,6 +2,7 @@ import type { EnqueueRuntimeCommandOutboxEventInput } from '../realtime/runtimeC
 import type { RuntimeLifecycleDispatchRequest } from './runtimeLifecycleDispatch'
 import { MMOOMM_ORGANIZATION_COMMAND_NAMES } from './runtimeMmoommOrganizationCommandContract'
 import { MMOOMM_SHIP_OPERATIONS_COMMAND_NAMES } from './runtimeMmoommShipOperationsContract'
+import { MMOOMM_MARKET_ORDER_COMMAND_NAMES } from './runtimeMmoommMarketOrderCommandContract'
 
 export const MMOOMM_RUNTIME_COMMAND_NAMES = [
     'mmoomm.control.acquire',
@@ -43,6 +44,7 @@ export const MMOOMM_RUNTIME_COMMAND_NAMES = [
     'mmoomm.ship-integrity.snapshot',
     'mmoomm.ship-integrity.trigger-hazard',
     'mmoomm.ship-integrity.repair',
+    ...MMOOMM_MARKET_ORDER_COMMAND_NAMES,
     ...MMOOMM_ORGANIZATION_COMMAND_NAMES,
     ...MMOOMM_SHIP_OPERATIONS_COMMAND_NAMES
 ] as const

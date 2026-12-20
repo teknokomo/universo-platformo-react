@@ -571,6 +571,8 @@ export const remapSuiteArchiveApplication = async (input: {
         const bundle = createApplicationReleaseBundle({
             applicationId: input.targetApplicationId,
             applicationKey: source.bundle.applicationKey,
+            applicationDisplayName: source.bundle.applicationDisplayName,
+            applicationSurface: source.bundle.applicationSurface,
             releaseVersion: source.bundle.releaseVersion,
             sourceKind: source.sourceKind,
             snapshot: source.bundle.snapshot,
@@ -586,6 +588,16 @@ export const remapSuiteArchiveApplication = async (input: {
             engineVersion: source.bundle.manifest.engineVersion
         })
         syncSource = buildApplicationSyncSourceFromBundle(bundle)
+    }
+
+    syncSource = {
+        ...syncSource,
+        bundle: {
+            ...syncSource.bundle,
+            applicationKey: source.bundle.applicationKey,
+            ...(source.bundle.applicationDisplayName ? { applicationDisplayName: source.bundle.applicationDisplayName } : {}),
+            ...(source.bundle.applicationSurface ? { applicationSurface: source.bundle.applicationSurface } : {})
+        }
     }
 
     if (source.bundle.applicationLayoutState) {

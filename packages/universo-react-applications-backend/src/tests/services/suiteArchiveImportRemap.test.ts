@@ -146,6 +146,26 @@ const buildTargetCompositionLock = () => ({
 })
 
 const buildSourceAnalysis = (): SuiteArchiveImportApplicationAnalysis => {
+    const applicationDisplayName = {
+        _schema: '1' as const,
+        _primary: 'en' as const,
+        locales: {
+            en: {
+                content: 'Suite application',
+                version: 1,
+                isActive: true,
+                createdAt: '1970-01-01T00:00:00.000Z',
+                updatedAt: '1970-01-01T00:00:00.000Z'
+            },
+            ru: {
+                content: 'Приложение комплекта',
+                version: 1,
+                isActive: true,
+                createdAt: '1970-01-01T00:00:00.000Z',
+                updatedAt: '1970-01-01T00:00:00.000Z'
+            }
+        }
+    }
     const snapshot = {
         versionEnvelope: { structureVersion: '0.1.0', templateVersion: null, snapshotFormatVersion: 1 },
         entities: {}
@@ -194,6 +214,8 @@ const buildSourceAnalysis = (): SuiteArchiveImportApplicationAnalysis => {
     const bundle = createApplicationReleaseBundle({
         applicationId,
         applicationKey: 'importable-mmoomm-app',
+        applicationDisplayName,
+        applicationSurface: 'configuration',
         releaseVersion: 'release-1',
         sourceKind: 'publication',
         snapshot,
@@ -462,6 +484,16 @@ describe('suite archive application source remapping', () => {
             publicationId: targetPublicationId,
             publicationVersionId: targetVersionId,
             snapshotHash: targetSnapshotHash
+        })
+        expect(result.bundle).toMatchObject({
+            applicationKey: 'importable-mmoomm-app',
+            applicationDisplayName: {
+                locales: {
+                    en: { content: 'Suite application' },
+                    ru: { content: 'Приложение комплекта' }
+                }
+            },
+            applicationSurface: 'configuration'
         })
         expect(result.bundle.manifest.sourceCompositionLock?.sourceGraphLock?.sources[0]).toMatchObject({
             sourceId: targetMetahubId,

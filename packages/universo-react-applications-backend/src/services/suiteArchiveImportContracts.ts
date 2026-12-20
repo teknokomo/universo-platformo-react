@@ -92,6 +92,8 @@ export type SuiteArchiveMetahubRestoreHost = (input: {
 
 export interface SuiteArchiveImportAnalysis {
     readonly archiveSha256: string
+    /** Product IDs whose archive locks match both host trust storage and verifier-issued adapter provenance. */
+    readonly trustedProductIds: readonly string[]
     readonly operationSourceApplicationId: string
     readonly manifest: SuiteArchiveManifest
     readonly selectedApplication: SuiteArchiveImportApplicationAnalysis

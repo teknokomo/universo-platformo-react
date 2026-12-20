@@ -72,8 +72,15 @@ const requireConfiguredCsrfProtection: RequestHandler = (req, res, next) => {
     return apiRouteCsrfProtection(req, res, next)
 }
 
-// Create RLS-enabled authentication middleware
-const ensureAuthWithRls = createEnsureAuthWithRls({ getKnex })
+// Create RLS-enabled authentication middleware. Suite exports read configuration and selected data
+// from one request-scoped PostgreSQL snapshot.
+const ensureAuthWithRls = createEnsureAuthWithRls({
+    getKnex,
+    resolveTransactionIsolation: (req) => {
+        const requestPath = (req.originalUrl || req.url || req.path).split('?')[0]
+        return req.method === 'POST' && requestPath.endsWith('/applications/suite-archive/export') ? 'repeatable-read' : undefined
+    }
+})
 
 const getRequiredRequestDbExecutor = (req: Request) => {
     const context = getRequestDbContext(req)

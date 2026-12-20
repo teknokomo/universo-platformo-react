@@ -9,6 +9,8 @@ import { generateMmoommMvpPlusSuite } from '../../support/mmoomm-mvp-plus-suite/
 import { buildExecutionRunId } from '../../support/runIdentity'
 import { readMmoommShadowPlanArtifact, runMmoommShadowPlan } from '../../support/mmoomm-shadow'
 import { applyBrowserPreferences } from '../../support/browser/preferences'
+import { completeMmoommFirstFlight } from '../../support/mmoommFirstFlight'
+import { saveMmoommPilotPreferencesThroughUi } from '../../support/mmoommPilotPreferencesProof'
 
 test.use({ video: 'off' })
 
@@ -58,6 +60,16 @@ test('@generator creates the product-driven 20+ MMOOMM application suite and exp
             runId: runManifest.runId,
             testInfo
         })
+        await page.goto(`/a/${shadowRuntime.applicationId}?locale=en&themeVariant=light`)
+        const sourceRuntime = page.locator('[data-playcanvas-runtime]')
+        const sourceGameUi = page.locator('[data-product-ui="mmoomm"] .mmoomm-browser-ui')
+        await expect(sourceRuntime, 'The source MMOOMM application must use the full-window PlayCanvas runtime').toBeVisible({
+            timeout: 180_000
+        })
+        await expect(page.locator('[class^="Mui"], [class*=" Mui"]')).toHaveCount(0)
+        await expect(sourceGameUi, 'The source MMOOMM application must mount its trusted PCUI').toBeVisible({ timeout: 180_000 })
+        await completeMmoommFirstFlight(page, 'Suite archive source MMOOMM runtime')
+        await saveMmoommPilotPreferencesThroughUi(page, 'Suite archive source pilot preferences')
         const generated = await generateMmoommMvpPlusSuite({
             api,
             runId: suiteRunId,

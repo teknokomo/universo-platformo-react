@@ -1,6 +1,15 @@
 import type { Request, Response } from 'express'
 import type { DbExecutor } from '@universo-react/utils'
 import type { ApplicationLayoutSnapshot } from '@universo-react/types'
+import { createHash } from 'node:crypto'
+import { Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js'
+import {
+    SUITE_DATA_TRANSFER_PACKAGE_CONFIGURATION_PATH,
+    SUITE_DATA_TRANSFER_PACKAGE_VERSION,
+    suiteDataTransferPackageSchema,
+    type SuiteDataTransferManifest,
+    type SuiteDataTransferPackage
+} from '@teknokomo/platformo-react-contracts/archive'
 
 const mockResolveUserId = jest.fn()
 const mockEnsureApplicationAccess = jest.fn()
@@ -55,6 +64,7 @@ import { createSuiteArchiveManifestDraft, type SuiteArchiveManifestDraftInput } 
 import { writeSuiteArchiveZip } from '../../services/suiteArchiveZip'
 import type { ApplicationSchemaSyncSource } from '../../routes/sync/syncTypes'
 import { createSuiteArchiveImportController } from '../../controllers/suiteArchiveImportController'
+import { analyzeSuiteArchiveForImport } from '../../services/suiteArchiveImportService'
 
 const sourceApplicationId = '019ccefc-2f7b-7b36-82f4-85cdb1312268'
 const secondSourceApplicationId = '019ccefc-2f7b-7b36-82f4-85cdb1312291'
@@ -106,6 +116,27 @@ const createArchive = async (
     const bundle = createApplicationReleaseBundle({
         applicationId: sourceApplicationId,
         applicationKey: 'schema-only-app',
+        applicationSurface: firstApplicationLayoutState ? 'runtime' : 'configuration',
+        applicationDisplayName: {
+            _schema: '1',
+            _primary: 'en',
+            locales: {
+                en: {
+                    content: 'Schema-only application',
+                    version: 1,
+                    isActive: true,
+                    createdAt: '2026-12-06T10:00:00.000Z',
+                    updatedAt: '2026-12-06T10:00:00.000Z'
+                },
+                ru: {
+                    content: 'Приложение только со схемой',
+                    version: 1,
+                    isActive: true,
+                    createdAt: '2026-12-06T10:00:00.000Z',
+                    updatedAt: '2026-12-06T10:00:00.000Z'
+                }
+            }
+        },
         releaseVersion: 'release-1',
         sourceKind: 'application',
         snapshot: {
@@ -140,6 +171,7 @@ const createArchive = async (
         const secondBundle = createApplicationReleaseBundle({
             applicationId: secondSourceApplicationId,
             applicationKey: 'second-schema-app',
+            applicationSurface: 'configuration',
             releaseVersion: 'release-2',
             sourceKind: 'application',
             snapshot: {
@@ -189,6 +221,78 @@ const createArchive = async (
         files
     })
     return (await writeSuiteArchiveZip(draft.manifest, draft.files)).archive
+}
+
+const createDataTransferArchive = async (configurationArchive: Uint8Array): Promise<Uint8Array> => {
+    const configuration = await analyzeSuiteArchiveForImport(configurationArchive, sourceApplicationId, {
+        executor,
+        metahubRestoreHostAvailable: false
+    })
+    const selected = configuration.selectedApplication
+    const sourceRelease = {
+        releaseVersion: selected.bundle.releaseVersion,
+        sourceKind: selected.sourceKind,
+        snapshotHash: selected.syncSource.snapshotHash
+    }
+    const sourceSnapshot = {
+        snapshotId: '019ccefc-2f7b-7b36-82f4-85cdb1312301',
+        sourceSnapshotId: '019ccefc-2f7b-7b36-82f4-85cdb1312302',
+        sourceSnapshotSha256: createHash('sha256').update('suite-data-source-snapshot').digest('hex'),
+        consistency: 'immutable-source-revision' as const
+    }
+    const dataManifest: SuiteDataTransferManifest = {
+        dataTransferVersion: 1,
+        snapshot: {
+            ...sourceSnapshot,
+            sourceApplicationId,
+            sourceRelease,
+            capturedAt: '2026-12-19T00:00:00.000Z'
+        },
+        datasets: [],
+        files: [],
+        totals: { datasetCount: 0, fileCount: 0, recordCount: 0, byteCount: 0 }
+    }
+    const dataManifestBytes = new TextEncoder().encode(JSON.stringify(dataManifest))
+    const archiveWriter = new ZipWriter(new Uint8ArrayWriter())
+    const configurationMetadata = await archiveWriter.add(
+        SUITE_DATA_TRANSFER_PACKAGE_CONFIGURATION_PATH,
+        new Uint8ArrayReader(configurationArchive),
+        { level: 0 }
+    )
+    const dataManifestPath = `data-manifests/${sourceApplicationId}.json`
+    const dataManifestMetadata = await archiveWriter.add(dataManifestPath, new Uint8ArrayReader(dataManifestBytes), { level: 0 })
+    const files: SuiteDataTransferPackage['files'] = [
+        {
+            path: SUITE_DATA_TRANSFER_PACKAGE_CONFIGURATION_PATH,
+            kind: 'configuration-suite-archive-v1',
+            size: configurationArchive.byteLength,
+            compressedSize: configurationMetadata.compressedSize,
+            sha256: createHash('sha256').update(configurationArchive).digest('hex')
+        },
+        {
+            path: dataManifestPath,
+            kind: 'data-transfer-manifest-v1',
+            sourceApplicationId,
+            size: dataManifestBytes.byteLength,
+            compressedSize: dataManifestMetadata.compressedSize,
+            sha256: createHash('sha256').update(dataManifestBytes).digest('hex')
+        }
+    ]
+    const manifest = suiteDataTransferPackageSchema.parse({
+        packageVersion: SUITE_DATA_TRANSFER_PACKAGE_VERSION,
+        applications: [{ sourceApplicationId, manifestPath: dataManifestPath, sourceRelease, sourceSnapshot }],
+        files,
+        totals: {
+            applicationCount: 1,
+            fileCount: files.length,
+            dataFileCount: 0,
+            recordCount: 0,
+            byteCount: files.reduce((total, file) => total + file.size, 0),
+            compressedByteCount: files.reduce((total, file) => total + file.compressedSize, 0)
+        }
+    })
+    await archiveWriter.add('manifest.json', new Uint8ArrayReader(new TextEncoder().encode(JSON.stringify(manifest))), { level: 0 })
+    return archiveWriter.close()
 }
 
 const createResponse = () => {
@@ -295,7 +399,18 @@ describe('suite archive import controller', () => {
                 status: 'ready',
                 mode: 'dry-run',
                 targetApplicationId: null,
-                summary: expect.objectContaining({ applications: 2, targetApplications: 2, files: 2, selectedFiles: 1 }),
+                summary: expect.objectContaining({
+                    applications: 2,
+                    targetApplications: 2,
+                    files: 2,
+                    selectedFiles: 1,
+                    selectedApplicationDisplayName: expect.objectContaining({
+                        locales: expect.objectContaining({
+                            en: expect.objectContaining({ content: 'Schema-only application' }),
+                            ru: expect.objectContaining({ content: 'Приложение только со схемой' })
+                        })
+                    })
+                }),
                 blockers: []
             })
         )
@@ -304,6 +419,74 @@ describe('suite archive import controller', () => {
         expect(mockUpdateApplicationSyncFields).not.toHaveBeenCalled()
         expect(mockSyncApplicationSchemaFromSource).not.toHaveBeenCalled()
         expect(mockAcquireApplicationSyncAdvisoryLock).not.toHaveBeenCalled()
+    })
+
+    it('inspects and previews the outer data-transfer package while preserving its nested configuration archive', async () => {
+        const controller = createSuiteArchiveImportController(
+            () => executor,
+            () => rootExecutor
+        )
+        const configurationArchive = await createArchive()
+        const archive = await createDataTransferArchive(configurationArchive)
+        const inspectResponse = createResponse()
+        const inspectRequest = {
+            params: { targetApplicationId: newSuiteTargetId },
+            query: { mode: 'inspect', sourceApplicationId },
+            header: jest.fn(() => 'application/zip'),
+            body: archive,
+            app: { locals: {} }
+        } as unknown as Request
+
+        await controller.importArchive(inspectRequest, inspectResponse)
+
+        expect(inspectResponse.status).toHaveBeenCalledWith(200)
+        expect(inspectResponse.json).toHaveBeenCalledWith(
+            expect.objectContaining({
+                status: 'inspectable',
+                inventory: expect.objectContaining({
+                    dataTransfer: {
+                        applications: 1,
+                        datasets: 0,
+                        files: 0,
+                        records: 0,
+                        recordCategories: [],
+                        targetScopes: [],
+                        ownerRoles: []
+                    }
+                })
+            })
+        )
+
+        const previewResponse = createResponse()
+        const previewRequest = {
+            params: { targetApplicationId: newSuiteTargetId },
+            query: { mode: 'preview', sourceApplicationId },
+            header: jest.fn(() => 'application/zip'),
+            body: archive,
+            app: { locals: {} }
+        } as unknown as Request
+
+        await controller.importArchive(previewRequest, previewResponse)
+
+        expect(previewResponse.status).toHaveBeenCalledWith(200)
+        expect(previewResponse.json).toHaveBeenCalledWith(
+            expect.objectContaining({
+                status: 'ready',
+                summary: expect.objectContaining({
+                    dataTransfer: {
+                        applications: 1,
+                        datasets: 0,
+                        files: 0,
+                        records: 0,
+                        recordCategories: [],
+                        targetScopes: [],
+                        ownerRoles: []
+                    }
+                }),
+                blockers: []
+            })
+        )
+        expect(mockSyncApplicationSchemaFromSource).not.toHaveBeenCalled()
     })
 
     it('upgrades archived Ringo v1 links while staging and activating a clean schema-only suite', async () => {
@@ -504,6 +687,7 @@ describe('suite archive import controller', () => {
         )
         expect((firstTarget.installedReleaseMetadata as Record<string, unknown> | null)?.suiteArchiveImport).toEqual(
             expect.objectContaining({
+                applicationSurface: 'runtime',
                 createdTarget: true,
                 compositionIdMap: {
                     connectorIdsBySourceLinkId: {},
@@ -514,6 +698,7 @@ describe('suite archive import controller', () => {
         )
         expect((secondTarget.installedReleaseMetadata as Record<string, unknown> | null)?.suiteArchiveImport).toEqual(
             expect.objectContaining({
+                applicationSurface: 'configuration',
                 createdTarget: true,
                 compositionIdMap: {
                     connectorIdsBySourceLinkId: {},
@@ -588,10 +773,15 @@ describe('suite archive import controller', () => {
                 lastSyncedPublicationVersionId: null,
                 installedReleaseMetadata: {
                     ...releaseMetadata,
+                    releaseSchemaSnapshot: {
+                        ...(releaseMetadata.releaseSchemaSnapshot as Record<string, unknown>),
+                        generatedAt: '2026-12-05T10:00:00.000Z'
+                    },
                     suiteArchiveImport: {
                         operationId: preview.operationId,
                         archiveSha256: preview.archiveSha256,
                         sourceApplicationId: archivedSourceId,
+                        applicationSurface: 'configuration',
                         createdTarget: true,
                         compositionIdMap: {
                             connectorIdsBySourceLinkId: {},
@@ -684,7 +874,18 @@ describe('suite archive import controller', () => {
             expect.objectContaining({
                 mode: 'inspect',
                 inventory: expect.objectContaining({
-                    applications: [expect.objectContaining({ sourceApplicationId, applicationKey: 'schema-only-app' })]
+                    applications: [
+                        expect.objectContaining({
+                            sourceApplicationId,
+                            applicationKey: 'schema-only-app',
+                            applicationDisplayName: expect.objectContaining({
+                                locales: expect.objectContaining({
+                                    en: expect.objectContaining({ content: 'Schema-only application' }),
+                                    ru: expect.objectContaining({ content: 'Приложение только со схемой' })
+                                })
+                            })
+                        })
+                    ]
                 })
             })
         )

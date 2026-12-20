@@ -1,6 +1,6 @@
 import { activeAppRowCondition, generateUuidV7, type DbExecutor, type SqlQueryable } from '@universo-react/utils'
 import { generateSchemaName, isValidSchemaName } from '@universo-react/schema-ddl'
-import { uuidV7Schema } from '@universo-react/types'
+import { uuidV7Schema, type VersionedLocalizedContent } from '@universo-react/types'
 import { buildLocalizedContent, sanitizeLocalizedInput } from '@universo-react/utils/vlc'
 import { recordApplicationControlAudit } from './applicationControlAuditStore'
 import { findApplicationCopySource, type ApplicationCopySourceRecord } from './applicationsStore'
@@ -11,9 +11,28 @@ const STAGING_KEY = 'suiteArchiveImportStaging'
 const RECEIPT_KEY = 'suiteArchiveImport'
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u
 
+export const resolveSuiteArchiveTargetApplicationName = (
+    applicationKey: string,
+    applicationDisplayName?: VersionedLocalizedContent<string>
+): VersionedLocalizedContent<string> => {
+    const localizedName = applicationDisplayName
+        ? Object.fromEntries(
+              Object.entries(applicationDisplayName.locales).map(([locale, entry]) => [
+                  locale,
+                  typeof entry.content === 'string' ? entry.content.trim().slice(0, 255) : ''
+              ])
+          )
+        : { en: applicationKey.trim().slice(0, 255) }
+    const safeName = sanitizeLocalizedInput(localizedName)
+    const name = buildLocalizedContent(safeName, applicationDisplayName?._primary, 'en')
+    if (!name) throw new Error('Application display name cannot be used as a localized application name')
+    return name
+}
+
 export interface SuiteArchiveImportTargetRequest {
     readonly sourceApplicationId: string
     readonly applicationKey: string
+    readonly applicationDisplayName?: ApplicationCopySourceRecord['name']
 }
 
 export const applicationRuntimeSchemaExists = async (executor: DbExecutor, schemaName: string): Promise<boolean> => {
@@ -674,6 +693,7 @@ const createTargetApplication = async (
         archiveSha256: string
         sourceApplicationId: string
         applicationKey: string
+        applicationDisplayName?: ApplicationCopySourceRecord['name']
     }
 ): Promise<ApplicationCopySourceRecord> => {
     const [{ id } = {}] = await executor.query<{ id: string }>('SELECT public.uuid_generate_v7() AS id')
@@ -684,9 +704,7 @@ const createTargetApplication = async (
         throw new Error('Generated target application schema name is invalid')
     }
 
-    const safeName = sanitizeLocalizedInput({ en: input.applicationKey.trim().slice(0, 255) })
-    const name = buildLocalizedContent(safeName, 'en', 'en')
-    if (!name) throw new Error('Application key cannot be used as a localized application name')
+    const name = resolveSuiteArchiveTargetApplicationName(input.applicationKey, input.applicationDisplayName)
 
     const stagingMetadata = {
         operationId: input.operationId,
@@ -836,7 +854,8 @@ export const stageSuiteArchiveImportTargets = async (
                 operationId: input.operationId,
                 archiveSha256: input.archiveSha256,
                 sourceApplicationId: source.sourceApplicationId,
-                applicationKey: source.applicationKey
+                applicationKey: source.applicationKey,
+                applicationDisplayName: source.applicationDisplayName
             })
             mapping.set(source.sourceApplicationId, {
                 id: application.id,

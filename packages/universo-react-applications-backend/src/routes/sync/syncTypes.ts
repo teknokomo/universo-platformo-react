@@ -7,6 +7,7 @@ import type { EntityDefinition, SchemaSnapshot, SchemaDiff } from '@universo-rea
 import {
     ComponentDefinitionDataType,
     applicationLayoutSnapshotSchema,
+    LocalizedStringSchema,
     type ApplicationLayoutWidget,
     type ApplicationTemplateKey,
     type LayoutNeutralComposition,
@@ -80,6 +81,8 @@ export const applicationReleaseBundleSchema = z.object({
     kind: z.literal('application_release_bundle'),
     bundleVersion: z.literal(2),
     applicationKey: z.string().min(1),
+    applicationDisplayName: LocalizedStringSchema.optional(),
+    applicationSurface: z.enum(['runtime', 'configuration']).optional(),
     releaseVersion: z.string().min(1),
     manifest: z
         .object({

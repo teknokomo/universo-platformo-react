@@ -4,7 +4,7 @@ description: Share one authenticated Ringo service across provider and consumer 
 
 # Shared Ringo Provider Applications
 
-> **Acceptance status:** Focused backend and client checks pass. The 2026-12-14 clean-target `main-21` browser journey verified standalone-to-MMOOMM messaging, attachment upload/display/download with a matching SHA-256, a reply read back in standalone Ringo, and localized read-only mission and organization events. The candidate is not yet the final archive from published Platformo revisions; see [Suite Archive Import](./suite-archive-import.md).
+> **Acceptance status:** The 2026-12-20 clean-target run `mmoomm-pa8-20261220-04` passed the 2/2 Playwright gate. It verified standalone and embedded Ringo messaging, attachment download, shared conversation state, localized mission/organization events, and the imported MMOOMM runtime. The archive was generated from the local Platformo worktree; final PR publication and regeneration from the merged Platformo revision remain pending. See [Suite Archive Import](./suite-archive-import.md).
 
 ![English-language clean-import capture of the standalone Ringo conversation and attachment round-trip.](../.gitbook/assets/mmoomm-mvp-plus/ringo-roundtrip-en.png)
 

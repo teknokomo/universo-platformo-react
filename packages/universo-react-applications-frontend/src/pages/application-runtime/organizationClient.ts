@@ -15,6 +15,10 @@ export type MmoommBrowserOrganizationCommandName =
     | 'mmoomm.organization.member.remove'
     | 'mmoomm.organization.storage.deposit'
     | 'mmoomm.organization.storage.withdraw'
+    | 'mmoomm.organization.treasury.snapshot'
+    | 'mmoomm.organization.treasury.deposit'
+    | 'mmoomm.organization.treasury.withdraw'
+    | 'mmoomm.organization.market-inventory.deposit'
 
 export type MmoommBrowserOrganizationCommand = Readonly<{
     contractVersion: 1
@@ -98,6 +102,27 @@ const organizationCommandSchemas = {
             resourceCode: resourceCodeSchema,
             quantity: z.number().int().min(1).max(1_000_000)
         })
+        .strict(),
+    'mmoomm.organization.treasury.snapshot': z.object({ organizationId: uuidV7Schema }).strict(),
+    'mmoomm.organization.treasury.deposit': z
+        .object({
+            organizationId: uuidV7Schema,
+            amountMinorUnits: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).refine(Number.isSafeInteger)
+        })
+        .strict(),
+    'mmoomm.organization.treasury.withdraw': z
+        .object({
+            organizationId: uuidV7Schema,
+            amountMinorUnits: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).refine(Number.isSafeInteger)
+        })
+        .strict(),
+    'mmoomm.organization.market-inventory.deposit': z
+        .object({
+            organizationId: uuidV7Schema,
+            expectedRevision: revisionSchema,
+            resourceCode: resourceCodeSchema,
+            quantity: z.number().int().min(1).max(1_000_000)
+        })
         .strict()
 } satisfies Record<MmoommBrowserOrganizationCommandName, z.ZodType>
 
@@ -117,7 +142,11 @@ const commandSchema = z
             'mmoomm.organization.member.role.update',
             'mmoomm.organization.member.remove',
             'mmoomm.organization.storage.deposit',
-            'mmoomm.organization.storage.withdraw'
+            'mmoomm.organization.storage.withdraw',
+            'mmoomm.organization.treasury.snapshot',
+            'mmoomm.organization.treasury.deposit',
+            'mmoomm.organization.treasury.withdraw',
+            'mmoomm.organization.market-inventory.deposit'
         ]),
         payload: z.record(z.string().min(1).max(64), z.unknown())
     })
@@ -131,6 +160,36 @@ const commandResponseSchema = z
         result: z.record(z.string().min(1).max(64), z.unknown())
     })
     .strict()
+
+const treasuryCurrencyCodeSchema = z.string().regex(/^[A-Z][A-Z0-9_-]{0,15}$/u)
+const treasuryMinorUnitsSchema = z.string().regex(/^(0|[1-9][0-9]{0,18})$/u)
+const rawTreasurySnapshotSchema = z
+    .object({
+        organizationId: uuidV7Schema,
+        currencyCode: treasuryCurrencyCodeSchema,
+        balanceMinorUnits: treasuryMinorUnitsSchema,
+        canDeposit: z.boolean(),
+        canWithdraw: z.boolean()
+    })
+    .strict()
+const rawTreasuryMutationSchema = z
+    .object({
+        organizationId: uuidV7Schema,
+        currencyCode: treasuryCurrencyCodeSchema,
+        movement: z.enum(['deposit', 'withdrawal']),
+        amountMinorUnits: treasuryMinorUnitsSchema,
+        balanceMinorUnits: treasuryMinorUnitsSchema,
+        playerWalletBalanceMinorUnits: treasuryMinorUnitsSchema,
+        operationId: uuidV7Schema
+    })
+    .strict()
+
+const toCompletedCommandResponse = (operationId: string, result: Record<string, unknown>) => ({
+    contractVersion: 1 as const,
+    operationId,
+    status: 'completed' as const,
+    result
+})
 
 export const createMmoommBrowserOrganizationClient = (options: {
     applicationId: string
@@ -166,10 +225,34 @@ export const createMmoommBrowserOrganizationClient = (options: {
                 )
                 if (disposed) throw new Error('ORGANIZATION_CLIENT_DISPOSED')
                 const parsed = commandResponseSchema.safeParse(response)
-                if (!parsed.success || parsed.data.operationId !== command.operationId) {
-                    throw new Error('ORGANIZATION_RESPONSE_INVALID')
+                if (parsed.success && parsed.data.operationId === command.operationId) return parsed.data
+                const rawRecord = z.record(z.string().min(1).max(64), z.unknown()).safeParse(response)
+                const envelopeKeys = ['contractVersion', 'status', 'result']
+                if (rawRecord.success && !envelopeKeys.some((key) => Object.prototype.hasOwnProperty.call(rawRecord.data, key))) {
+                    if (command.commandName === 'mmoomm.organization.treasury.snapshot') {
+                        const snapshot = rawTreasurySnapshotSchema.safeParse(rawRecord.data)
+                        if (snapshot.success && snapshot.data.organizationId === command.payload.organizationId) {
+                            return toCompletedCommandResponse(command.operationId, snapshot.data)
+                        }
+                    }
+                    if (
+                        command.commandName === 'mmoomm.organization.treasury.deposit' ||
+                        command.commandName === 'mmoomm.organization.treasury.withdraw'
+                    ) {
+                        const mutation = rawTreasuryMutationSchema.safeParse(rawRecord.data)
+                        const expectedMovement = command.commandName === 'mmoomm.organization.treasury.deposit' ? 'deposit' : 'withdrawal'
+                        if (
+                            mutation.success &&
+                            mutation.data.operationId === command.operationId &&
+                            mutation.data.organizationId === command.payload.organizationId &&
+                            mutation.data.movement === expectedMovement &&
+                            mutation.data.amountMinorUnits === String(command.payload.amountMinorUnits)
+                        ) {
+                            return toCompletedCommandResponse(command.operationId, mutation.data)
+                        }
+                    }
                 }
-                return parsed.data
+                throw new Error('ORGANIZATION_RESPONSE_INVALID')
             } finally {
                 controllers.delete(controller)
             }

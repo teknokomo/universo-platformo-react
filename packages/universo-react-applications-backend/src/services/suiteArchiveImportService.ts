@@ -237,6 +237,7 @@ export const analyzeSuiteArchiveForImport = async (
 
     return {
         archiveSha256,
+        trustedProductIds: [...trustedProductIds].sort(),
         operationSourceApplicationId: selectedApplication.sourceApplicationId,
         manifest,
         selectedApplication,

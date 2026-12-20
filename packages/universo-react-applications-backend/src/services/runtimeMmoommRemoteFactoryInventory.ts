@@ -3,7 +3,11 @@ import type { DbExecutor } from '@universo-react/utils'
 import { UpdateFailure } from '../shared/runtimeHelpers'
 import { createMmoommDomainStore, MmoommDomainStoreError, type MmoommDomainRow } from '../persistence/runtimeMmoommDomainStore'
 import { createRuntimeMmoommShipOperationsStore, MMOOMM_SHIP_OPERATIONS_OBJECTS } from '../persistence/runtimeMmoommShipOperationsStore'
-import { appendRuntimeMmoommInventoryMovement, readRuntimeMmoommInventory } from './runtimeMmoommInventoryLedger'
+import {
+    appendRuntimeMmoommInventoryMovement,
+    appendRuntimeMmoommWarehouseMovement,
+    readRuntimeMmoommInventory
+} from './runtimeMmoommInventoryLedger'
 import type { MmoommCommandPolicy } from './runtimeMmoommCommandPolicySelection'
 import {
     parseShipOperationsItems,
@@ -15,7 +19,7 @@ import {
     type MmoommShipOperationsPersistedState
 } from './runtimeMmoommShipOperationsData'
 import { ensureMmoommStarterShip } from './runtimeMmoommStarterShip'
-import { isPlainRecord, readString, type PlainRecord } from './runtimeMmoommCommandSupport'
+import { isPlainRecord, OBJECTS, readString, type PlainRecord } from './runtimeMmoommCommandSupport'
 import type { MmoommRuntimeCommandContext } from './runtimeMmoommCommandTypes'
 
 const MAX_SHIP_STATE_JSON_BYTES = 64 * 1024
@@ -220,9 +224,11 @@ export const applyRemoteFactoryInventoryCommand = async (input: {
     factoryId: string
     siteWorldId: string
     siteCode: string
+    warehouseLocationCode: string
     nowMs: number
 }): Promise<void> => {
-    const { domain, executor, context, policy, command, operationId, factoryId, siteWorldId, siteCode, nowMs } = input
+    const { domain, executor, context, policy, command, operationId, factoryId, siteWorldId, siteCode, warehouseLocationCode, nowMs } =
+        input
     if (command.operationId !== operationId || command.factoryId !== factoryId || command.ownerUserId !== context.actorId) {
         return inventoryFailure('REMOTE_FACTORY_INVENTORY_UNAVAILABLE', 503)
     }
@@ -255,21 +261,43 @@ export const applyRemoteFactoryInventoryCommand = async (input: {
         direction = 'debit'
         eventType = 'remote_factory_supplies_sent'
     } else if (command.type === 'credit_owner_factory_output') {
-        const resourceId = command.resourceId
-        const units = command.units
+        const resourceId = typeof command.resourceId === 'string' ? command.resourceId : null
+        const units = typeof command.units === 'number' ? command.units : null
         if (
-            typeof resourceId !== 'string' ||
+            resourceId === null ||
             !cargoCodeSchema.safeParse(resourceId).success ||
+            units === null ||
             !Number.isSafeInteger(units) ||
-            (units as number) < 1
+            units < 1
         ) {
             return inventoryFailure('REMOTE_FACTORY_INVENTORY_UNAVAILABLE', 503)
         }
-        changes = { [resourceId]: units as number }
+        changes = { [resourceId]: units }
         direction = 'credit'
         eventType = 'remote_factory_output_received'
     } else {
         return inventoryFailure('REMOTE_FACTORY_INVENTORY_UNAVAILABLE', 503)
+    }
+
+    if (command.type === 'credit_owner_factory_output') {
+        const itemRows = await createRuntimeMmoommShipOperationsStore(domain).listItems()
+        const items = parseShipOperationsItems(itemRows)
+        const item = items?.find((candidate) => candidate.itemCode === command.resourceId)
+        if (!item || !item.isStackable) return inventoryFailure('REMOTE_FACTORY_INVENTORY_UNAVAILABLE', 503)
+        const factoryStateObject = await domain.resolveObject(OBJECTS.remoteFactoryState)
+        await appendRuntimeMmoommWarehouseMovement(
+            { executor, ...context },
+            {
+                itemCode: command.resourceId as string,
+                quantityDelta: command.units as number,
+                locationCode: warehouseLocationCode,
+                sourceObjectId: factoryStateObject.id,
+                sourceRowId: operationId,
+                sourceLineId: `remote-factory:${factoryId}:${command.resourceId}`,
+                occurredAtMs: nowMs
+            }
+        )
+        return
     }
 
     const runtime = await loadShipRuntime({ domain, executor, context, siteWorldId, nowMs, createIfMissing: true })

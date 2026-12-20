@@ -11,6 +11,8 @@ It exposes authenticated CRUD routes, application membership guards, connector f
 
 Platformo owns realtime authentication, matchmaking, transport, database/ledger adapters and runtime hosting. Product Schema classes, room policy and the optional generic Editor scene metadata projector are loaded through the trusted versioned Node-side adapter boundary; MMOOMM product sources are not compiled into this package. Adapter startup verifies exact origin/revision or local path, artifact SHA-256, product/version, policy/protocol versions and Schema fingerprint before registration.
 
+MMOOMM logistics uses the server-only `MMOOMM_LOGISTICS_TRANSIT_DURATION_MS` setting (default `60000`, valid range `1000`–`604800000`). Runtime command payloads cannot set the duration or command time; Platformo supplies server time and snapshots the configured delivery time when dispatching.
+
 ## Architecture
 
 -   Domain routes and persistence helpers are SQL-first and use `DbExecutor` or `SqlQueryable`.

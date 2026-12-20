@@ -117,7 +117,7 @@ export const MMOOMM_MINING_ASTEROID_CODES = ['AST-01', 'AST-02', 'AST-03', 'AST-
 export const MMOOMM_MINING_ASTEROID_SERVER_OWNED_FIELDS = ['RemainingQuantityKg', 'Status', 'LastMinedAt'] as const
 
 export const MMOOMM_ECONOMY_WALLET_LEDGER_PROJECTIONS = ['walletBalance', 'walletTurnover'] as const
-export const MMOOMM_ECONOMY_INVENTORY_LEDGER_PROJECTIONS = ['stockBalance', 'stockTurnover'] as const
+export const MMOOMM_ECONOMY_INVENTORY_LEDGER_PROJECTIONS = ['stockBalance', 'stockTurnover', 'stockByStation'] as const
 
 export type SnapshotEnvelope = Record<string, unknown> & {
     metahub?: { name?: unknown; description?: unknown; codename?: unknown }

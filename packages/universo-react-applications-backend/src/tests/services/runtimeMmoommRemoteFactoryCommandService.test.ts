@@ -442,6 +442,7 @@ describe('MMOOMM remote factory runtime commands', () => {
                 operationId: ids.operation,
                 factoryId: ids.factory,
                 siteWorldId: ids.world,
+                warehouseLocationCode: 'SOL',
                 nowMs
             })
         )

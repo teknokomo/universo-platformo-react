@@ -1890,11 +1890,38 @@
                 "other": "Archive file"
             }
         },
+        "dataTransfer": {
+            "title": "Data package",
+            "inventorySummary": "{{applications}} application manifests · {{datasets}} datasets · {{files}} data files · {{records}} records",
+            "previewSummary": "The package contains {{applications}} application manifests, {{datasets}} datasets, {{files}} data files, and {{records}} records.",
+            "categorySummary": "{{category}}: {{datasets}} datasets and {{records}} records",
+            "targetScopesSummary": "Target scopes: {{scopes}}",
+            "ownerRolesSummary": "Owner mapping: {{roles}}",
+            "ownerRoleSummary": "{{role}} for {{datasets}} datasets",
+            "applyUnavailable": "Records are shown for inspection, but this host does not yet support safe data-record import.",
+            "categories": {
+                "seed": "Seed data",
+                "selected-runtime": "Selected runtime data",
+                "other": "Other data"
+            },
+            "targetScopes": {
+                "import-workspace": "Importing workspace",
+                "mapped-application": "Mapped application",
+                "mapped-metahub": "Mapped metahub",
+                "other": "Other target scope"
+            },
+            "ownerRoles": {
+                "importing-principal": "Importing user",
+                "target-scope-owner": "Target scope owner",
+                "other": "Other owner role"
+            }
+        },
         "preview": {
             "action": "Preview clean suite import",
             "title": "Import preview",
             "allTogether": "The preview covers all {{applications}} archived applications and {{metahubs}} metahubs. They will be applied together as one suite.",
             "summary": "{{applications}} applications, {{metahubs}} metahubs, {{files}} files, and Ringo provider links: {{ringoProviderLinks}}.",
+            "selectedApplication": "Selected application: {{name}}",
             "destructiveChanges": "The import includes {{count}} changes that require explicit confirmation.",
             "ready": "The suite is ready to import.",
             "already-installed": "This exact release is already installed. No changes are needed.",
@@ -1910,7 +1937,8 @@
             "applying": "Importing…"
         },
         "result": {
-            "success": "Imported {{applications}} applications and restored {{metahubs}} metahubs as a suite."
+            "success": "Imported {{applications}} applications and restored {{metahubs}} metahubs as a suite.",
+            "alreadyImported": "This exact suite was already imported. No changes were made."
         },
         "blockers": {
             "generic": "The archive contains an item that cannot be safely imported.",

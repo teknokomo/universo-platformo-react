@@ -49,19 +49,33 @@ export type SuiteArchiveExportResult =
     | { status: 'exported'; file: string; sha256: string; byteLength: number }
     | { status: 'blocked'; errorCode: string; httpStatus: number }
 
+export type SuiteArchiveExportOptions = {
+    readonly mode: 'configuration+selected-runtime-data'
+    readonly selectedDataCategories: readonly ['application-records']
+}
+
 export interface SuiteArchiveExportPort {
-    exportApplications(applicationIds: readonly string[]): Promise<SuiteArchiveExportResult>
+    exportApplications(applicationIds: readonly string[], options?: SuiteArchiveExportOptions): Promise<SuiteArchiveExportResult>
 }
 
 export class PlatformSuiteArchiveExportPort implements SuiteArchiveExportPort {
     public constructor(private readonly api: ApiContext, private readonly writeArchive: (archive: Uint8Array) => Promise<string>) {}
 
-    public async exportApplications(applicationIds: readonly string[]): Promise<SuiteArchiveExportResult> {
+    public async exportApplications(
+        applicationIds: readonly string[],
+        options?: SuiteArchiveExportOptions
+    ): Promise<SuiteArchiveExportResult> {
         if (applicationIds.length < 20 || new Set(applicationIds).size !== applicationIds.length) {
             throw new Error('Suite archive export requires at least 20 distinct application ids')
         }
         const response = await apiSend(this.api, 'POST', '/api/v1/applications/suite-archive/export', {
-            applicationIds: [...applicationIds]
+            applicationIds: [...applicationIds],
+            ...(options
+                ? {
+                      mode: options.mode,
+                      selectedDataCategories: [...options.selectedDataCategories]
+                  }
+                : {})
         })
         if (!response.ok) {
             const body = (await response.json().catch(() => null)) as { error?: unknown } | null
@@ -804,7 +818,10 @@ export const generateMmoommMvpPlusSuite = async ({
     }
 
     const exporter = new PlatformSuiteArchiveExportPort(api, (archive) => writer.writeArchive(archive))
-    const exportResult = await exporter.exportApplications([...applications.values()].map(({ applicationId }) => applicationId))
+    const exportResult = await exporter.exportApplications(
+        [...applications.values()].map(({ applicationId }) => applicationId),
+        { mode: 'configuration+selected-runtime-data', selectedDataCategories: ['application-records'] }
+    )
     evidence.suiteExport = exportResult
     const sourceLinkBlocked = evidence.sourceLinks.some(({ status }) => status === 'blocked')
     const sourceMetahubLinkBlocked = evidence.sourceMetahubLinks.some(({ status }) => status === 'blocked')

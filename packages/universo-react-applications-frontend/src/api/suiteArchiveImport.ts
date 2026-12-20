@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { uuidV7Schema } from '@universo-react/types'
+import { LocalizedStringSchema, uuidV7Schema, type VersionedLocalizedContent } from '@universo-react/types'
 import apiClient from './apiClient'
 
 const CLEAN_SUITE_TARGET_ID = '00000000-0000-7000-8000-000000000000'
@@ -7,6 +7,15 @@ const SHA256_PATTERN = /^[a-f0-9]{64}$/u
 const nonNegativeCountSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
 
 const blockerSchema = z.object({ code: z.string() })
+const dataTransferSummarySchema = z.object({
+    applications: nonNegativeCountSchema,
+    datasets: nonNegativeCountSchema,
+    files: nonNegativeCountSchema,
+    records: nonNegativeCountSchema,
+    recordCategories: z.array(z.object({ category: z.string().min(1), datasets: nonNegativeCountSchema, records: nonNegativeCountSchema })),
+    targetScopes: z.array(z.string().min(1)),
+    ownerRoles: z.array(z.object({ role: z.string().min(1), datasets: nonNegativeCountSchema }))
+})
 
 const inspectResponseSchema = z.object({
     status: z.enum(['inspectable', 'blocked']),
@@ -15,6 +24,7 @@ const inspectResponseSchema = z.object({
             z.object({
                 sourceApplicationId: uuidV7Schema,
                 applicationKey: z.string().min(1),
+                applicationDisplayName: LocalizedStringSchema.optional(),
                 sourceKind: z.enum(['application', 'publication'])
             })
         ),
@@ -26,7 +36,8 @@ const inspectResponseSchema = z.object({
                 mediaType: z.string().optional(),
                 size: nonNegativeCountSchema
             })
-        )
+        ),
+        dataTransfer: dataTransferSummarySchema.optional()
     }),
     blockers: z.array(blockerSchema)
 })
@@ -39,14 +50,16 @@ const previewResponseSchema = z.object({
         metahubs: nonNegativeCountSchema,
         files: nonNegativeCountSchema,
         ringoProviderLinks: nonNegativeCountSchema,
+        selectedApplicationDisplayName: LocalizedStringSchema.optional(),
         destructiveChanges: nonNegativeCountSchema,
-        requiresDestructiveConfirmation: z.boolean()
+        requiresDestructiveConfirmation: z.boolean(),
+        dataTransfer: dataTransferSummarySchema.optional()
     }),
     blockers: z.array(blockerSchema)
 })
 
 const applyResponseSchema = z.object({
-    status: z.literal('imported'),
+    status: z.enum(['imported', 'already-imported']),
     applications: z.array(
         z.object({
             sourceApplicationId: uuidV7Schema,
@@ -55,10 +68,16 @@ const applyResponseSchema = z.object({
     )
 })
 
+export interface SuiteArchiveApplyResult {
+    status: 'imported' | 'already-imported'
+    applicationsImported: number
+}
+
 export interface SuiteArchiveApplicationOption {
     /** Kept for preview/apply requests; never render this value in the UI. */
     sourceApplicationId: string
     applicationKey: string
+    applicationDisplayName?: VersionedLocalizedContent<string>
     sourceKind: 'application' | 'publication'
 }
 
@@ -73,7 +92,18 @@ export interface SuiteArchiveInspection {
     applications: SuiteArchiveApplicationOption[]
     metahubCount: number
     files: SuiteArchiveFileEntry[]
+    dataTransferSummary?: SuiteArchiveDataTransferSummary
     blockerCodes: string[]
+}
+
+export interface SuiteArchiveDataTransferSummary {
+    applications: number
+    datasets: number
+    files: number
+    records: number
+    recordCategories: { category: string; datasets: number; records: number }[]
+    targetScopes: string[]
+    ownerRoles: { role: string; datasets: number }[]
 }
 
 export interface SuiteArchivePreview {
@@ -83,6 +113,8 @@ export interface SuiteArchivePreview {
     metahubs: number
     files: number
     ringoProviderLinks: number
+    selectedApplicationDisplayName?: VersionedLocalizedContent<string>
+    dataTransferSummary?: SuiteArchiveDataTransferSummary
     destructiveChanges: number
     requiresDestructiveConfirmation: boolean
     blockerCodes: string[]
@@ -211,6 +243,7 @@ export const inspectSuiteArchive = async (file: File): Promise<SuiteArchiveInspe
         applications: response.inventory.applications,
         metahubCount: response.inventory.metahubs,
         files: response.inventory.files,
+        ...(response.inventory.dataTransfer ? { dataTransferSummary: response.inventory.dataTransfer } : {}),
         blockerCodes: response.blockers.map(({ code }) => code)
     }
 }
@@ -230,6 +263,10 @@ export const previewSuiteArchive = async (file: File, sourceApplicationId: strin
         metahubs: response.summary.metahubs,
         files: response.summary.files,
         ringoProviderLinks: response.summary.ringoProviderLinks,
+        ...(response.summary.selectedApplicationDisplayName
+            ? { selectedApplicationDisplayName: response.summary.selectedApplicationDisplayName }
+            : {}),
+        ...(response.summary.dataTransfer ? { dataTransferSummary: response.summary.dataTransfer } : {}),
         destructiveChanges: response.summary.destructiveChanges,
         requiresDestructiveConfirmation: response.summary.requiresDestructiveConfirmation,
         blockerCodes: response.blockers.map(({ code }) => code)
@@ -242,7 +279,7 @@ export const applySuiteArchive = async (
     previewFingerprint: string,
     confirmDestructive: boolean,
     expectedApplicationCount: number
-): Promise<{ applicationsImported: number }> => {
+): Promise<SuiteArchiveApplyResult> => {
     const sourceId = uuidV7Schema.safeParse(sourceApplicationId)
     const fingerprint = z.string().regex(SHA256_PATTERN).safeParse(previewFingerprint)
     const applicationCount = nonNegativeCountSchema.safeParse(expectedApplicationCount)
@@ -260,13 +297,15 @@ export const applySuiteArchive = async (
 
     const response = parseResponse(applyResponseSchema, await requestArchive(file, params))
     if (response.applications.length !== applicationCount.data) throw new SuiteArchiveImportApiError('invalidResponse')
-    return { applicationsImported: response.applications.length }
+    return { status: response.status, applicationsImported: response.applications.length }
 }
 
 export const getSuiteArchiveImportErrorTranslationKey = (error: unknown): string =>
     `suiteArchiveImport.errors.${classifyImportError(error).kind}`
 
 export const getSuiteArchiveBlockerTranslationKey = (code: string): string => {
+    if (code === 'DATA_TRANSFER_APPLY_UNAVAILABLE') return 'suiteArchiveImport.dataTransfer.applyUnavailable'
+    if (code === 'DATA_TRANSFER_CONFIGURATION_BINDING_MISMATCH') return 'suiteArchiveImport.blockers.applicationSource'
     if (code.startsWith('TARGET_APPLICATION_') || code.startsWith('MULTI_APPLICATION_')) {
         return 'suiteArchiveImport.blockers.target'
     }

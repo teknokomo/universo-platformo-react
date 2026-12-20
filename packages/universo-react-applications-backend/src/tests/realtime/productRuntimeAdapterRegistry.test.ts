@@ -27,6 +27,7 @@ import {
     MAX_PRODUCT_RUNTIME_BROWSER_UI_ARTIFACT_BYTES,
     type ProductRuntimeBrowserUiArtifactDescriptor
 } from '../../realtime/productRuntimeAdapterTypes'
+import type { ProductRuntimeAdapter } from '../../realtime/productRuntimeAdapterTypes'
 import {
     disposeProductRuntimeAdapterArtifacts,
     loadProductRuntimeAdapter as loadVerifiedProductRuntimeAdapter,
@@ -143,6 +144,160 @@ describe('ProductRuntimeAdapterRegistry', () => {
         registry.register(adapter)
 
         expect(registry.resolveVerifiedArtifactProvenance(registry.list()[0]!)).toBeUndefined()
+    })
+
+    it('validates, clones, and freezes the trusted dataset allowlist at registration', () => {
+        const registry = new ProductRuntimeAdapterRegistry()
+        const allowlistInput = [
+            {
+                datasetKey: 'seed.catalog-items',
+                category: 'seed',
+                schema: { schemaId: 'seed.catalog-items', version: 1, sha256: 'a'.repeat(64) },
+                recordSchema: {
+                    fields: [
+                        { name: 'id', targetName: 'targetId', type: 'uuidv7', required: true, nullable: false },
+                        { name: 'ownerId', targetName: 'ownerId', type: 'uuid', required: true, nullable: false }
+                    ]
+                },
+                allowedSourceScopeKinds: ['metahub'],
+                allowedTargetScopes: ['mapped-metahub'],
+                allowedTargetOwnerRoles: ['target-scope-owner'],
+                allowOwnerlessRecords: false,
+                maxRecordCount: 100,
+                maxByteCount: 1024
+            }
+        ]
+        registry.register({
+            ...adapter,
+            manifest: {
+                ...manifest,
+                suiteArchiveSources: [{ namespace: 'metahub.universommoomm' }],
+                suiteDataTransferAllowlist: allowlistInput
+            }
+        } as unknown as ProductRuntimeAdapter)
+
+        const registeredPolicy = registry.list()[0]?.manifest.suiteDataTransferAllowlist
+        ;(allowlistInput[0]!.allowedTargetScopes as string[])[0] = 'import-workspace'
+
+        expect(registeredPolicy?.[0]?.allowedTargetScopes).toEqual(['mapped-metahub'])
+        expect(Object.isFrozen(registeredPolicy)).toBe(true)
+        expect(Object.isFrozen(registeredPolicy?.[0]?.schema)).toBe(true)
+        expect(Object.isFrozen((registeredPolicy?.[0] as unknown as { recordSchema?: unknown })?.recordSchema)).toBe(true)
+        expect(
+            Object.isFrozen(
+                ((registeredPolicy?.[0] as unknown as { recordSchema?: { fields?: unknown[] } })?.recordSchema?.fields ?? [])[0]
+            )
+        ).toBe(true)
+        expect(Object.isFrozen(registeredPolicy?.[0]?.allowedTargetScopes)).toBe(true)
+    })
+
+    it('clones and freezes dataset codecs and rejects codecs without a matching allowlist entry', () => {
+        const registry = new ProductRuntimeAdapterRegistry()
+        const storageBinding = {
+            objectCodename: 'MmoommPlayerProfile',
+            ownerFieldCodename: 'OwnerUserId',
+            revisionFieldCodename: 'Revision',
+            stateFieldCodename: 'StateJson'
+        }
+        const codec = {
+            storageBinding,
+            projectSourceRecord: jest.fn(() => ({ ok: true as const, value: { profileId: 'source' } })),
+            mergeTargetRecord: jest.fn(() => ({ ok: true as const, value: { ownerUserId: 'target' } }))
+        }
+        const allowlistInput = [
+            {
+                datasetKey: 'seed.catalog-items',
+                category: 'seed',
+                schema: { schemaId: 'seed.catalog-items', version: 1, sha256: 'a'.repeat(64) },
+                recordSchema: {
+                    fields: [
+                        { name: 'id', targetName: 'targetId', type: 'uuidv7', required: true, nullable: false },
+                        { name: 'ownerId', targetName: 'ownerId', type: 'uuid', required: true, nullable: false }
+                    ]
+                },
+                allowedSourceScopeKinds: ['metahub'],
+                allowedTargetScopes: ['mapped-metahub'],
+                allowedTargetOwnerRoles: ['target-scope-owner'],
+                allowOwnerlessRecords: false,
+                maxRecordCount: 100,
+                maxByteCount: 1024
+            }
+        ]
+        const adapterWithCodec = {
+            ...adapter,
+            manifest: {
+                ...manifest,
+                suiteArchiveSources: [{ namespace: 'metahub.universommoomm' }],
+                suiteDataTransferAllowlist: allowlistInput
+            },
+            suiteDataTransferCodecs: { 'seed.catalog-items': codec }
+        } as unknown as ProductRuntimeAdapter
+
+        registry.register(adapterWithCodec)
+        const registeredCodecs = registry.list()[0]?.suiteDataTransferCodecs
+        ;(adapterWithCodec.suiteDataTransferCodecs as Record<string, unknown>)['seed.catalog-items'] = {}
+
+        expect(Object.isFrozen(registeredCodecs)).toBe(true)
+        expect(Object.isFrozen(registeredCodecs?.['seed.catalog-items'])).toBe(true)
+        expect(Object.isFrozen(registeredCodecs?.['seed.catalog-items']?.storageBinding)).toBe(true)
+        storageBinding.objectCodename = 'TamperedObject'
+        expect(registeredCodecs?.['seed.catalog-items']?.storageBinding.objectCodename).toBe('MmoommPlayerProfile')
+        expect(registeredCodecs?.['seed.catalog-items']?.projectSourceRecord).toBe(codec.projectSourceRecord)
+        expect(registeredCodecs?.['seed.catalog-items']?.mergeTargetRecord).toBe(codec.mergeTargetRecord)
+
+        expect(() =>
+            new ProductRuntimeAdapterRegistry().register({
+                ...adapter,
+                suiteDataTransferCodecs: { 'seed.not-allowlisted': codec }
+            } as unknown as ProductRuntimeAdapter)
+        ).toThrow(expect.objectContaining({ code: 'PRODUCT_ADAPTER_POLICY_MISMATCH' }))
+    })
+
+    it('rejects malformed or extra storage-binding fields before registering a dataset codec', () => {
+        const allowlistInput = [
+            {
+                datasetKey: 'seed.catalog-items',
+                category: 'seed',
+                schema: { schemaId: 'seed.catalog-items', version: 1, sha256: 'a'.repeat(64) },
+                recordSchema: {
+                    fields: [{ name: 'id', targetName: 'targetId', type: 'uuidv7', required: true, nullable: false }]
+                },
+                allowedSourceScopeKinds: ['metahub'],
+                allowedTargetScopes: ['mapped-metahub'],
+                allowedTargetOwnerRoles: ['target-scope-owner'],
+                allowOwnerlessRecords: false,
+                maxRecordCount: 100,
+                maxByteCount: 1024
+            }
+        ]
+        const invalidCodec = {
+            storageBinding: {
+                objectCodename: 'MmoommPlayerProfile;DROP TABLE',
+                ownerFieldCodename: 'OwnerUserId',
+                revisionFieldCodename: 'Revision',
+                stateFieldCodename: 'StateJson'
+            },
+            projectSourceRecord: () => ({ ok: true as const, value: {} }),
+            mergeTargetRecord: () => ({ ok: true as const, value: {} })
+        }
+
+        expect(() =>
+            new ProductRuntimeAdapterRegistry().register({
+                ...adapter,
+                manifest: { ...manifest, suiteDataTransferAllowlist: allowlistInput },
+                suiteDataTransferCodecs: { 'seed.catalog-items': invalidCodec }
+            } as unknown as ProductRuntimeAdapter)
+        ).toThrow(expect.objectContaining({ code: 'PRODUCT_ADAPTER_POLICY_MISMATCH' }))
+    })
+
+    it('rejects malformed or empty trusted dataset allowlists', () => {
+        const registry = new ProductRuntimeAdapterRegistry()
+        expect(() =>
+            registry.register({
+                ...adapter,
+                manifest: { ...manifest, suiteDataTransferAllowlist: [] }
+            } as unknown as ProductRuntimeAdapter)
+        ).toThrow(expect.objectContaining({ code: 'PRODUCT_ADAPTER_POLICY_MISMATCH' }))
     })
 
     it('resolves a product scene projection with its exact adapter identity', () => {

@@ -1,5 +1,28 @@
-import { describe, expect, it } from 'vitest'
-import { isSuiteArchivePreviewReadyToApply, type SuiteArchivePreview } from '../suiteArchiveImport'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import apiClient from '../apiClient'
+import {
+    applySuiteArchive,
+    inspectSuiteArchive,
+    isSuiteArchivePreviewReadyToApply,
+    previewSuiteArchive,
+    type SuiteArchiveDataTransferSummary,
+    type SuiteArchivePreview
+} from '../suiteArchiveImport'
+
+const sourceApplicationId = '00000000-0000-7000-8000-000000000001'
+const targetApplicationId = '00000000-0000-7000-8000-000000000002'
+const dataTransferSummary: SuiteArchiveDataTransferSummary = {
+    applications: 1,
+    datasets: 2,
+    files: 2,
+    records: 3,
+    recordCategories: [
+        { category: 'seed', datasets: 1, records: 2 },
+        { category: 'selected-runtime', datasets: 1, records: 1 }
+    ],
+    targetScopes: ['import-workspace', 'mapped-application'],
+    ownerRoles: [{ role: 'importing-principal', datasets: 1 }]
+}
 
 const createPreview = (status: SuiteArchivePreview['status']): SuiteArchivePreview => ({
     status,
@@ -20,5 +43,76 @@ describe('suite archive preview apply eligibility', () => {
         expect(isSuiteArchivePreviewReadyToApply(createPreview('blocked'), [])).toBe(false)
         expect(isSuiteArchivePreviewReadyToApply(createPreview('already-installed'), [])).toBe(false)
         expect(isSuiteArchivePreviewReadyToApply(null, [])).toBe(false)
+    })
+})
+
+describe('suite archive apply response', () => {
+    afterEach(() => vi.restoreAllMocks())
+
+    it('treats a previously completed import as an idempotent success', async () => {
+        vi.spyOn(apiClient, 'post').mockResolvedValue({
+            data: {
+                status: 'already-imported',
+                applications: [{ sourceApplicationId, targetApplicationId }]
+            }
+        } as never)
+
+        const result = await applySuiteArchive(new File([], 'suite.zip'), sourceApplicationId, 'a'.repeat(64), false, 1)
+
+        expect(result).toEqual({ status: 'already-imported', applicationsImported: 1 })
+    })
+})
+
+describe('suite archive data-transfer preview', () => {
+    afterEach(() => vi.restoreAllMocks())
+
+    it('retains the safe data inventory and blocker from inspect responses', async () => {
+        vi.spyOn(apiClient, 'post').mockResolvedValue({
+            data: {
+                status: 'blocked',
+                inventory: {
+                    applications: [
+                        {
+                            sourceApplicationId,
+                            applicationKey: 'mmoomm',
+                            sourceKind: 'application'
+                        }
+                    ],
+                    metahubs: 1,
+                    files: [],
+                    dataTransfer: dataTransferSummary
+                },
+                blockers: [{ code: 'DATA_TRANSFER_APPLY_UNAVAILABLE' }]
+            }
+        } as never)
+
+        const inspection = await inspectSuiteArchive(new File([], 'suite.zip'))
+
+        expect(inspection.dataTransferSummary).toEqual(dataTransferSummary)
+        expect(inspection.blockerCodes).toEqual(['DATA_TRANSFER_APPLY_UNAVAILABLE'])
+    })
+
+    it('retains data category, target-scope, and owner-role counts in preview responses', async () => {
+        vi.spyOn(apiClient, 'post').mockResolvedValue({
+            data: {
+                status: 'blocked',
+                previewFingerprint: 'b'.repeat(64),
+                summary: {
+                    applications: 1,
+                    metahubs: 1,
+                    files: 4,
+                    ringoProviderLinks: 0,
+                    destructiveChanges: 0,
+                    requiresDestructiveConfirmation: false,
+                    dataTransfer: dataTransferSummary
+                },
+                blockers: [{ code: 'DATA_TRANSFER_APPLY_UNAVAILABLE' }]
+            }
+        } as never)
+
+        const preview = await previewSuiteArchive(new File([], 'suite.zip'), sourceApplicationId)
+
+        expect(preview.dataTransferSummary).toEqual(dataTransferSummary)
+        expect(preview.blockerCodes).toEqual(['DATA_TRANSFER_APPLY_UNAVAILABLE'])
     })
 })

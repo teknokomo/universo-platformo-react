@@ -30,6 +30,7 @@ import { createMmoommBrowserMissionClient, type MmoommBrowserMissionClient } fro
 import { createMmoommBrowserActivityClient, type MmoommBrowserActivityClient } from './activityClient'
 import { createMmoommBrowserOnboardingClient, type MmoommBrowserOnboardingClient } from './onboardingClient'
 import { createMmoommBrowserOrganizationClient, type MmoommBrowserOrganizationClient } from './organizationClient'
+import { createMmoommBrowserMarketClient, type MmoommBrowserMarketClient } from './marketClient'
 import { createMmoommBrowserLogisticsClient, type MmoommBrowserLogisticsClient } from './logisticsClient'
 import {
     createMmoommBrowserShipIntegrityClient,
@@ -398,6 +399,7 @@ export function PlayCanvasApplicationHost({
         let missionClient: MmoommBrowserMissionClient | null = null
         let onboardingClient: MmoommBrowserOnboardingClient | null = null
         let organizationClient: MmoommBrowserOrganizationClient | null = null
+        let marketClient: MmoommBrowserMarketClient | null = null
         let logisticsClient: MmoommBrowserLogisticsClient | null = null
         let pilotSkillsClient: MmoommBrowserPilotSkillsClient | null = null
         let shipIntegrityClient: MmoommBrowserShipIntegrityClient | null = null
@@ -476,6 +478,15 @@ export function PlayCanvasApplicationHost({
             organizationClient = null
         }
         try {
+            marketClient = createMmoommBrowserMarketClient({
+                applicationId,
+                workspaceId: currentWorkspaceId,
+                widgetId: runtimeManifest.widgetId
+            })
+        } catch {
+            marketClient = null
+        }
+        try {
             logisticsClient = createMmoommBrowserLogisticsClient({
                 applicationId,
                 workspaceId: currentWorkspaceId,
@@ -545,6 +556,7 @@ export function PlayCanvasApplicationHost({
                       }
                     : {}),
                 ...(organizationClient ? { organizationClient } : {}),
+                ...(marketClient ? { marketClient } : {}),
                 ...(logisticsClient ? { logisticsClient } : {}),
                 ...(pilotSkillsClient ? { pilotSkillsClient } : {}),
                 ...(shipIntegrityClient ? { shipIntegrityClient } : {}),
@@ -560,6 +572,7 @@ export function PlayCanvasApplicationHost({
             missionClient?.dispose()
             onboardingClient?.dispose()
             organizationClient?.dispose()
+            marketClient?.dispose()
             logisticsClient?.dispose()
             pilotSkillsClient?.dispose()
             shipIntegrityClient?.dispose()
@@ -584,6 +597,7 @@ export function PlayCanvasApplicationHost({
                 missionClient?.dispose()
                 onboardingClient?.dispose()
                 organizationClient?.dispose()
+                marketClient?.dispose()
                 logisticsClient?.dispose()
                 pilotSkillsClient?.dispose()
                 shipIntegrityClient?.dispose()

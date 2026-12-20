@@ -272,6 +272,25 @@ describe('core route composition publication -> application sync flow', () => {
             syncEnsureAuth: authModule.ensureAuth,
             getRequestDbExecutor: expect.any(Function)
         })
+        const authOptions = authModule.createEnsureAuthWithRls.mock.calls[0]?.[0] as {
+            resolveTransactionIsolation?: (req: Pick<express.Request, 'method' | 'originalUrl' | 'url' | 'path'>) => string | undefined
+        }
+        expect(
+            authOptions.resolveTransactionIsolation?.({
+                method: 'POST',
+                originalUrl: '/api/v1/applications/suite-archive/export?download=1',
+                url: '/api/v1/applications/suite-archive/export?download=1',
+                path: '/api/v1/applications/suite-archive/export'
+            })
+        ).toBe('repeatable-read')
+        expect(
+            authOptions.resolveTransactionIsolation?.({
+                method: 'GET',
+                originalUrl: '/api/v1/applications',
+                url: '/api/v1/applications',
+                path: '/api/v1/applications'
+            })
+        ).toBeUndefined()
         expect(metahubsModule.loadPublishedPublicationRuntimeSource).toHaveBeenCalledWith(mockExecutor, 'publication-1')
     })
 

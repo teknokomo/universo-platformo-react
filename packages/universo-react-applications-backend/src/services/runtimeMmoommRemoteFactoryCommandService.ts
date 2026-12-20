@@ -609,6 +609,7 @@ const operateFactory = async (input: {
             factoryId: state.factoryId,
             siteWorldId: site.worldId,
             siteCode: site.code,
+            warehouseLocationCode: site.worldCode,
             nowMs
         })
     }

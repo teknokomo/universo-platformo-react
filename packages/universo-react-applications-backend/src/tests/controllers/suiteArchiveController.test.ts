@@ -57,9 +57,10 @@ jest.mock('../../routes/sync/syncPublicationComposition', () => {
 })
 
 import { createApplicationReleaseBundle, calculateCanonicalApplicationReleaseSnapshotHash } from '../../services/applicationReleaseBundle'
-import { suiteArchiveManifestSchema } from '@teknokomo/platformo-react-contracts/archive'
+import { SUITE_DATA_TRANSFER_PACKAGE_CONFIGURATION_PATH, suiteArchiveManifestSchema } from '@teknokomo/platformo-react-contracts/archive'
 import { createSuiteArchiveController } from '../../controllers/suiteArchiveController'
 import { readSuiteArchiveZip } from '../../services/suiteArchiveZip'
+import { readSuiteDataTransferPackageZip } from '../../services/suiteDataTransferPackageZip'
 
 const applicationIdA = '019ccefc-2f7b-7b36-82f4-85cdb1312268'
 const applicationIdB = '019ccefc-2f7b-7b36-82f4-85cdb1312272'
@@ -369,6 +370,7 @@ describe('suite archive export controller', () => {
         const rootReleaseBytes = archive.files.get('applications/000001/release.json')
         expect(rootReleaseBytes).toBeDefined()
         const rootRelease = JSON.parse(new TextDecoder().decode(rootReleaseBytes!)) as ApplicationReleaseBundle
+        expect(rootRelease.applicationSurface).toBe('runtime')
         expect(rootRelease.manifest.sourceCompositionLock?.sources[0]?.snapshotHash).toBe(
             rawPublicationSnapshotHash(contextsByPublication.get(publicationIdA)!)
         )
@@ -686,6 +688,7 @@ describe('suite archive export controller', () => {
         const releaseFile = parsedArchive.files.get('applications/000001/release.json')
         expect(releaseFile).toBeDefined()
         const releaseBundle = JSON.parse(new TextDecoder().decode(releaseFile))
+        expect(releaseBundle.applicationSurface).toBe('configuration')
         expect(releaseBundle.snapshot.entities).toHaveProperty('object-products')
         expect(releaseBundle.snapshot).not.toHaveProperty('elements')
         expect(parsedArchive.manifest.dataCategories.find(({ category }) => category === 'metahub-publications')).toEqual({
@@ -705,9 +708,47 @@ describe('suite archive export controller', () => {
         })
     })
 
+    it('wraps the unchanged configuration archive in a repeatable-read package for selected runtime data', async () => {
+        const controller = createSuiteArchiveController(
+            jest.fn(() => executor),
+            jest.fn(async (_requestExecutor: DbExecutor, publicationId: string) => contextsByPublication.get(publicationId) ?? null)
+        )
+        const res = createResponse()
+
+        await controller.export(
+            {
+                body: {
+                    applicationIds: [applicationIdA],
+                    mode: 'configuration+selected-runtime-data',
+                    selectedDataCategories: ['application-records']
+                }
+            } as Request,
+            res
+        )
+
+        expect(res.status).toHaveBeenCalledWith(200)
+        const outerArchiveBytes = res.send.mock.calls[0]?.[0] as Uint8Array
+        expect(res.setHeader).toHaveBeenCalledWith('Content-Length', String(outerArchiveBytes.byteLength))
+        const outerArchive = await readSuiteDataTransferPackageZip(outerArchiveBytes)
+        expect(outerArchive.manifest.applications).toHaveLength(1)
+        expect(outerArchive.dataManifests.size).toBe(1)
+        const dataManifest = outerArchive.dataManifests.get(applicationIdA)
+        expect(dataManifest?.datasets).toEqual([])
+        expect(dataManifest?.snapshot.consistency).toBe('repeatable-read')
+        const nestedArchiveBytes = outerArchive.files.get(SUITE_DATA_TRANSFER_PACKAGE_CONFIGURATION_PATH)
+        expect(nestedArchiveBytes).toBeDefined()
+        const nestedArchive = await readSuiteArchiveZip(nestedArchiveBytes!, (value) => suiteArchiveManifestSchema.parse(value))
+        expect(nestedArchive.manifest.applications).toHaveLength(1)
+        expect(nestedArchive.manifest.dataCategories.find(({ category }) => category === 'application-records')).toEqual({
+            category: 'application-records',
+            state: 'not-selected',
+            itemCount: 0
+        })
+    })
+
     it.each([
         { mode: 'configuration+seed', selectedDataCategories: [] },
-        { mode: 'configuration+selected-runtime-data', selectedDataCategories: ['application-records'] }
+        { mode: 'configuration+selected-runtime-data', selectedDataCategories: ['workspace-records'] }
     ] as const)('fails closed instead of downgrading unsupported export mode $mode', async ({ mode, selectedDataCategories }) => {
         const controller = createSuiteArchiveController(
             jest.fn(() => executor),

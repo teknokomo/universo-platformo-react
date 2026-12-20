@@ -792,6 +792,41 @@ describe('MMOOMM onboarding command persistence', () => {
         expect(replay.response).toMatchObject({ result: { revision: 1, reconnectRequired: true } })
     })
 
+    it('accepts the same persisted start choice after starter inventory is granted', async () => {
+        const { store, profileRows, mutableShip } = makeStore()
+        const currentPolicy = policy()
+        const selection = { avatarCode: 'robot-amber', shipModelCode: 'cargo-skiff', worldCode: 'FRONTIER' }
+        const change = { type: 'select-start', ...selection }
+        const firstPayload = { expectedRevision: 0, change }
+        await executeMmoommOnboardingCommand({
+            store: store as unknown as Parameters<typeof executeMmoommOnboardingCommand>[0]['store'],
+            context,
+            policy: currentPolicy,
+            command: command(firstPayload),
+            payload: firstPayload,
+            nowMs: 1_000
+        })
+        jest.mocked(readRuntimeMmoommInventory).mockResolvedValueOnce({ FUEL: 5 })
+
+        const repeatedPayload = { expectedRevision: 1, change }
+        const repeated = await executeMmoommOnboardingCommand({
+            store: store as unknown as Parameters<typeof executeMmoommOnboardingCommand>[0]['store'],
+            context,
+            policy: currentPolicy,
+            command: { ...command(repeatedPayload), operationId: '019b0000-0000-7000-8000-000000000013' },
+            payload: repeatedPayload,
+            nowMs: 2_000
+        })
+
+        expect(repeated.response).toMatchObject({ result: { revision: 2, reconnectRequired: true, selection } })
+        expect(profileRows).toHaveLength(1)
+        expect(profileRows[0]?.fields.Revision).toBe(2)
+        expect(lockRuntimeMmoommInventory).toHaveBeenCalledTimes(1)
+        expect(readRuntimeMmoommInventory).toHaveBeenCalledTimes(1)
+        expect(store.update.mock.calls.map(([input]) => input.codename)).toEqual(['FlightShip', 'MmoommPlayerProfile'])
+        expect(mutableShip.fields).toMatchObject({ WorldId: ids.frontier, ShipModelCode: 'cargo-skiff' })
+    })
+
     it('fails closed when a persisted profile references a choice removed from the trusted catalog', async () => {
         const { store, profileRows } = makeStore()
         profileRows.push(

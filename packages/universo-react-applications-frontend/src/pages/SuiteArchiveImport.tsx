@@ -17,6 +17,7 @@ import {
 } from '@mui/material'
 import UploadFileRoundedIcon from '@mui/icons-material/UploadFileRounded'
 import { useTranslation } from 'react-i18next'
+import { resolveLocalizedContent } from '@universo-react/utils'
 import { StandardDialog } from '@universo-react/template-mui/components/dialogs'
 import { TemplateMainCard as MainCard, ViewHeaderMUI as ViewHeader, PAGE_CONTENT_GUTTER_MX } from '@universo-react/template-mui'
 import {
@@ -26,6 +27,7 @@ import {
     inspectSuiteArchive,
     isSuiteArchivePreviewReadyToApply,
     previewSuiteArchive,
+    type SuiteArchiveApplyResult,
     type SuiteArchiveInspection,
     type SuiteArchivePreview
 } from '../api/suiteArchiveImport'
@@ -48,6 +50,27 @@ const getFileKindTranslationKey = (kind: string): string => {
     if (normalized.includes('asset') || normalized.includes('media')) return 'suiteArchiveImport.inventory.fileKinds.asset'
     return 'suiteArchiveImport.inventory.fileKinds.other'
 }
+
+const getDataTransferCategoryTranslationKey = (category: string): string =>
+    category === 'seed' || category === 'selected-runtime'
+        ? `suiteArchiveImport.dataTransfer.categories.${category}`
+        : 'suiteArchiveImport.dataTransfer.categories.other'
+
+const getDataTransferScopeTranslationKey = (scope: string): string => {
+    switch (scope) {
+        case 'import-workspace':
+        case 'mapped-application':
+        case 'mapped-metahub':
+            return `suiteArchiveImport.dataTransfer.targetScopes.${scope}`
+        default:
+            return 'suiteArchiveImport.dataTransfer.targetScopes.other'
+    }
+}
+
+const getDataTransferOwnerRoleTranslationKey = (role: string): string =>
+    role === 'importing-principal' || role === 'target-scope-owner'
+        ? `suiteArchiveImport.dataTransfer.ownerRoles.${role}`
+        : 'suiteArchiveImport.dataTransfer.ownerRoles.other'
 
 const formatFileSize = (
     size: number,
@@ -80,7 +103,7 @@ const SuiteArchiveImport = () => {
     const [confirmationOpen, setConfirmationOpen] = useState(false)
     const [confirmDestructive, setConfirmDestructive] = useState(false)
     const [visibleFiles, setVisibleFiles] = useState(MAX_VISIBLE_FILES)
-    const [importedApplicationCount, setImportedApplicationCount] = useState<number | null>(null)
+    const [importResult, setImportResult] = useState<SuiteArchiveApplyResult | null>(null)
 
     const isBusy = progress !== null
     const selectedApplication = inspection?.applications[selectedApplicationIndex] ?? null
@@ -96,7 +119,7 @@ const SuiteArchiveImport = () => {
         setSelectedApplicationIndex(0)
         setPreview(null)
         setVisibleFiles(MAX_VISIBLE_FILES)
-        setImportedApplicationCount(null)
+        setImportResult(null)
         setPageErrorKey(null)
         setDialogErrorKey(null)
         setConfirmDestructive(false)
@@ -171,7 +194,7 @@ const SuiteArchiveImport = () => {
                 confirmDestructive,
                 preview.applications
             )
-            setImportedApplicationCount(result.applicationsImported)
+            setImportResult(result)
             setConfirmationOpen(false)
         } catch (error) {
             setDialogErrorKey(getSuiteArchiveImportErrorTranslationKey(error))
@@ -180,12 +203,26 @@ const SuiteArchiveImport = () => {
         }
     }
 
-    const applicationLabel = (applicationKey: string, index: number): string => {
-        if (UUID_ONLY_PATTERN.test(applicationKey)) {
+    const applicationLabel = (application: SuiteArchiveInspection['applications'][number], index: number): string => {
+        const language = (i18n.resolvedLanguage ?? i18n.language).toLowerCase().startsWith('ru') ? 'ru' : 'en'
+        const displayName = resolveLocalizedContent(application.applicationDisplayName, language)
+        if (displayName && !UUID_ONLY_PATTERN.test(displayName.trim())) {
+            return safeArchivePath(displayName.trim(), t('suiteArchiveImport.inventory.hiddenReference'))
+        }
+        if (UUID_ONLY_PATTERN.test(application.applicationKey)) {
             return t('suiteArchiveImport.inventory.applicationNumber', { number: index + 1 })
         }
-        return safeArchivePath(applicationKey, t('suiteArchiveImport.inventory.hiddenReference'))
+        return safeArchivePath(application.applicationKey, t('suiteArchiveImport.inventory.hiddenReference'))
     }
+
+    const language = (i18n.resolvedLanguage ?? i18n.language).toLowerCase().startsWith('ru') ? 'ru' : 'en'
+    const previewDisplayName = preview?.selectedApplicationDisplayName
+        ? resolveLocalizedContent(preview.selectedApplicationDisplayName, language)?.trim()
+        : undefined
+    const selectedApplicationLabel =
+        (previewDisplayName && !UUID_ONLY_PATTERN.test(previewDisplayName)
+            ? safeArchivePath(previewDisplayName, t('suiteArchiveImport.inventory.hiddenReference'))
+            : null) ?? (selectedApplication ? applicationLabel(selectedApplication, selectedApplicationIndex) : '')
 
     const visibleFileEntries = inspection?.files.slice(0, visibleFiles) ?? []
     const progressMessageKey =
@@ -258,6 +295,17 @@ const SuiteArchiveImport = () => {
                                 </Typography>
                             </Box>
 
+                            {inspection.dataTransferSummary ? (
+                                <Alert severity='info' role='status'>
+                                    <Typography variant='subtitle2' component='p'>
+                                        {t('suiteArchiveImport.dataTransfer.title')}
+                                    </Typography>
+                                    <Typography variant='body2'>
+                                        {t('suiteArchiveImport.dataTransfer.inventorySummary', inspection.dataTransferSummary)}
+                                    </Typography>
+                                </Alert>
+                            ) : null}
+
                             {inspection.applications.length > 0 ? (
                                 <Stack spacing={1}>
                                     <Typography variant='subtitle2' component='h3'>
@@ -280,7 +328,7 @@ const SuiteArchiveImport = () => {
                                             {inspection.applications.map((application, index) => (
                                                 <MenuItem key={`${index}-${application.applicationKey}`} value={index}>
                                                     {t('suiteArchiveImport.inventory.applicationOption', {
-                                                        name: applicationLabel(application.applicationKey, index),
+                                                        name: applicationLabel(application, index),
                                                         kind: t(`suiteArchiveImport.inventory.sourceKinds.${application.sourceKind}`)
                                                     })}
                                                 </MenuItem>
@@ -289,7 +337,7 @@ const SuiteArchiveImport = () => {
                                     ) : (
                                         <Typography variant='body2'>
                                             {t('suiteArchiveImport.inventory.applicationOption', {
-                                                name: applicationLabel(inspection.applications[0]!.applicationKey, 0),
+                                                name: applicationLabel(inspection.applications[0]!, 0),
                                                 kind: t(
                                                     `suiteArchiveImport.inventory.sourceKinds.${inspection.applications[0]!.sourceKind}`
                                                 )
@@ -403,17 +451,68 @@ const SuiteArchiveImport = () => {
                                     ringoProviderLinks: preview.ringoProviderLinks
                                 })}
                             </Typography>
+                            {preview.dataTransferSummary ? (
+                                <Alert severity='info' role='status'>
+                                    <Stack spacing={0.5} sx={{ minWidth: 0 }}>
+                                        <Typography variant='subtitle2' component='p'>
+                                            {t('suiteArchiveImport.dataTransfer.title')}
+                                        </Typography>
+                                        <Typography variant='body2' sx={{ overflowWrap: 'anywhere' }}>
+                                            {t('suiteArchiveImport.dataTransfer.previewSummary', preview.dataTransferSummary)}
+                                        </Typography>
+                                        {preview.dataTransferSummary.recordCategories.map(({ category, datasets, records }) => (
+                                            <Typography key={category} variant='body2' sx={{ overflowWrap: 'anywhere' }}>
+                                                {t('suiteArchiveImport.dataTransfer.categorySummary', {
+                                                    category: t(getDataTransferCategoryTranslationKey(category)),
+                                                    datasets,
+                                                    records
+                                                })}
+                                            </Typography>
+                                        ))}
+                                        {preview.dataTransferSummary.targetScopes.length > 0 ? (
+                                            <Typography variant='body2' sx={{ overflowWrap: 'anywhere' }}>
+                                                {t('suiteArchiveImport.dataTransfer.targetScopesSummary', {
+                                                    scopes: preview.dataTransferSummary.targetScopes
+                                                        .map((scope) => t(getDataTransferScopeTranslationKey(scope)))
+                                                        .join(', ')
+                                                })}
+                                            </Typography>
+                                        ) : null}
+                                        {preview.dataTransferSummary.ownerRoles.length > 0 ? (
+                                            <Typography variant='body2' sx={{ overflowWrap: 'anywhere' }}>
+                                                {t('suiteArchiveImport.dataTransfer.ownerRolesSummary', {
+                                                    roles: preview.dataTransferSummary.ownerRoles
+                                                        .map(({ role, datasets }) =>
+                                                            t('suiteArchiveImport.dataTransfer.ownerRoleSummary', {
+                                                                role: t(getDataTransferOwnerRoleTranslationKey(role)),
+                                                                datasets
+                                                            })
+                                                        )
+                                                        .join(', ')
+                                                })}
+                                            </Typography>
+                                        ) : null}
+                                    </Stack>
+                                </Alert>
+                            ) : null}
+                            {selectedApplicationLabel ? (
+                                <Typography variant='body2'>
+                                    {t('suiteArchiveImport.preview.selectedApplication', { name: selectedApplicationLabel })}
+                                </Typography>
+                            ) : null}
                             {preview.destructiveChanges > 0 ? (
                                 <Alert severity='warning'>
                                     {t('suiteArchiveImport.preview.destructiveChanges', { count: preview.destructiveChanges })}
                                 </Alert>
                             ) : null}
-                            {importedApplicationCount !== null ? (
+                            {importResult !== null ? (
                                 <Alert severity='success' role='status'>
-                                    {t('suiteArchiveImport.result.success', {
-                                        applications: importedApplicationCount,
-                                        metahubs: preview.metahubs
-                                    })}
+                                    {importResult.status === 'already-imported'
+                                        ? t('suiteArchiveImport.result.alreadyImported')
+                                        : t('suiteArchiveImport.result.success', {
+                                              applications: importResult.applicationsImported,
+                                              metahubs: preview.metahubs
+                                          })}
                                 </Alert>
                             ) : null}
                             <Button
@@ -423,7 +522,7 @@ const SuiteArchiveImport = () => {
                                     setConfirmDestructive(false)
                                     setConfirmationOpen(true)
                                 }}
-                                disabled={!canApply || isBusy || importedApplicationCount !== null}
+                                disabled={!canApply || isBusy || importResult !== null}
                             >
                                 {t('suiteArchiveImport.confirm.open')}
                             </Button>

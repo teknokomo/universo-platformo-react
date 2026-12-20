@@ -11,6 +11,7 @@ import { serialization } from '@universo-react/utils'
 import {
     applicationLayoutSnapshotSchema,
     type ApplicationLayoutSnapshot,
+    type VersionedLocalizedContent,
     type ApplicationPublicationCompositionLock
 } from '@universo-react/types'
 import type { PublishedApplicationSnapshot } from './applicationSyncContracts'
@@ -18,6 +19,7 @@ import { resolveExecutablePayloadEntities } from './publishedApplicationSnapshot
 
 export type ApplicationReleaseBundleSourceKind = 'publication' | 'application'
 export type ApplicationReleaseInstallSourceKind = 'publication' | 'release_bundle'
+export type ApplicationReleaseSurface = 'runtime' | 'configuration'
 
 export interface ApplicationReleaseBundleManifest {
     engineVersion: string
@@ -56,6 +58,8 @@ export interface ApplicationReleaseBundle {
     kind: 'application_release_bundle'
     bundleVersion: 2
     applicationKey: string
+    applicationDisplayName?: VersionedLocalizedContent<string>
+    applicationSurface?: ApplicationReleaseSurface
     releaseVersion: string
     manifest: ApplicationReleaseBundleManifest
     snapshot: PublishedApplicationSnapshot
@@ -85,6 +89,8 @@ export interface InstalledApplicationReleaseMetadata {
 export interface CreateApplicationReleaseBundleInput {
     applicationId: string
     applicationKey: string
+    applicationDisplayName?: VersionedLocalizedContent<string>
+    applicationSurface?: ApplicationReleaseSurface
     releaseVersion: string
     sourceKind: ApplicationReleaseBundleSourceKind
     snapshot: PublishedApplicationSnapshot
@@ -107,6 +113,9 @@ export interface ValidatedApplicationReleaseBundleArtifacts {
     incrementalBaseSchemaSnapshot: SchemaSnapshot | null
     incrementalDiff: SchemaDiff
 }
+
+export const resolveApplicationReleaseSurface = (layoutState?: ApplicationLayoutSnapshot): ApplicationReleaseSurface =>
+    layoutState?.layouts.some((layout) => layout.isActive && layout.isDefault) ? 'runtime' : 'configuration'
 
 const stringifyForChecksum = (value: unknown): string => stableStringify(value) ?? JSON.stringify(value) ?? ''
 
@@ -239,6 +248,8 @@ export const createApplicationReleaseBundle = (input: CreateApplicationReleaseBu
         kind: 'application_release_bundle',
         bundleVersion: 2,
         applicationKey,
+        ...(input.applicationDisplayName ? { applicationDisplayName: input.applicationDisplayName } : {}),
+        ...(input.applicationSurface ? { applicationSurface: input.applicationSurface } : {}),
         releaseVersion,
         manifest: {
             engineVersion,

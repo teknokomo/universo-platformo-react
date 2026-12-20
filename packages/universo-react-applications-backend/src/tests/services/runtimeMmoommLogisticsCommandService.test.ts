@@ -5,7 +5,17 @@ jest.mock('../../services/runtimeMmoommShipOperationsData', () => ({
     parseShipOperationsModels: jest.fn(),
     parseShipOperationsState: jest.fn()
 }))
+jest.mock('../../services/runtimeMmoommInventoryLedger', () => ({
+    appendRuntimeMmoommWarehouseMovement: jest.fn().mockResolvedValue({ factId: 'ledger-fact', idempotent: false }),
+    appendRuntimeMmoommWarehouseTransfer: jest.fn().mockResolvedValue([
+        { factId: 'source-fact', idempotent: false },
+        { factId: 'destination-fact', idempotent: false }
+    ]),
+    lockRuntimeMmoommInventory: jest.fn().mockResolvedValue(undefined),
+    readRuntimeMmoommWarehouseInventory: jest.fn().mockResolvedValue({ ORE: 10 })
+}))
 
+import type { DbExecutor } from '@universo-react/utils'
 import { describeFlightContextForRuntimeScope } from '../../services/runtimeFlightRoomBridge'
 import { UpdateFailure } from '../../shared/runtimeHelpers'
 import type { MmoommCommandPolicy } from '../../services/runtimeMmoommCommandPolicySelection'
@@ -15,6 +25,7 @@ import { MMOOMM_RUNTIME_COMMAND_NAMES, parseMmoommRuntimeCommandPayload } from '
 import { createMmoommDomainStore } from '../../persistence/runtimeMmoommDomainStore'
 import { ensureMmoommStarterShip } from '../../services/runtimeMmoommStarterShip'
 import { parseShipOperationsItems, parseShipOperationsModels } from '../../services/runtimeMmoommShipOperationsData'
+import { appendRuntimeMmoommWarehouseMovement, readRuntimeMmoommWarehouseInventory } from '../../services/runtimeMmoommInventoryLedger'
 
 const ids = {
     application: '018f0000-0000-7000-8000-000000000501',
@@ -41,6 +52,7 @@ const policy = {
 } as unknown as MmoommCommandPolicy
 
 const store = {} as ReturnType<typeof createMmoommDomainStore>
+const executor = { query: jest.fn().mockResolvedValue({ rows: [] }) } as unknown as DbExecutor
 const updateCommand: ParsedMmoommRuntimeCommand = {
     contractVersion: 1,
     operationId: ids.operation,
@@ -155,46 +167,120 @@ const createLogisticsPolicy = (
         shipments,
         operations: []
     }
-    const transitionMmoommLogisticsShipment = jest.fn((state: typeof policyState, command: Record<string, unknown>) => {
-        const change = command as typeof command & { cargo?: Array<{ itemId: string; unitId: string; quantity: number }> }
-        const cargo = (change.cargo ?? []).map((line) => ({
-            ...line,
-            capacityUnitsPerUnit: state.itemCatalog[0]!.capacityUnitsPerUnit
-        }))
-        const shipment = {
-            shipmentId: change.shipmentId as string,
-            sourceLocationId: state.sourceLocationId,
-            destinationLocationId: ids.destination,
-            cargo,
-            capacityUnits: cargo.reduce((total, line) => total + line.quantity * line.capacityUnitsPerUnit, 0),
-            status: 'reserved' as const,
-            reservedAtMs: change.nowMs as number,
-            reservationExpiresAtMs: (change.nowMs as number) + 86_400_000
-        }
-        const nextState = {
-            ...state,
-            revision: state.revision + 1,
-            lastUpdatedAtMs: change.nowMs as number,
-            shipments: [...state.shipments, shipment],
-            operations: [
-                ...state.operations,
-                {
-                    operationId: change.operationId as string,
-                    requestFingerprint: 'test-fingerprint',
-                    shipmentId: shipment.shipmentId,
-                    revision: state.revision + 1
+    const transitionMmoommLogisticsShipment = jest.fn(
+        (state: typeof policyState, command: Record<string, unknown>, policyConfiguration?: unknown) => {
+            const change = command as typeof command & { cargo?: Array<{ itemId: string; unitId: string; quantity: number }> }
+            let shipment: Record<string, unknown>
+            let intent: Record<string, unknown> | null = null
+            if (change.type === 'reserve') {
+                const cargo = (change.cargo ?? []).map((line) => ({
+                    ...line,
+                    capacityUnitsPerUnit: state.itemCatalog[0]!.capacityUnitsPerUnit
+                }))
+                shipment = {
+                    shipmentId: change.shipmentId as string,
+                    sourceLocationId: state.sourceLocationId,
+                    destinationLocationId: ids.destination,
+                    cargo,
+                    capacityUnits: cargo.reduce((total, line) => total + line.quantity * line.capacityUnitsPerUnit, 0),
+                    status: 'reserved',
+                    reservedAtMs: change.nowMs as number,
+                    reservationExpiresAtMs: (change.nowMs as number) + 86_400_000
                 }
-            ]
+            } else if (change.type === 'dispatch') {
+                const previousShipment = state.shipments.find((entry) => entry.shipmentId === change.shipmentId)
+                const transitDurationMs =
+                    typeof policyConfiguration === 'object' && policyConfiguration !== null && 'transitDurationMs' in policyConfiguration
+                        ? (policyConfiguration.transitDurationMs as number)
+                        : 60_000
+                if (!previousShipment) return { ok: false, code: 'SHIPMENT_NOT_FOUND', hostCommands: [] }
+                shipment = {
+                    ...previousShipment,
+                    status: 'in_transit',
+                    dispatchedAtMs: change.nowMs as number,
+                    deliveryAvailableAtMs: (change.nowMs as number) + transitDurationMs
+                }
+                intent = {
+                    type: 'dispatch_logistics_shipment',
+                    operationId: change.operationId,
+                    shipmentId: change.shipmentId,
+                    occurredAtMs: change.nowMs,
+                    ownerUserId: state.ownerUserId,
+                    carrierId: state.carrierId,
+                    sourceLocationId: state.sourceLocationId,
+                    destinationLocationId: previousShipment.destinationLocationId,
+                    cargo: previousShipment.cargo,
+                    capacityUnits: previousShipment.capacityUnits
+                }
+            } else if (change.type === 'deliver') {
+                const previousShipment = state.shipments.find((entry) => entry.shipmentId === change.shipmentId)
+                if (!previousShipment || typeof previousShipment.deliveryAvailableAtMs !== 'number') {
+                    return { ok: false, code: 'SHIPMENT_NOT_FOUND', hostCommands: [] }
+                }
+                shipment = {
+                    ...previousShipment,
+                    status: 'delivered',
+                    deliveredAtMs: change.nowMs,
+                    deliveryAvailableAtMs: previousShipment.deliveryAvailableAtMs
+                }
+                intent = {
+                    type: 'deliver_logistics_shipment',
+                    operationId: change.operationId,
+                    shipmentId: change.shipmentId,
+                    occurredAtMs: change.nowMs,
+                    ownerUserId: state.ownerUserId,
+                    carrierId: state.carrierId,
+                    sourceLocationId: state.sourceLocationId,
+                    destinationLocationId: previousShipment.destinationLocationId,
+                    cargo: previousShipment.cargo,
+                    capacityUnits: previousShipment.capacityUnits
+                }
+            } else {
+                return { ok: false, code: 'INVALID_TRANSITION', hostCommands: [] }
+            }
+            const shipments =
+                change.type === 'reserve'
+                    ? [...state.shipments, shipment]
+                    : state.shipments.map((entry) => (entry.shipmentId === shipment.shipmentId ? shipment : entry))
+            const inventory =
+                change.type !== 'deliver'
+                    ? state.inventory
+                    : state.inventory.flatMap((line) => {
+                          const deliveredQuantity = (shipment.cargo as Array<{ itemId: string; quantity: number }>).find(
+                              (cargoLine) => cargoLine.itemId === line.itemId
+                          )?.quantity
+                          const remainingQuantity = line.quantity - (deliveredQuantity ?? 0)
+                          return remainingQuantity > 0 ? [{ ...line, quantity: remainingQuantity }] : []
+                      })
+            const nextState = {
+                ...state,
+                revision: state.revision + 1,
+                lastUpdatedAtMs: change.nowMs as number,
+                shipments,
+                inventory,
+                operations: [
+                    ...state.operations,
+                    {
+                        operationId: change.operationId as string,
+                        requestFingerprint: 'test-fingerprint',
+                        shipmentId: shipment.shipmentId as string,
+                        revision: state.revision + 1
+                    }
+                ]
+            }
+            return {
+                ok: true,
+                state: nextState,
+                shipment,
+                changed: true,
+                replayed: false,
+                hostCommands: [
+                    ...(intent ? [intent] : []),
+                    { type: 'compare_and_set_logistics_state', expectedRevision: state.revision, nextState }
+                ]
+            }
         }
-        return {
-            ok: true,
-            state: nextState,
-            shipment,
-            changed: true,
-            replayed: false,
-            hostCommands: [{ type: 'compare_and_set_logistics_state', expectedRevision: state.revision, nextState }]
-        }
-    })
+    )
     const policy = {
         createMmoommLogisticsState: jest.fn((input: unknown) => {
             if (typeof input === 'object' && input !== null && Object.prototype.hasOwnProperty.call(input, 'nowMs')) {
@@ -265,6 +351,7 @@ describe('MMOOMM logistics runtime commands', () => {
         await expect(
             executeMmoommLogisticsCommand({
                 store,
+                executor,
                 policy,
                 context: { ...context, actorId: 'not-a-uuid' },
                 command: updateCommand,
@@ -276,6 +363,7 @@ describe('MMOOMM logistics runtime commands', () => {
         await expect(
             executeMmoommLogisticsCommand({
                 store,
+                executor,
                 policy,
                 context: { ...context, workspaceId: null },
                 command: updateCommand,
@@ -287,16 +375,280 @@ describe('MMOOMM logistics runtime commands', () => {
         expect(policy.transitionMmoommLogisticsShipment).not.toHaveBeenCalled()
     })
 
-    it('rejects unrecognized or over-broad logistics updates before policy execution', async () => {
-        const payload = {
-            expectedRevision: 0,
-            change: { type: 'cancel', shipmentId: ids.operation },
-            ownerUserId: ids.actor
+    it('imports legacy logistics stock even when the warehouse already contains the same item', async () => {
+        const { policy, state } = createLogisticsPolicy()
+        const stateRowId = '018f0000-0000-7000-8000-000000000530'
+        const inventoryRowId = '018f0000-0000-7000-8000-000000000531'
+        const stateRow = makeRow(stateRowId, {
+            OwnerUserId: ids.actor,
+            CarrierId: ship.id,
+            SourceLocationId: worldA.id,
+            Revision: 0,
+            StateJson: JSON.stringify(state)
+        })
+        const inventoryRow = makeRow(inventoryRowId, {
+            OwnerUserId: ids.actor,
+            LocationId: worldA.id,
+            StockJson: JSON.stringify({ ORE: 10 }),
+            UpdatedAtMs: 900
+        })
+        const item = {
+            itemCode: 'ORE',
+            category: 'resource',
+            unitCode: 'Kg',
+            massGrams: 1_000,
+            volumeMilliliters: 1_000,
+            isStackable: true,
+            compatibleSlotKinds: [],
+            allowedShipModelCodes: [],
+            powerDraw: 0,
+            cargoMassBonusGrams: 0,
+            cargoVolumeBonusMilliliters: 0,
+            name: { en: 'Ore', ru: 'Руда' }
         }
-        await expect(
-            executeMmoommLogisticsCommand({ store, policy, context, command: updateCommand, payload, nowMs: 1_000 })
-        ).rejects.toMatchObject({ statusCode: 400, body: { code: 'RUNTIME_COMMAND_PAYLOAD_INVALID' } })
+        const model = {
+            modelCode: 'STARTER',
+            cargoMassCapacityGrams: 10_000,
+            cargoVolumeCapacityMilliliters: 10_000,
+            powerCapacity: 10,
+            slots: []
+        }
+        ;(parseShipOperationsItems as jest.Mock).mockReturnValue([item])
+        ;(parseShipOperationsModels as jest.Mock).mockReturnValue([model])
+        ;(ensureMmoommStarterShip as jest.Mock).mockResolvedValue(ship)
+        ;(describeFlightContextForRuntimeScope as jest.Mock).mockResolvedValue({ position: { x: 0, y: 0, z: 0 }, stations: [] })
+        jest.mocked(readRuntimeMmoommWarehouseInventory).mockResolvedValueOnce({ ORE: 3 }).mockResolvedValueOnce({ ORE: 13 })
+
+        const domainStore = {
+            resolveObject: jest.fn(async (codename: string) => makeObject(codename)),
+            findByField: jest.fn(async (codename: string, field: string) => {
+                if (codename === 'MmoommLogisticsState' && field === 'OwnerUserId') return stateRow
+                if (codename === 'ProductionCatalog' && field === 'Code') return catalog
+                return null
+            }),
+            findById: jest.fn(),
+            list: jest.fn(async ({ codename }: { codename: string }) => {
+                if (codename === 'GameWorld') return [worldA, worldB]
+                if (codename === 'MmoommItemDefinition') return [makeRow('018f0000-0000-7000-8000-000000000532', {})]
+                if (codename === 'MmoommShipModel') {
+                    return [makeRow('018f0000-0000-7000-8000-000000000533', { Code: 'STARTER', IsDefault: true })]
+                }
+                return []
+            }),
+            listByField: jest.fn(async () => [inventoryRow]),
+            lockAdvisory: jest.fn(async () => undefined),
+            insert: jest.fn(),
+            update: jest.fn()
+        } as unknown as ReturnType<typeof createMmoommDomainStore>
+        const command: ParsedMmoommRuntimeCommand = {
+            ...updateCommand,
+            commandName: 'mmoomm.logistics.snapshot',
+            payload: {}
+        }
+
+        const result = await executeMmoommLogisticsCommand({
+            store: domainStore,
+            executor,
+            policy,
+            context,
+            command,
+            payload: {},
+            nowMs: 1_000
+        })
+
+        expect(appendRuntimeMmoommWarehouseMovement).toHaveBeenCalledWith(expect.objectContaining({ actorId: ids.actor }), {
+            itemCode: 'ORE',
+            quantityDelta: 10,
+            locationCode: 'SOL',
+            sourceObjectId: ids.application,
+            sourceRowId: inventoryRowId,
+            sourceLineId: 'legacy-logistics-inventory:ORE',
+            occurredAtMs: 900
+        })
+        expect(result.response).toMatchObject({ result: { inventory: [{ itemId: 'ORE', quantity: 13 }] } })
+    })
+
+    it('rejects unrecognized or over-broad logistics updates before policy execution', async () => {
+        const validChange = { type: 'cancel', shipmentId: ids.operation }
+        const payloads = [
+            { expectedRevision: 0, change: validChange, ownerUserId: ids.actor },
+            { expectedRevision: 0, nowMs: 1_000, change: validChange },
+            { expectedRevision: 0, transitDurationMs: 5_000, change: validChange },
+            { expectedRevision: 0, change: { ...validChange, nowMs: 1_000 } },
+            { expectedRevision: 0, change: { ...validChange, transitDurationMs: 5_000 } }
+        ]
+        for (const payload of payloads) {
+            await expect(
+                executeMmoommLogisticsCommand({ store, executor, policy, context, command: updateCommand, payload, nowMs: 1_000 })
+            ).rejects.toMatchObject({ statusCode: 400, body: { code: 'RUNTIME_COMMAND_PAYLOAD_INVALID' } })
+        }
         expect(policy.transitionMmoommLogisticsShipment).not.toHaveBeenCalled()
+    })
+
+    it('applies server-configured transit timing and blocks early delivery from persisted state', async () => {
+        const shipment = {
+            shipmentId: ids.operation,
+            sourceLocationId: worldA.id,
+            destinationLocationId: ids.destination,
+            cargo: [{ itemId: 'ORE', unitId: 'Kg', quantity: 1, capacityUnitsPerUnit: 1_000 }],
+            capacityUnits: 1_000,
+            status: 'reserved' as const,
+            reservedAtMs: 900,
+            reservationExpiresAtMs: 86_400_900
+        }
+        const { policy, state, transitionMmoommLogisticsShipment } = createLogisticsPolicy(10_000, true, [shipment])
+        const storedState = {
+            ...state,
+            revision: 1,
+            lastUpdatedAtMs: 900,
+            operations: [
+                {
+                    operationId: '018f0000-0000-7000-8000-000000000523',
+                    requestFingerprint: 'reserve-receipt',
+                    shipmentId: shipment.shipmentId,
+                    revision: 1
+                }
+            ]
+        }
+        const stateRowId = '018f0000-0000-7000-8000-000000000524'
+        let storedStateRow = makeRow(stateRowId, {
+            OwnerUserId: ids.actor,
+            CarrierId: ship.id,
+            SourceLocationId: worldA.id,
+            Revision: 1,
+            StateJson: JSON.stringify(storedState)
+        })
+        const inventoryRowId = '018f0000-0000-7000-8000-000000000525'
+        const item = {
+            itemCode: 'ORE',
+            category: 'resource',
+            unitCode: 'Kg',
+            massGrams: 1_000,
+            volumeMilliliters: 1_000,
+            isStackable: true,
+            compatibleSlotKinds: [],
+            allowedShipModelCodes: [],
+            powerDraw: 0,
+            cargoMassBonusGrams: 0,
+            cargoVolumeBonusMilliliters: 0,
+            name: { en: 'Ore', ru: 'Руда' }
+        }
+        const model = {
+            modelCode: 'STARTER',
+            cargoMassCapacityGrams: 10_000,
+            cargoVolumeCapacityMilliliters: 10_000,
+            powerCapacity: 10,
+            slots: []
+        }
+        ;(parseShipOperationsItems as jest.Mock).mockReturnValue([item])
+        ;(parseShipOperationsModels as jest.Mock).mockReturnValue([model])
+        ;(ensureMmoommStarterShip as jest.Mock).mockResolvedValue(ship)
+        ;(describeFlightContextForRuntimeScope as jest.Mock).mockResolvedValue({ position: { x: 0, y: 0, z: 0 }, stations: [] })
+
+        const domainStore = {
+            resolveObject: jest.fn(async (codename: string) => makeObject(codename)),
+            findByField: jest.fn(async (codename: string, field: string) => {
+                if (codename === 'MmoommLogisticsState' && field === 'OwnerUserId') return storedStateRow
+                if (codename === 'ProductionCatalog' && field === 'Code') return catalog
+                return null
+            }),
+            findById: jest.fn(),
+            list: jest.fn(async ({ codename }: { codename: string }) => {
+                if (codename === 'GameWorld') return [worldA, worldB]
+                if (codename === 'MmoommItemDefinition') return [makeRow('018f0000-0000-7000-8000-000000000526', {})]
+                if (codename === 'MmoommShipModel') {
+                    return [makeRow('018f0000-0000-7000-8000-000000000527', { Code: 'STARTER', IsDefault: true })]
+                }
+                return []
+            }),
+            listByField: jest.fn(async () => []),
+            lockAdvisory: jest.fn(async () => undefined),
+            insert: jest.fn(async ({ values }: { codename: string; values: Record<string, unknown> }) => makeRow(inventoryRowId, values)),
+            update: jest.fn(async ({ values }: { codename: string; values: Record<string, unknown> }) => {
+                storedStateRow = makeRow(stateRowId, {
+                    OwnerUserId: ids.actor,
+                    CarrierId: ship.id,
+                    SourceLocationId: worldA.id,
+                    ...values
+                })
+                return storedStateRow
+            })
+        } as unknown as ReturnType<typeof createMmoommDomainStore>
+        const previousDuration = process.env.MMOOMM_LOGISTICS_TRANSIT_DURATION_MS
+        process.env.MMOOMM_LOGISTICS_TRANSIT_DURATION_MS = '5000'
+        try {
+            const dispatchCommand: ParsedMmoommRuntimeCommand = {
+                ...updateCommand,
+                operationId: '018f0000-0000-7000-8000-000000000528',
+                payload: { expectedRevision: 1, change: { type: 'dispatch', shipmentId: ids.operation } }
+            }
+            const dispatchResult = await executeMmoommLogisticsCommand({
+                store: domainStore,
+                executor,
+                policy,
+                context,
+                command: dispatchCommand,
+                payload: dispatchCommand.payload as Record<string, unknown>,
+                nowMs: 1_000
+            })
+
+            expect(dispatchResult.response).toMatchObject({ result: { status: 'in_transit', revision: 2 } })
+            expect(transitionMmoommLogisticsShipment).toHaveBeenCalledTimes(1)
+            expect(transitionMmoommLogisticsShipment.mock.calls[0]?.[1]).toMatchObject({ nowMs: 1_000 })
+            expect(transitionMmoommLogisticsShipment.mock.calls[0]?.[1]).not.toHaveProperty('transitDurationMs')
+            expect(transitionMmoommLogisticsShipment.mock.calls[0]?.[2]).toEqual({ transitDurationMs: 5_000 })
+            const persistedState = JSON.parse(String(storedStateRow.fields.StateJson)) as {
+                shipments: Array<{ shipmentId: string; deliveryAvailableAtMs?: number }>
+            }
+            expect(persistedState.shipments.find((entry) => entry.shipmentId === ids.operation)?.deliveryAvailableAtMs).toBe(6_000)
+
+            const deliverCommand: ParsedMmoommRuntimeCommand = {
+                ...updateCommand,
+                operationId: '018f0000-0000-7000-8000-000000000529',
+                payload: { expectedRevision: 2, change: { type: 'deliver', shipmentId: ids.operation } }
+            }
+            await expect(
+                executeMmoommLogisticsCommand({
+                    store: domainStore,
+                    executor,
+                    policy,
+                    context,
+                    command: deliverCommand,
+                    payload: deliverCommand.payload as Record<string, unknown>,
+                    nowMs: 5_999
+                })
+            ).rejects.toMatchObject({ statusCode: 409, body: { code: 'RUNTIME_LOGISTICS_TRANSIT_NOT_COMPLETE' } })
+            expect(transitionMmoommLogisticsShipment).toHaveBeenCalledTimes(1)
+            expect(domainStore.update).toHaveBeenCalledTimes(1)
+
+            const deliveryAtDeadline = await executeMmoommLogisticsCommand({
+                store: domainStore,
+                executor,
+                policy,
+                context,
+                command: deliverCommand,
+                payload: deliverCommand.payload as Record<string, unknown>,
+                nowMs: 6_000
+            })
+            expect(deliveryAtDeadline.response).toMatchObject({ result: { status: 'delivered', revision: 3 } })
+            expect(deliveryAtDeadline.outboxEvent).toMatchObject({
+                eventType: 'mmoomm.logistics.shipment.updated',
+                payload: { shipmentId: ids.operation, status: 'delivered' }
+            })
+            const deliveredState = JSON.parse(String(storedStateRow.fields.StateJson)) as {
+                shipments: Array<{ shipmentId: string; status: string; deliveryAvailableAtMs?: number; deliveredAtMs?: number }>
+            }
+            expect(deliveredState.shipments.find((entry) => entry.shipmentId === ids.operation)).toMatchObject({
+                status: 'delivered',
+                deliveryAvailableAtMs: 6_000,
+                deliveredAtMs: 6_000
+            })
+            expect(transitionMmoommLogisticsShipment).toHaveBeenCalledTimes(2)
+            expect(domainStore.update).toHaveBeenCalledTimes(2)
+        } finally {
+            if (previousDuration === undefined) delete process.env.MMOOMM_LOGISTICS_TRANSIT_DURATION_MS
+            else process.env.MMOOMM_LOGISTICS_TRANSIT_DURATION_MS = previousDuration
+        }
     })
 
     it('applies reserve through the pure policy, persists state, and returns a PII-free outbox event', async () => {
@@ -364,6 +716,7 @@ describe('MMOOMM logistics runtime commands', () => {
 
         const result = await executeMmoommLogisticsCommand({
             store: domainStore,
+            executor,
             policy,
             context,
             command,
@@ -476,6 +829,7 @@ describe('MMOOMM logistics runtime commands', () => {
 
         const result = await executeMmoommLogisticsCommand({
             store: domainStore,
+            executor,
             policy,
             context,
             command,
@@ -564,6 +918,7 @@ describe('MMOOMM logistics runtime commands', () => {
         await expect(
             executeMmoommLogisticsCommand({
                 store: domainStore,
+                executor,
                 policy,
                 context,
                 command,

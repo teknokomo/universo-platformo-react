@@ -23,16 +23,21 @@ OntoIndex индексирует исходный код и Markdown в лока
 ## Требования
 
 -   Node.js `>=22.12.0` (уже требуется этим репозиторием).
+-   Node.js `<26` для этого релиза OntoIndex.
 -   Утилита командной строки `git`.
--   В Linux — `python3`, `make` и компилятор C++ для сборки нативных парсеров.
+-   В Linux — `glibc >=2.34` для нативного модуля; этот релиз проверен на Linux x86-64.
 
 ## Установка
 
 Ставьте закреплённый релиз для каждого разработчика. Это внешний инструмент,
-поэтому он не добавляется в зависимости репозитория.
+поэтому он не добавляется в зависимости репозитория. Сборки этого релиза для
+Windows и macOS не прошли квалификацию.
 
 ```bash
-pnpm add -g https://github.com/ontograph/ontoindex/releases/download/v2.0.10/ontoindex-2.0.10.tgz
+curl --fail --location --remote-name https://github.com/ontograph/ontoindex/releases/download/github-release/3.2.3/ontoindex-3.2.3.tgz
+curl --fail --location --remote-name https://github.com/ontograph/ontoindex/releases/download/github-release/3.2.3/SHA256SUMS
+sha256sum --check SHA256SUMS
+npm install --global ./ontoindex-3.2.3.tgz
 ontoindex --version
 ```
 

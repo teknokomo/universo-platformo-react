@@ -2,7 +2,9 @@ import type { DbExecutor } from '@universo-react/utils'
 import { RuntimeLedgerService, type RuntimeLedgerMetadata, type RuntimeLedgerProjectionResult } from '../../services/runtimeLedgersService'
 import {
     appendRuntimeMmoommInventoryMovement,
+    appendRuntimeMmoommWarehouseTransfer,
     readRuntimeMmoommInventory,
+    readRuntimeMmoommWarehouseInventory,
     type RuntimeMmoommInventoryContext
 } from '../../services/runtimeMmoommInventoryLedger'
 
@@ -30,7 +32,14 @@ const ledger = {
     config: {
         sourcePolicy: 'registrar',
         registrarKinds: ['object'],
-        projections: [{ codename: 'stockBalance', dimensions: ['OwnerKey', 'NomenclatureCode'], resources: ['Quantity'] }]
+        projections: [
+            { codename: 'stockBalance', dimensions: ['OwnerKey', 'NomenclatureCode'], resources: ['Quantity'] },
+            {
+                codename: 'stockByStation',
+                dimensions: ['OwnerKey', 'StationCode', 'NomenclatureCode'],
+                resources: ['Quantity']
+            }
+        ]
     },
     fields: [
         'OwnerKey',
@@ -59,13 +68,17 @@ describe('MMOOMM canonical InventoryLedger access', () => {
         jest.restoreAllMocks()
     })
 
-    it('reads exact thousandth balances with owner scope even when the database float has a tail', async () => {
+    it("reads only the authenticated player's global inventory account", async () => {
         queryProjection.mockResolvedValue({
-            projection: { codename: 'stockBalance', dimensions: ['OwnerKey', 'NomenclatureCode'], resources: ['Quantity'] },
+            projection: {
+                codename: 'stockBalance',
+                dimensions: ['OwnerKey', 'NomenclatureCode'],
+                resources: ['Quantity']
+            },
             rows: [
-                { NomenclatureCode: 'ORE', Quantity: 1.001 },
-                { NomenclatureCode: 'ALLOY', Quantity: 0.30000000000000004 },
-                { NomenclatureCode: 'FUEL', Quantity: '0' }
+                { OwnerKey: ids.actor, NomenclatureCode: 'ORE', Quantity: 1.001 },
+                { OwnerKey: ids.actor, NomenclatureCode: 'ALLOY', Quantity: 0.30000000000000004 },
+                { OwnerKey: ids.actor, NomenclatureCode: 'FUEL', Quantity: '0' }
             ],
             limit: 1000,
             offset: 0
@@ -78,7 +91,29 @@ describe('MMOOMM canonical InventoryLedger access', () => {
                 projectionCodename: 'stockBalance',
                 currentWorkspaceId: ids.workspace,
                 readScope: { userId: ids.actor },
-                filters: {}
+                filters: { OwnerKey: ids.actor }
+            })
+        )
+    })
+
+    it('reads only the authenticated owner warehouse at a server-resolved location', async () => {
+        queryProjection.mockResolvedValue({
+            projection: {
+                codename: 'stockByStation',
+                dimensions: ['OwnerKey', 'StationCode', 'NomenclatureCode'],
+                resources: ['Quantity']
+            },
+            rows: [{ OwnerKey: `warehouse:${ids.actor}`, StationCode: 'WH:SOL', NomenclatureCode: 'ALLOY', Quantity: '4.000' }],
+            limit: 1000,
+            offset: 0
+        } as RuntimeLedgerProjectionResult)
+
+        await expect(readRuntimeMmoommWarehouseInventory(context, 'SOL')).resolves.toEqual({ ALLOY: 4 })
+        expect(queryProjection).toHaveBeenCalledWith(
+            expect.objectContaining({
+                projectionCodename: 'stockByStation',
+                filters: { OwnerKey: `warehouse:${ids.actor}`, StationCode: 'WH:SOL' },
+                readScope: { userId: ids.actor, allowCrossUserRead: true }
             })
         )
     })
@@ -113,6 +148,55 @@ describe('MMOOMM canonical InventoryLedger access', () => {
                             SourceObjectId: ids.sourceObject,
                             SourceRowId: ids.operation,
                             SourceLineId: 'organization-storage:deposit:ORE'
+                        })
+                    }
+                ]
+            })
+        )
+    })
+
+    it('appends paired, idempotency-keyed warehouse debit and credit facts', async () => {
+        appendFacts.mockResolvedValue([
+            { id: ids.fact, idempotent: false },
+            { id: '019b0000-0000-7000-8000-000000000109', idempotent: false }
+        ])
+
+        await expect(
+            appendRuntimeMmoommWarehouseTransfer(context, {
+                itemCode: 'ALLOY',
+                quantity: 2,
+                sourceLocationCode: 'SOL',
+                destinationLocationCode: 'FRONTIER',
+                sourceObjectId: ids.sourceObject,
+                sourceRowId: ids.operation,
+                occurredAtMs: 1_800_000_000_100
+            })
+        ).resolves.toEqual([
+            { factId: ids.fact, idempotent: false },
+            { factId: '019b0000-0000-7000-8000-000000000109', idempotent: false }
+        ])
+
+        expect(appendFacts).toHaveBeenCalledWith(
+            expect.objectContaining({
+                facts: [
+                    {
+                        data: expect.objectContaining({
+                            OwnerKey: `warehouse:${ids.actor}`,
+                            StationCode: 'WH:SOL',
+                            NomenclatureCode: 'ALLOY',
+                            Quantity: -2,
+                            SourceRowId: ids.operation,
+                            SourceLineId: 'warehouse-transfer:source:ALLOY'
+                        })
+                    },
+                    {
+                        data: expect.objectContaining({
+                            OwnerKey: `warehouse:${ids.actor}`,
+                            StationCode: 'WH:FRONTIER',
+                            NomenclatureCode: 'ALLOY',
+                            Quantity: 2,
+                            SourceRowId: ids.operation,
+                            SourceLineId: 'warehouse-transfer:destination:ALLOY'
                         })
                     }
                 ]

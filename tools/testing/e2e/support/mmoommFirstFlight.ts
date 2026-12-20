@@ -127,7 +127,18 @@ export const completeMmoommFirstFlight = async (page: Page, label: string): Prom
     })
     await onboarding.getByRole('button', { name: saveLabel, exact: true }).click()
     const saveResponse = await saveResponsePromise
-    expect(saveResponse.ok(), `${label}: starting choices API response (HTTP ${saveResponse.status()})`).toBe(true)
+    const savePayload: unknown = await saveResponse.json().catch(() => null)
+    const saveRecord =
+        typeof savePayload === 'object' && savePayload !== null && !Array.isArray(savePayload)
+            ? (savePayload as Record<string, unknown>)
+            : null
+    const saveError = typeof saveRecord?.error === 'string' ? saveRecord.error : null
+    const saveCode = typeof saveRecord?.code === 'string' ? saveRecord.code : null
+    const saveDetails = [saveCode, saveError].filter((value): value is string => value !== null).join(': ')
+    expect(
+        saveResponse.ok(),
+        `${label}: starting choices API response (HTTP ${saveResponse.status()}${saveDetails ? `, ${saveDetails}` : ''})`
+    ).toBe(true)
 
     const reconnectLabel = locale === 'ru' ? 'Переподключиться и применить начало игры' : 'Reconnect to apply starting choices'
     const reconnect = onboarding.getByRole('button', { name: reconnectLabel, exact: true })

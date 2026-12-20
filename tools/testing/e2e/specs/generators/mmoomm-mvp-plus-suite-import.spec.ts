@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import type { BrowserContext, Locator } from '@playwright/test'
 import type { VersionedLocalizedContent } from '@universo-react/types'
 import { generateUuidV7, resolveLocalizedContent } from '@universo-react/utils'
@@ -10,13 +11,16 @@ import {
     disposeApiContext,
     getAssignableRoles,
     getApplicationLayout,
-    listApplicationLayouts
+    getCurrentUser,
+    listApplicationLayouts,
+    fetchCsrfToken,
+    requestApi
 } from '../../support/backend/api-session.mjs'
 import { createBootstrapApiContext, disposeBootstrapApiContext } from '../../support/backend/bootstrap.mjs'
 import { withE2eDatabaseClient } from '../../support/backend/e2eDatabase.mjs'
 import { recordCreatedGlobalUser } from '../../support/backend/run-manifest.mjs'
 import { applyBrowserPreferences } from '../../support/browser/preferences'
-import { createLoggedInBrowserContext } from '../../support/browser/auth'
+import { createLoggedInBrowserContext, loginThroughUi } from '../../support/browser/auth'
 import { expectNoPageHorizontalOverflow } from '../../support/browser/runtimeUx'
 import { createRingoAttachmentFixture, saveAndHashRingoAttachmentDownload } from '../../support/ringoAttachmentProof'
 import { loadSuiteRunArchiveArtifact, writeSuiteRunArtifactFile } from '../../support/mmoomm-mvp-plus-suite/artifacts'
@@ -36,13 +40,16 @@ import { expectMmoommCanvasPainted, expectMmoommRuntimeNoTechnicalLeakage } from
 import {
     ensureMmoommShipControlLease,
     expectMmoommShipControlLeaseActive,
-    expectMmoommShipControlLeaseRevoked
+    expectMmoommShipControlLeaseRevoked,
+    releaseMmoommShipControlLease
 } from '../../support/mmoommRuntimeProof'
 import { executeMmoommRuntimeCommand, type MmoommRuntimeCommandApiSession } from '../../support/mmoommRuntimeCommandProof'
+import { runMmoommMarketOrderAcceptance } from '../../support/mmoommMarketOrderProof'
 import { completeMmoommFirstFlight } from '../../support/mmoommFirstFlight'
 import { expectMmoommSecondClientAndReconnect } from '../../support/mmoommRuntimeProof.multiplayer'
 import { openMmoommSpaceSection } from '../../support/mmoommRuntimeProof.navigation'
 import { buildExecutionRunId } from '../../support/runIdentity'
+import { restartManagedBackendForE2E } from '../../support/managedBackendRestart.mjs'
 
 const requireSuiteRunId = (): string => {
     const runId = process.env.MMOOMM_MVP_PLUS_SUITE_RUN_ID?.trim()
@@ -159,6 +166,148 @@ const requireUuidV7 = (value: unknown, label: string): string => {
     const result = requireString(value, label)
     expect(result, label).toMatch(UUID_V7_PATTERN)
     return result
+}
+
+const quoteE2eIdentifier = (value: unknown, label: string): string => {
+    if (typeof value !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,62}$/u.test(value)) {
+        throw new Error(`${label} is not a safe database identifier`)
+    }
+    return `"${value}"`
+}
+
+const readInventoryLedgerFactsBySourceRows = async (
+    api: MmoommRuntimeCommandApiSession,
+    applicationId: string,
+    sourceRowIds: readonly string[]
+): Promise<
+    Array<{ ownerKey: string; stationCode: string; itemCode: string; quantity: number; sourceRowId: string; sourceLineId: string }>
+> => {
+    const ledgersResponse = await apiGet(api, `/api/v1/applications/${applicationId}/runtime/ledgers`)
+    expect(ledgersResponse.ok, 'Imported InventoryLedger metadata must be readable').toBe(true)
+    const ledgersPayload = requireRecord(await ledgersResponse.json(), 'Runtime ledger list')
+    const ledgers = requireRecordArray(ledgersPayload.ledgers, 'Runtime ledgers')
+    const inventoryLedger = ledgers.find((ledger) => ledger.codename === 'InventoryLedger')
+    if (!inventoryLedger) throw new Error('Imported InventoryLedger metadata is unavailable')
+    const inventoryLedgerId = requireUuidV7(inventoryLedger.id, 'InventoryLedger id')
+    const fieldColumns = new Map(
+        requireRecordArray(inventoryLedger.fields, 'InventoryLedger fields').map((field) => [
+            String(field.codename),
+            quoteE2eIdentifier(field.columnName, `InventoryLedger ${String(field.codename)} column`)
+        ])
+    )
+    const column = (codename: string): string => {
+        const resolved = fieldColumns.get(codename)
+        if (!resolved) throw new Error(`InventoryLedger ${codename} column is unavailable`)
+        return resolved
+    }
+    const { schemaName, tableName } = await withE2eDatabaseClient(async (client) => {
+        const result = await client.query<{ schemaName: string }>(
+            `SELECT schema_name AS "schemaName" FROM applications.obj_applications WHERE id = $1 AND _upl_deleted = false AND _app_deleted = false`,
+            [applicationId]
+        )
+        const schemaName = quoteE2eIdentifier(result.rows[0]?.schemaName, 'Imported application schema')
+        const ledgerResult = await client.query<{ tableName: string | null }>(
+            `SELECT table_name AS "tableName" FROM ${schemaName}._app_objects
+             WHERE id = $1 AND _upl_deleted = false AND _app_deleted = false`,
+            [inventoryLedgerId]
+        )
+        if (ledgerResult.rows.length !== 1) throw new Error('Imported InventoryLedger physical table metadata is unavailable')
+        return { schemaName, tableName: quoteE2eIdentifier(ledgerResult.rows[0]?.tableName, 'InventoryLedger table') }
+    })
+    return withE2eDatabaseClient(async (client) => {
+        const result = await client.query<{
+            ownerKey: string
+            stationCode: string
+            itemCode: string
+            quantity: number | string
+            sourceRowId: string
+            sourceLineId: string
+        }>(
+            `SELECT ${column('OwnerKey')}::text AS "ownerKey",
+                    ${column('StationCode')}::text AS "stationCode",
+                    ${column('NomenclatureCode')}::text AS "itemCode",
+                    ${column('Quantity')}::numeric AS "quantity",
+                    ${column('SourceRowId')}::text AS "sourceRowId",
+                    ${column('SourceLineId')}::text AS "sourceLineId"
+             FROM ${schemaName}.${tableName}
+             WHERE _upl_deleted = false AND _app_deleted = false
+               AND ${column('SourceRowId')}::text = ANY($1::text[])
+             ORDER BY ${column('SourceRowId')}::text, ${column('SourceLineId')}::text`,
+            [sourceRowIds]
+        )
+        return result.rows.map((row) => ({ ...row, quantity: Number(row.quantity) }))
+    })
+}
+
+const readPersistedLogisticsShipment = async (
+    api: MmoommRuntimeCommandApiSession,
+    applicationId: string,
+    ownerUserId: string,
+    shipmentId: string
+): Promise<Record<string, unknown>> => {
+    const metadataResponse = await apiGet(
+        api,
+        `/api/v1/applications/${applicationId}/runtime?objectCollectionCodename=MmoommLogisticsState&limit=100&offset=0&locale=en`
+    )
+    expect(metadataResponse.ok, 'Imported logistics state metadata must be readable').toBe(true)
+    const metadataPayload = requireRecord(await metadataResponse.json(), 'Logistics state metadata response')
+    const section = requireRecord(metadataPayload.section, 'Logistics state section')
+    const objectId = requireUuidV7(section.id, 'Logistics state object id')
+    const tableName = quoteE2eIdentifier(section.tableName, 'Logistics state table')
+
+    return withE2eDatabaseClient(async (client) => {
+        const applicationResult = await client.query<{ schemaName: string }>(
+            `SELECT schema_name AS "schemaName" FROM applications.obj_applications
+             WHERE id = $1 AND _upl_deleted = false AND _app_deleted = false`,
+            [applicationId]
+        )
+        const schemaName = quoteE2eIdentifier(applicationResult.rows[0]?.schemaName, 'Imported application schema')
+        const componentsResult = await client.query<{ codename: string; columnName: string }>(
+            `SELECT COALESCE(
+                 codename->'locales'->(codename->>'_primary')->>'content',
+                 codename->'locales'->'en'->>'content',
+                 codename #>> '{}',
+                 ''
+             ) AS "codename", column_name AS "columnName"
+             FROM ${schemaName}._app_components
+             WHERE object_id = $1
+               AND parent_component_id IS NULL
+               AND COALESCE(
+                   codename->'locales'->(codename->>'_primary')->>'content',
+                   codename->'locales'->'en'->>'content',
+                   codename #>> '{}',
+                   ''
+               ) = ANY($2::text[])
+               AND _upl_deleted = false
+               AND _app_deleted = false
+             ORDER BY id ASC`,
+            [objectId, ['StateJson', 'OwnerUserId']]
+        )
+        if (componentsResult.rows.length !== 2) throw new Error('Logistics state identity and payload columns are unavailable')
+        const columns = new Map(componentsResult.rows.map((row) => [row.codename, row.columnName]))
+        const stateColumn = quoteE2eIdentifier(columns.get('StateJson'), 'Logistics StateJson column')
+        const ownerColumn = quoteE2eIdentifier(columns.get('OwnerUserId'), 'Logistics OwnerUserId column')
+        const stateResult = await client.query<{ stateJson: string }>(
+            `SELECT ${stateColumn}::text AS "stateJson" FROM ${schemaName}.${tableName}
+             WHERE ${ownerColumn}::text = $1
+               AND _upl_deleted = false
+               AND _app_deleted = false`,
+            [ownerUserId]
+        )
+        if (stateResult.rows.length !== 1) throw new Error('Expected exactly one owner-scoped logistics state row')
+        let state: unknown
+        try {
+            state = JSON.parse(stateResult.rows[0]!.stateJson) as unknown
+        } catch {
+            throw new Error('Persisted logistics state JSON is invalid')
+        }
+        const shipment = requireRecordArray(
+            requireRecord(state, 'Persisted logistics state').shipments,
+            'Persisted logistics shipments'
+        ).find((entry) => entry.shipmentId === shipmentId)
+        if (!shipment) throw new Error(`Persisted logistics shipment ${shipmentId} was not found`)
+        return shipment
+    })
 }
 
 const loadPersistedMetahubSourceMappings = async (
@@ -318,34 +467,61 @@ const verifyMappedApplicationLayouts = async (
     return { globalLayouts, scopedLayouts, mappedScopedSourceIds, globalWidgetId }
 }
 
-const loadImportedApplicationIdsBySourceId = async (
+const loadImportedApplicationIdsBySourceId = (
+    importResult: unknown,
+    expectedApplications: readonly {
+        sourceApplicationId: string
+        name: { en: string; ru: string }
+    }[]
+): Map<string, string> => {
+    const result = requireRecord(importResult, 'Suite archive import result')
+    const applications = requireRecordArray(result.applications, 'Imported application identity mappings')
+    expect(applications).toHaveLength(expectedApplications.length)
+    const expectedSourceIds = new Set(expectedApplications.map(({ sourceApplicationId }) => sourceApplicationId))
+    const importedApplicationIds = new Map<string, string>()
+    for (const item of applications) {
+        const sourceApplicationId = requireString(item.sourceApplicationId, 'Imported source application ID')
+        const targetApplicationId = requireString(item.targetApplicationId, 'Imported target application ID')
+        if (!expectedSourceIds.has(sourceApplicationId) || importedApplicationIds.has(sourceApplicationId)) {
+            throw new Error(`Imported application mapping contains an unexpected or duplicate source ID ${sourceApplicationId}`)
+        }
+        importedApplicationIds.set(sourceApplicationId, targetApplicationId)
+    }
+
+    expect(importedApplicationIds.size).toBe(expectedApplications.length)
+    return importedApplicationIds
+}
+
+const verifyNormalApplicationList = async (
     api: Parameters<typeof apiGet>[0],
-    expectedSourceApplicationIds: readonly string[]
-): Promise<Map<string, string>> => {
+    expectedApplications: readonly {
+        sourceApplicationId: string
+        targetApplicationId: string
+        name: { en: string; ru: string }
+    }[]
+): Promise<void> => {
     const response = await apiGet(api, '/api/v1/applications?limit=100&offset=0&sortBy=name&sortOrder=asc')
     expect(response.ok).toBe(true)
     const payload = (await response.json()) as {
         items?: Array<{ id?: unknown; name?: VersionedLocalizedContent<string> | null }>
         total?: unknown
     }
-    expect(payload.total).toBe(expectedSourceApplicationIds.length)
-    expect(payload.items).toHaveLength(expectedSourceApplicationIds.length)
-
-    const expectedSourceIdSet = new Set(expectedSourceApplicationIds)
-    const importedApplicationIds = new Map<string, string>()
+    expect(payload.total).toBe(expectedApplications.length)
+    expect(payload.items).toHaveLength(expectedApplications.length)
+    const expectedById = new Map(expectedApplications.map((application) => [application.targetApplicationId, application]))
     for (const item of payload.items ?? []) {
-        const sourceApplicationId = resolveLocalizedContent(item.name, 'en')
-        if (typeof item.id !== 'string' || !sourceApplicationId || !expectedSourceIdSet.has(sourceApplicationId)) {
-            throw new Error('Imported application inventory contains an unexpected application identity')
+        const id = requireString(item.id, 'Listed runtime application ID')
+        const expected = expectedById.get(id)
+        if (
+            !expected ||
+            resolveLocalizedContent(item.name, 'en') !== expected.name.en ||
+            resolveLocalizedContent(item.name, 'ru') !== expected.name.ru
+        ) {
+            throw new Error('Normal application list exposed an unexpected app or lost its localized display name')
         }
-        if (importedApplicationIds.has(sourceApplicationId)) {
-            throw new Error(`Imported application inventory contains duplicate source ID ${sourceApplicationId}`)
-        }
-        importedApplicationIds.set(sourceApplicationId, item.id)
+        expectedById.delete(id)
     }
-
-    expect(importedApplicationIds.size).toBe(expectedSourceApplicationIds.length)
-    return importedApplicationIds
+    expect(expectedById.size, 'All runtime applications must appear exactly once in the normal list').toBe(0)
 }
 
 const verifyImportedGraphLinkCounts = async (
@@ -389,11 +565,20 @@ test('@generator imports the product ZIP into a separately reset clean target', 
     const targetRunSuffix = createHash('sha256').update(buildExecutionRunId(runManifest.runId, testInfo)).digest('hex').slice(0, 12)
     const targetArtifactNames = {
         importSuccess: `target-import-success-${targetRunSuffix}.png`,
+        dataTransferPreview: `target-data-transfer-preview-${targetRunSuffix}.png`,
         ringoStandalone: `target-ringo-standalone-${targetRunSuffix}.png`,
         missionEvent: `target-mission-system-event-en-${targetRunSuffix}.png`,
         organizationEvent: `target-organization-system-event-ru-${targetRunSuffix}.png`,
         mmoommRuntime: `target-mmoomm-runtime-${targetRunSuffix}.png`,
         ringoRoundtrip: `target-ringo-roundtrip-${targetRunSuffix}.png`,
+        marketOrderbook: `target-market-orderbook-${targetRunSuffix}.png`,
+        marketOrderbookActiveTablet: `target-market-orderbook-active-tablet-${targetRunSuffix}.png`,
+        marketOrderbookActiveMobile: `target-market-orderbook-active-mobile-${targetRunSuffix}.png`,
+        marketOrderbookDesktop: `target-market-orderbook-desktop-${targetRunSuffix}.png`,
+        marketOrderbookTablet: `target-market-orderbook-tablet-${targetRunSuffix}.png`,
+        marketOrderbookMobile: `target-market-orderbook-mobile-${targetRunSuffix}.png`,
+        productionGraph: `target-production-graph-${targetRunSuffix}.png`,
+        productionGraphRussian: `target-production-graph-ru-${targetRunSuffix}.png`,
         targetRun: `target-run-${targetRunSuffix}.json`
     }
     const source = await loadSuiteRunArchiveArtifact(suiteRunId)
@@ -412,6 +597,13 @@ test('@generator imports the product ZIP into a separately reset clean target', 
     expect(source.evidence.sourceMetahubs).toHaveLength(product.catalog.sources.length)
     expect(source.evidence.applications.map(({ key }) => key)).toContain('mmoomm-full-window')
     expect(source.evidence.applications.map(({ key }) => key)).toContain('ringo-standalone')
+    const mmoommRole = product.catalog.applications.find(({ key }) => key === 'mmoomm-full-window')
+    if (!mmoommRole) throw new Error('Product catalog does not define the MMOOMM application role')
+    const expectedMmoommSourceDisplayName = {
+        en: 'Universo MMOOMM App',
+        ru: 'Приложение Universo MMOOMM'
+    }
+    const expectedMmoommDisplayName = expectedMmoommSourceDisplayName.en
     const exportedRingoLink = source.evidence.sourceLinks.find(
         ({ consumerApplicationKey, providerApplicationKey }) =>
             consumerApplicationKey === 'mmoomm-full-window' && providerApplicationKey === 'ringo-standalone'
@@ -423,7 +615,8 @@ test('@generator imports the product ZIP into a separately reset clean target', 
     expect(exportedRingoLink?.contractVersion).toMatch(/^\d+$/u)
 
     await applyBrowserPreferences(page, { language: 'en' })
-    const api = await createLoggedInApiContext({ email: runManifest.testUser.email, password: runManifest.testUser.password })
+    const primaryCredentials = { email: runManifest.testUser.email, password: runManifest.testUser.password }
+    let api = await createLoggedInApiContext(primaryCredentials)
     const findRingoSystemEventConversation = async (
         ringoApi: Parameters<typeof apiGet>[0],
         applicationId: string,
@@ -482,21 +675,142 @@ test('@generator imports the product ZIP into a separately reset clean target', 
     }
     let missionSystemEventProof: { conversationIndex: number; event: Record<string, unknown> } | undefined
     let organizationSystemEventProof: { conversationIndex: number; event: Record<string, unknown> } | undefined
+    const expectedImportedApplications = source.evidence.applications.map(({ key, applicationId }) => {
+        const role = product.catalog.applications.find((application) => application.key === key)
+        if (!role) throw new Error(`Product catalog does not define application role ${key}`)
+        return {
+            key,
+            sourceApplicationId: applicationId,
+            name: {
+                en: key === 'mmoomm-full-window' ? expectedMmoommSourceDisplayName.en : `E2E ${suiteRunId} ${role.name.en}`,
+                ru: key === 'mmoomm-full-window' ? expectedMmoommSourceDisplayName.ru : `E2E ${suiteRunId} ${role.name.ru}`
+            }
+        }
+    })
     try {
         await page.goto('/applications/suite-archive-import')
         await expect(page.getByRole('heading', { name: 'Import a clean application suite' })).toBeVisible()
         await page.getByLabel('Suite archive ZIP file').setInputFiles(source.archivePath)
+        const requestSuiteArchiveResponse = async (
+            mode: 'inspect' | 'preview' | 'apply',
+            extraParams: Record<string, string>,
+            label: string
+        ): Promise<Record<string, unknown>> => {
+            if (!api) throw new Error('Authenticated API context is unavailable for suite import evidence')
+            const query = new URLSearchParams({ mode, ...extraParams })
+            const response = await requestApi(
+                api,
+                `/api/v1/applications/suite-archive/import/00000000-0000-7000-8000-000000000000?${query}`,
+                {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/zip', 'x-csrf-token': await fetchCsrfToken(api) },
+                    body: await readFile(source.archivePath)
+                }
+            )
+            expect(response.status, `${label} HTTP status`).toBe(200)
+            return requireRecord(await response.json(), label)
+        }
+        const inspectResponsePromise = page.waitForResponse(
+            (response) =>
+                response.request().method() === 'POST' &&
+                response.url().includes('/suite-archive/import/') &&
+                new URL(response.url()).searchParams.get('mode') === 'inspect',
+            { timeout: 120_000 }
+        )
         await page.getByRole('button', { name: 'Inspect archive' }).click()
+        const inspectResponse = await inspectResponsePromise
+        expect(inspectResponse.status()).toBe(200)
+        const inspectResult = await requestSuiteArchiveResponse('inspect', {}, 'Suite archive inspection response')
+        const inspectionBlockers = Array.isArray(inspectResult.blockers)
+            ? inspectResult.blockers.map((blocker) => {
+                  const record = isRecord(blocker) ? blocker : {}
+                  return {
+                      code: typeof record.code === 'string' ? record.code : null,
+                      message: typeof record.message === 'string' ? record.message : null
+                  }
+              })
+            : []
+        expect(inspectResult.status, `Suite archive inspection blockers: ${JSON.stringify(inspectionBlockers)}`).toBe('inspectable')
+        const inventory = requireRecord(inspectResult.inventory, 'Suite archive inventory')
+        const inspectedApplications = requireRecordArray(inventory.applications, 'Inspected application inventory')
+        expect(inspectedApplications).toHaveLength(expectedImportedApplications.length)
+        const inspectedDataTransfer = requireRecord(inventory.dataTransfer, 'Inspected selected data inventory')
+        expect(inspectedDataTransfer).toMatchObject({ applications: 24, datasets: 1, files: 1, records: 1 })
+        expect(requireRecordArray(inspectedDataTransfer.recordCategories, 'Inspected data categories')).toEqual([
+            { category: 'selected-runtime', datasets: 1, records: 1 }
+        ])
+        const expectedInspectionById = new Map(
+            expectedImportedApplications.map((application) => [application.sourceApplicationId, application.name])
+        )
+        for (const application of inspectedApplications) {
+            const sourceApplicationId = requireString(application.sourceApplicationId, 'Inspected source application ID')
+            const expected = expectedInspectionById.get(sourceApplicationId)
+            const displayName = application.applicationDisplayName as VersionedLocalizedContent<string> | undefined
+            if (
+                !expected ||
+                resolveLocalizedContent(displayName, 'en') !== expected.en ||
+                resolveLocalizedContent(displayName, 'ru') !== expected.ru
+            ) {
+                throw new Error('Suite archive inspection lost a localized application display name')
+            }
+            expectedInspectionById.delete(sourceApplicationId)
+        }
+        expect(expectedInspectionById.size).toBe(0)
         await expect(page.getByText(new RegExp(`${product.catalog.applications.length} applications`))).toBeVisible({ timeout: 120_000 })
         await expect(page.getByText(new RegExp(`${product.catalog.sources.length} metahubs`))).toBeVisible()
+        await expect(page.getByText(expectedMmoommDisplayName, { exact: false })).toBeVisible()
 
+        const previewResponsePromise = page.waitForResponse(
+            (response) =>
+                response.request().method() === 'POST' &&
+                response.url().includes('/suite-archive/import/') &&
+                new URL(response.url()).searchParams.get('mode') === 'preview',
+            { timeout: 120_000 }
+        )
         await page.getByRole('button', { name: 'Preview clean suite import' }).click()
+        const previewResponse = await previewResponsePromise
+        expect(previewResponse.status()).toBe(200)
+        const selectedSourceApplicationId = expectedImportedApplications.find(
+            ({ key }) => key === 'mmoomm-full-window'
+        )?.sourceApplicationId
+        if (!selectedSourceApplicationId) throw new Error('MMOOMM source application is unavailable for import preview')
+        const previewResult = await requestSuiteArchiveResponse(
+            'preview',
+            { sourceApplicationId: selectedSourceApplicationId },
+            'Suite archive preview response'
+        )
+        const previewSummary = requireRecord(previewResult.summary, 'Suite archive preview summary')
+        expect(previewResult.status).toBe('ready')
+        expect(previewResult.blockers).toEqual([])
+        const dataTransferSummary = requireRecord(previewSummary.dataTransfer, 'Selected data import preview')
+        expect(dataTransferSummary).toMatchObject({ applications: 24, datasets: 1, files: 1, records: 1 })
+        expect(requireRecordArray(dataTransferSummary.recordCategories, 'Preview data categories')).toEqual([
+            { category: 'selected-runtime', datasets: 1, records: 1 }
+        ])
+        expect(dataTransferSummary.targetScopes).toEqual(['mapped-application'])
+        expect(dataTransferSummary.ownerRoles).toEqual([{ role: 'importing-principal', datasets: 1 }])
+        const selectedDisplayName = previewSummary.selectedApplicationDisplayName as VersionedLocalizedContent<string> | undefined
+        expect(resolveLocalizedContent(selectedDisplayName, 'en')).toBe(expectedMmoommDisplayName)
+        expect(resolveLocalizedContent(selectedDisplayName, 'ru')).toBe(expectedMmoommSourceDisplayName.ru)
         await expect(page.getByText(/preview covers all .* archived applications .* applied together as one suite/i)).toBeVisible({
             timeout: 120_000
         })
         await expect(page.getByText(new RegExp(`${product.catalog.applications.length} applications,`))).toBeVisible()
         await expect(page.getByText(new RegExp(`${product.catalog.sources.length} metahubs,`))).toBeVisible()
         await expect(page.getByText(/Ringo provider links: 1/)).toBeVisible()
+        await expect(page.getByText(`Selected application: ${expectedMmoommDisplayName}`, { exact: true })).toBeVisible()
+        await expect(
+            page.getByText('The package contains 24 application manifests, 1 datasets, 1 data files, and 1 records.')
+        ).toBeVisible()
+        await expect(page.getByText('Selected runtime data: 1 datasets and 1 records')).toBeVisible()
+        await expect(page.getByText('Target scopes: Mapped application')).toBeVisible()
+        await expect(page.getByText('Owner mapping: Importing user')).toBeVisible()
+        const dataTransferPreviewScreenshot = await page.screenshot({ fullPage: true })
+        await writeSuiteRunArtifactFile(suiteRunId, targetArtifactNames.dataTransferPreview, dataTransferPreviewScreenshot)
+        await testInfo.attach(targetArtifactNames.dataTransferPreview, {
+            body: dataTransferPreviewScreenshot,
+            contentType: 'image/png'
+        })
 
         await page.getByRole('button', { name: 'Import all applications' }).click()
         const confirmation = page.getByRole('dialog', { name: 'Confirm suite import' })
@@ -507,7 +821,25 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         )
         await confirmation.getByRole('button', { name: 'Confirm and import' }).click()
         const importResponse = await importResponsePromise
-        expect(importResponse.status()).toBe(200)
+        const importStatus = importResponse.status()
+        const importFailurePayload = importStatus === 200 ? null : await importResponse.json().catch(() => null)
+        const importFailureSummary = isRecord(importFailurePayload)
+            ? {
+                  code:
+                      typeof importFailurePayload.code === 'string'
+                          ? importFailurePayload.code
+                          : isRecord(importFailurePayload.error) && typeof importFailurePayload.error.code === 'string'
+                          ? importFailurePayload.error.code
+                          : null,
+                  message:
+                      typeof importFailurePayload.message === 'string'
+                          ? importFailurePayload.message
+                          : isRecord(importFailurePayload.error) && typeof importFailurePayload.error.message === 'string'
+                          ? importFailurePayload.error.message
+                          : null
+              }
+            : null
+        expect(importStatus, `Suite apply failed: ${JSON.stringify(importFailureSummary)}`).toBe(200)
         const importSuccess = page.getByRole('status').filter({
             hasText: new RegExp(
                 `Imported ${product.catalog.applications.length} applications and restored ${product.catalog.sources.length} metahubs as a suite\\.`
@@ -515,10 +847,89 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         })
         await expect(importSuccess).toBeVisible({ timeout: 1_200_000 })
 
-        const importedApplicationIds = await loadImportedApplicationIdsBySourceId(
-            api,
-            source.evidence.applications.map(({ applicationId }) => applicationId)
+        const importResult = await requestSuiteArchiveResponse(
+            'apply',
+            {
+                sourceApplicationId: selectedSourceApplicationId,
+                previewFingerprint: String(previewResult.previewFingerprint),
+                confirmImport: 'true'
+            },
+            'Suite archive import response'
         )
+        const importedApplicationIds = loadImportedApplicationIdsBySourceId(importResult, expectedImportedApplications)
+        const expectedRuntimeApplications = expectedImportedApplications
+            .filter(({ key }) => key === 'mmoomm-full-window' || key === 'ringo-standalone')
+            .map(({ sourceApplicationId, name }) => {
+                const targetApplicationId = importedApplicationIds.get(sourceApplicationId)
+                if (!targetApplicationId) throw new Error(`Runtime app mapping is missing for source ${sourceApplicationId}`)
+                return { sourceApplicationId, targetApplicationId, name }
+            })
+        expect(expectedRuntimeApplications).toHaveLength(2)
+        await verifyNormalApplicationList(api, expectedRuntimeApplications)
+
+        await page.goto('/applications')
+        await page.getByPlaceholder('Search applications...').fill(expectedMmoommDisplayName)
+        await expect(page.getByText(expectedMmoommDisplayName, { exact: true })).toBeVisible({ timeout: 120_000 })
+        await expectNoPageHorizontalOverflow(page)
+        const expectedMmoommDisplayNameRu = expectedMmoommSourceDisplayName.ru
+        await page.getByRole('button', { name: 'Language' }).click()
+        await page.getByRole('menuitem', { name: 'Russian' }).click()
+        const russianApplicationSearch = page.getByPlaceholder('Поиск приложений...')
+        await expect(russianApplicationSearch).toBeVisible({ timeout: 120_000 })
+        await russianApplicationSearch.fill(expectedMmoommDisplayNameRu)
+        await expect(page.getByText(expectedMmoommDisplayNameRu, { exact: true })).toBeVisible({ timeout: 120_000 })
+        await expectNoPageHorizontalOverflow(page)
+
+        await page.getByRole('button', { name: 'Язык' }).click()
+        await page.getByRole('menuitem', { name: 'Английский' }).click()
+        await expect(page.getByPlaceholder('Search applications...')).toBeVisible({ timeout: 120_000 })
+        await page.goto('/applications/suite-archive-import')
+        await expect(page.getByRole('heading', { name: 'Import a clean application suite' })).toBeVisible()
+        await page.getByLabel('Suite archive ZIP file').setInputFiles(source.archivePath)
+        const replayInspectPromise = page.waitForResponse(
+            (response) =>
+                response.request().method() === 'POST' &&
+                response.url().includes('/suite-archive/import/') &&
+                new URL(response.url()).searchParams.get('mode') === 'inspect',
+            { timeout: 120_000 }
+        )
+        await page.getByRole('button', { name: 'Inspect archive' }).click()
+        expect((await replayInspectPromise).status()).toBe(200)
+        const replayPreviewPromise = page.waitForResponse(
+            (response) =>
+                response.request().method() === 'POST' &&
+                response.url().includes('/suite-archive/import/') &&
+                new URL(response.url()).searchParams.get('mode') === 'preview',
+            { timeout: 120_000 }
+        )
+        await page.getByRole('button', { name: 'Preview clean suite import' }).click()
+        expect((await replayPreviewPromise).status()).toBe(200)
+        await page.getByRole('button', { name: 'Import all applications' }).click()
+        const replayConfirmation = page.getByRole('dialog', { name: 'Confirm suite import' })
+        await expect(replayConfirmation).toBeVisible()
+        const replayApplyPromise = page.waitForResponse(
+            (response) => response.request().method() === 'POST' && response.url().includes('/suite-archive/import/'),
+            { timeout: 1_200_000 }
+        )
+        await replayConfirmation.getByRole('button', { name: 'Confirm and import' }).click()
+        const replayApply = await replayApplyPromise
+        expect(replayApply.status()).toBe(200)
+        await expect(
+            page.getByRole('status').filter({ hasText: 'This exact suite was already imported. No changes were made.' })
+        ).toBeVisible()
+        const replayResult = await requestSuiteArchiveResponse(
+            'apply',
+            {
+                sourceApplicationId: selectedSourceApplicationId,
+                previewFingerprint: String(previewResult.previewFingerprint),
+                confirmImport: 'true'
+            },
+            'Repeated suite archive import response'
+        )
+        expect(replayResult.status).toBe('already-imported')
+        expect(loadImportedApplicationIdsBySourceId(replayResult, expectedImportedApplications)).toEqual(importedApplicationIds)
+        await verifyNormalApplicationList(api, expectedRuntimeApplications)
+
         const targetIds = [...importedApplicationIds.values()]
         const metahubSourceMappings = await loadPersistedMetahubSourceMappings(
             targetIds,
@@ -585,6 +996,7 @@ test('@generator imports the product ZIP into a separately reset clean target', 
             mmoommRestoreMappings,
             mappedRuntimeManifests
         )
+        const runtimeWidgetId = layoutRestoreEvidence.globalWidgetId
         const importedProvidersResponse = await apiGet(api, `/api/v1/applications/${importedMmoommId}/ringo/providers`)
         expect(importedProvidersResponse.ok).toBe(true)
         const importedProviders = (await importedProvidersResponse.json()) as Array<{
@@ -639,6 +1051,35 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         const runtime = page.locator('[data-playcanvas-runtime]')
         const canvas = runtime.locator('canvas')
         const gameUi = page.locator('[data-product-ui="mmoomm"] .mmoomm-browser-ui')
+        const configureMmoommPreferences = async (locale: 'en' | 'ru', theme: 'light' | 'dark'): Promise<void> => {
+            const overview = gameUi.locator('[data-mmoomm-window="overview"]')
+            const localeField = overview.locator('[data-onboarding-field="locale"]')
+            const themeField = overview.locator('[data-onboarding-field="theme"]')
+            const [currentLocale, currentTheme] = await Promise.all([localeField.inputValue(), themeField.inputValue()])
+            if (currentLocale === locale && currentTheme === theme) return
+
+            await localeField.selectOption(locale)
+            await themeField.selectOption(theme)
+            await overview.locator('[data-onboarding-action="save-settings"]').click()
+            await expect
+                .poll(
+                    async () => {
+                        const snapshot = await executeRequiredRuntimeCommand(
+                            api,
+                            importedMmoommId,
+                            runtimeWidgetId,
+                            'mmoomm.onboarding.snapshot'
+                        )
+                        return requireRecord(snapshot.settings, 'Saved MMOOMM settings')
+                    },
+                    { timeout: 60_000, message: `MMOOMM runtime preferences must persist ${locale}/${theme}` }
+                )
+                .toMatchObject({ locale, theme })
+
+            const connectedStatus =
+                locale === 'ru' ? /^(?:Подключено|Соединение восстановлено)$/u : /^(?:Realtime connected|Realtime restored)$/u
+            await expect(gameUi.getByText(connectedStatus)).toBeVisible({ timeout: 60_000 })
+        }
         await expect(runtime, 'The imported application must launch the full-window PlayCanvas renderer').toBeVisible({ timeout: 180_000 })
         await expect(
             page.locator('[class^="Mui"], [class*=" Mui"]'),
@@ -647,8 +1088,40 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         await expect(canvas).toHaveCount(1)
         await expectMmoommCanvasPainted(page, canvas)
         await expect(gameUi).toBeVisible({ timeout: 180_000 })
+        const importedPreferencesBeforeFirstFlight = await executeRequiredRuntimeCommand(
+            api,
+            importedMmoommId,
+            runtimeWidgetId,
+            'mmoomm.onboarding.snapshot'
+        )
+        expect(importedPreferencesBeforeFirstFlight).toMatchObject({
+            settingsConfigured: true,
+            settings: { locale: 'ru', theme: 'dark', cameraSensitivity: 145 }
+        })
+        await expect(gameUi.getByText('Подключено', { exact: true })).toBeVisible({ timeout: 180_000 })
+        const preferenceImportReceiptEvidence = await withE2eDatabaseClient(async (client) => {
+            const result = await client.query<{ datasetKey: string; receiptCount: number; targetRecordCount: number }>(
+                `SELECT dataset_key AS "datasetKey",
+                        COUNT(*)::int AS "receiptCount",
+                        COUNT(DISTINCT target_record_id)::int AS "targetRecordCount"
+                 FROM applications.obj_suite_archive_data_transfer_receipts
+                 WHERE target_application_id = $1
+                   AND dataset_key = $2
+                 GROUP BY dataset_key`,
+                [importedMmoommId, 'mmoomm.pilot-preferences.v1']
+            )
+            expect(result.rows).toEqual([{ datasetKey: 'mmoomm.pilot-preferences.v1', receiptCount: 1, targetRecordCount: 1 }])
+            return result.rows[0]!
+        })
         await completeMmoommFirstFlight(page, 'Imported MMOOMM full-window runtime')
-        await expect(gameUi.getByText('Realtime connected', { exact: true })).toBeVisible({ timeout: 180_000 })
+        const importedPreferencesAfterFirstFlight = await executeRequiredRuntimeCommand(
+            api,
+            importedMmoommId,
+            runtimeWidgetId,
+            'mmoomm.onboarding.snapshot'
+        )
+        expect(importedPreferencesAfterFirstFlight.settings).toEqual({ locale: 'ru', theme: 'dark', cameraSensitivity: 145 })
+        await configureMmoommPreferences('en', 'dark')
         await expect(canvas).toHaveAttribute('data-local-ship-id-assigned', 'true', { timeout: 180_000 })
         await expect
             .poll(
@@ -677,7 +1150,6 @@ test('@generator imports the product ZIP into a separately reset clean target', 
             contentType: 'image/png'
         })
 
-        const runtimeWidgetId = layoutRestoreEvidence.globalWidgetId
         const primaryJourneyLabel = 'Imported MMOOMM primary journey'
         const moveToTarget = gameUi.getByRole('button', { name: 'Move to target', exact: true })
         const stopMovement = gameUi.getByRole('button', { name: 'Stop', exact: true })
@@ -936,34 +1408,157 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         expect(productionCancel.status).toBe('cancelled')
         productionRevision = requireNumber(productionCancel.revision, 'Production cancel revision')
 
-        const productionRunJobId = generateUuidV7()
-        const productionRunReserve = await executeRequiredRuntimeCommand(
+        const productionWindow = gameUi.locator('[data-mmoomm-window="production"]')
+        const productionToggle = gameUi.locator('[data-mmoomm-window-toggle="production"]')
+        if ((await productionToggle.getAttribute('aria-pressed')) !== 'true') await productionToggle.click()
+        await expect(productionWindow, `${primaryJourneyLabel}: production editor must open in the imported PCUI runtime`).toBeVisible()
+        await productionWindow.getByRole('button', { name: 'Reload production data', exact: true }).click()
+        const productionGraph = productionWindow.getByTestId('production-plan-graph')
+        await expect(productionGraph, `${primaryJourneyLabel}: production graph must load the authoritative production state`).toBeVisible({
+            timeout: 60_000
+        })
+        await expect(productionGraph.getByTestId('production-plan-node')).toHaveCount(1)
+        await productionWindow.getByRole('button', { name: 'Add step', exact: true }).click()
+        const productionNodes = productionGraph.getByTestId('production-plan-node')
+        await expect(productionNodes).toHaveCount(2)
+        const secondProductionNode = productionNodes.nth(1)
+        await expect(secondProductionNode).toHaveAttribute('aria-label', /Step 2\./u)
+        await secondProductionNode.click()
+        await productionWindow.getByRole('button', { name: 'Recipe 3', exact: true }).click()
+        const firstStepDependency = productionWindow.getByRole('button', { name: 'Step 1', exact: true })
+        await firstStepDependency.focus()
+        await firstStepDependency.press('Enter')
+        await expect(productionGraph.locator('.mmoomm-browser-ui__production-graph-edge')).toHaveCount(1)
+        await expect(productionGraph.locator('ul[aria-label="Production dependencies"] li')).toHaveText('Step 1 → Step 2')
+
+        const firstProductionNode = productionNodes.first()
+        await firstProductionNode.click()
+        await productionWindow.getByRole('button', { name: 'Recipe 3', exact: true }).click()
+        await productionWindow.getByRole('button', { name: 'Step 2', exact: true }).click()
+        await expect(productionWindow.getByRole('alert')).toContainText('That dependency would create a cycle')
+        await expect(productionGraph.locator('.mmoomm-browser-ui__production-graph-edge')).toHaveCount(1)
+        await secondProductionNode.click()
+        await expect(productionWindow.getByRole('alert')).toHaveCount(0)
+        await expectNoPageHorizontalOverflow(page, `${primaryJourneyLabel}: production graph editor`)
+
+        const maximizeProductionWindow = productionWindow.locator('[data-mmoomm-window-action="maximize"]')
+        await maximizeProductionWindow.click()
+        await expect(productionWindow).toHaveClass(/mmoomm-browser-ui__window--maximized/u)
+        await expect(productionGraph).toBeVisible()
+        await expect(productionNodes.first()).toBeInViewport()
+        await expect(secondProductionNode).toBeInViewport()
+        const productionGraphEdge = productionGraph.locator('.mmoomm-browser-ui__production-graph-edge')
+        await expect(productionGraphEdge).toBeInViewport()
+        await expect
+            .poll(() =>
+                productionGraph.evaluate(
+                    (viewport) => viewport.clientWidth > 0 && viewport.clientHeight > 0 && viewport.scrollWidth <= viewport.clientWidth
+                )
+            )
+            .toBe(true)
+        const productionGraphBounds = await productionGraph.boundingBox()
+        const productionNodeBounds = await Promise.all([productionNodes.first().boundingBox(), secondProductionNode.boundingBox()])
+        const visibleNodeBounds = productionNodeBounds.filter((bounds): bounds is NonNullable<typeof bounds> => bounds !== null)
+        if (!productionGraphBounds || visibleNodeBounds.length !== 2) {
+            throw new Error('The maximized production graph and its nodes must have visible browser bounds')
+        }
+        for (const nodeBounds of visibleNodeBounds) {
+            expect(nodeBounds.x).toBeGreaterThanOrEqual(productionGraphBounds.x)
+            expect(nodeBounds.y).toBeGreaterThanOrEqual(productionGraphBounds.y)
+            expect(nodeBounds.x + nodeBounds.width).toBeLessThanOrEqual(productionGraphBounds.x + productionGraphBounds.width + 1)
+            expect(nodeBounds.y + nodeBounds.height).toBeLessThanOrEqual(productionGraphBounds.y + productionGraphBounds.height + 1)
+        }
+        await expectNoPageHorizontalOverflow(page, `${primaryJourneyLabel}: maximized production graph`)
+        const productionGraphScreenshot = await page.screenshot({ fullPage: false })
+        await writeSuiteRunArtifactFile(suiteRunId, targetArtifactNames.productionGraph, productionGraphScreenshot)
+        await testInfo.attach('mmoomm-imported-production-graph-en.png', {
+            body: productionGraphScreenshot,
+            contentType: 'image/png'
+        })
+        await maximizeProductionWindow.click()
+        await expect(productionWindow).not.toHaveClass(/mmoomm-browser-ui__window--maximized/u)
+
+        const productionReserveRequestPromise = page.waitForRequest(
+            (request) =>
+                request.method() === 'POST' &&
+                new URL(request.url()).pathname === `/api/v1/applications/${importedMmoommId}/runtime/mmoomm/commands` &&
+                request.postData()?.includes('"commandName":"mmoomm.production.reserve"') === true,
+            { timeout: 60_000 }
+        )
+        await productionWindow.getByRole('button', { name: 'Save plan and reserve job', exact: true }).click()
+        const productionReserveRequest = await productionReserveRequestPromise
+        const productionReserveRequestBody = requireRecord(productionReserveRequest.postDataJSON(), 'Production reserve request')
+        const productionReservePayload = requireRecord(productionReserveRequestBody.payload, 'Production reserve payload')
+        const productionRunJobId = requireUuidV7(productionReservePayload.jobId, 'Production run jobId')
+        const savedProductionPlan = requireRecord(productionReservePayload.plan, 'Saved production graph plan')
+        const savedProductionSteps = requireRecordArray(savedProductionPlan.steps, 'Saved production graph steps')
+        expect(savedProductionSteps).toEqual([
+            { stepId: 'step-1', recipeId: 'smelt-ore', batches: 1, dependsOnStepIds: [] },
+            { stepId: 'step-2', recipeId: 'smelt-ore', batches: 1, dependsOnStepIds: ['step-1'] }
+        ])
+        const productionJobRow = productionWindow.locator('dl').filter({ hasText: 'Production job' })
+        const productionJobStatus = productionWindow
+            .locator('dt')
+            .filter({ hasText: 'Production job' })
+            .locator('xpath=following-sibling::dd[1]')
+        await expect(productionJobRow.getByText('Reserved', { exact: true })).toBeVisible({ timeout: 60_000 })
+        await expect(productionWindow.getByText('Saved with this production job.', { exact: true })).toBeVisible()
+
+        const productionStartRequestPromise = page.waitForRequest(
+            (request) =>
+                request.method() === 'POST' &&
+                new URL(request.url()).pathname === `/api/v1/applications/${importedMmoommId}/runtime/mmoomm/commands` &&
+                request.postData()?.includes('"commandName":"mmoomm.production.start"') === true,
+            { timeout: 60_000 }
+        )
+        await productionWindow.getByRole('button', { name: 'Start job', exact: true }).click()
+        const productionStartRequest = await productionStartRequestPromise
+        const productionStartRequestBody = requireRecord(productionStartRequest.postDataJSON(), 'Production start request')
+        expect(requireRecord(productionStartRequestBody.payload, 'Production start payload').jobId).toBe(productionRunJobId)
+        await expect(productionJobStatus).toHaveText('In progress', { timeout: 60_000 })
+
+        if ((await productionToggle.getAttribute('aria-pressed')) === 'true') await productionToggle.click()
+        const controlReleaseResponsePromise = page.waitForResponse((response) => {
+            const request = response.request()
+            return (
+                request.method() === 'POST' &&
+                new URL(request.url()).pathname === `/api/v1/applications/${importedMmoommId}/runtime/mmoomm/commands` &&
+                request.postData()?.includes('"commandName":"mmoomm.control.revoke"') === true
+            )
+        })
+        await gameUi.getByRole('button', { name: 'Release ship control', exact: true }).click()
+        const controlReleaseResponse = await controlReleaseResponsePromise
+        expect(controlReleaseResponse.status()).toBe(200)
+        await expect(gameUi.getByRole('button', { name: 'Take ship control', exact: true })).toBeEnabled()
+
+        await page.reload({ waitUntil: 'domcontentloaded', timeout: 120_000 })
+        await expect(runtime).toBeVisible({ timeout: 180_000 })
+        await expect(canvas).toHaveAttribute('data-local-ship-id-assigned', 'true', { timeout: 180_000 })
+        await expect(gameUi.getByText(/^(?:Realtime connected|Realtime restored)$/u)).toBeVisible({ timeout: 180_000 })
+        await ensureMmoommShipControlLease(page, gameUi, `${primaryJourneyLabel}: after runtime reload`)
+        if ((await productionToggle.getAttribute('aria-pressed')) !== 'true') await productionToggle.click()
+        await expect(productionGraph.getByTestId('production-plan-node')).toHaveCount(2, { timeout: 60_000 })
+        await expect(productionGraph.locator('.mmoomm-browser-ui__production-graph-edge')).toHaveCount(1)
+        await expect(productionWindow.getByText('Saved with this production job.', { exact: true })).toBeVisible()
+        const productionRunStartedAt = Date.now()
+
+        const logisticsSnapshotBeforeFactory = await executeRequiredRuntimeCommand(
             api,
             importedMmoommId,
             runtimeWidgetId,
-            'mmoomm.production.reserve',
-            {
-                productionStateId,
-                facilityId: productionFacilityId,
-                worldId: productionWorldId,
-                expectedRevision: productionRevision,
-                jobId: productionRunJobId,
-                plan: {
-                    steps: [{ stepId: 'smelt-ore-run-step', recipeId: 'smelt-ore', batches: 5, dependsOnStepIds: [] }]
-                }
-            }
+            'mmoomm.logistics.snapshot'
         )
-        expect(productionRunReserve.status).toBe('reserved')
-        productionRevision = requireNumber(productionRunReserve.revision, 'Production run reserve revision')
-        const productionStart = await executeRequiredRuntimeCommand(api, importedMmoommId, runtimeWidgetId, 'mmoomm.production.start', {
-            productionStateId,
-            facilityId: productionFacilityId,
-            worldId: productionWorldId,
-            expectedRevision: productionRevision,
-            jobId: productionRunJobId
-        })
-        expect(productionStart.status).toBe('running')
-
+        expect(logisticsSnapshotBeforeFactory.kind).toBe('snapshot')
+        const logisticsSource = requireRecord(logisticsSnapshotBeforeFactory.source, 'Logistics source warehouse')
+        const logisticsSourceName = requireRecord(logisticsSource.name, 'Logistics source world name')
+        const logisticsInventoryBeforeFactory = requireRecordArray(
+            logisticsSnapshotBeforeFactory.inventory,
+            'Logistics inventory before remote factory production'
+        )
+        const initialLogisticsAlloyQuantity = requireNumber(
+            logisticsInventoryBeforeFactory.find((line) => line.itemId === 'ALLOY')?.quantity ?? 0,
+            'Initial logistics warehouse ALLOY quantity'
+        )
         const remoteFactorySnapshot = await executeRequiredRuntimeCommand(
             api,
             importedMmoommId,
@@ -972,8 +1567,11 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         )
         expect(remoteFactorySnapshot.kind).toBe('snapshot')
         const remoteFactorySites = requireRecordArray(remoteFactorySnapshot.sites, 'Remote factory sites')
-        const remoteFactorySite = remoteFactorySites.find((site) => site.available === true)
-        if (!remoteFactorySite) throw new Error(`${primaryJourneyLabel}: no remote-factory site is currently available`)
+        const remoteFactorySite = remoteFactorySites.find((site) => {
+            if (site.available !== true || !isRecord(site.worldName)) return false
+            return site.worldName.en === logisticsSourceName.en && site.worldName.ru === logisticsSourceName.ru
+        })
+        if (!remoteFactorySite) throw new Error(`${primaryJourneyLabel}: no remote-factory site is available in the logistics source world`)
         const remoteFactorySiteId = requireUuidV7(remoteFactorySite.siteId, 'Remote factory siteId')
         const remoteFactoryInitialize = await executeRequiredRuntimeCommand(
             api,
@@ -983,8 +1581,103 @@ test('@generator imports the product ZIP into a separately reset clean target', 
             { siteId: remoteFactorySiteId }
         )
         const remoteFactory = requireRecord(remoteFactoryInitialize.factory, 'Remote factory initialization result')
-        requireUuidV7(remoteFactory.factoryId, 'Remote factory factoryId')
+        const remoteFactoryId = requireUuidV7(remoteFactory.factoryId, 'Remote factory factoryId')
         expect(remoteFactory.siteId).toBe(remoteFactorySiteId)
+        const initialShipInventory = requireRecordArray(remoteFactorySnapshot.shipInventory, 'Initial remote-factory ship inventory')
+        const initialShipAlloy = requireNumber(
+            initialShipInventory.find((line) => line.itemCode === 'ALLOY')?.quantity ?? 0,
+            'Initial ship ALLOY quantity'
+        )
+        let remoteFactoryRevision = requireNumber(remoteFactory.revision, 'Remote factory initial revision')
+        const factoryEnqueue = await executeRequiredRuntimeCommand(
+            api,
+            importedMmoommId,
+            runtimeWidgetId,
+            'mmoomm.remote-factory.operate',
+            {
+                factoryId: remoteFactoryId,
+                expectedRevision: remoteFactoryRevision,
+                type: 'enqueue',
+                cycles: 1
+            }
+        )
+        const queuedFactory = requireRecord(factoryEnqueue.factory, 'Queued remote factory')
+        remoteFactoryRevision = requireNumber(queuedFactory.revision, 'Queued remote factory revision')
+        const factoryStart = await executeRequiredRuntimeCommand(api, importedMmoommId, runtimeWidgetId, 'mmoomm.remote-factory.operate', {
+            factoryId: remoteFactoryId,
+            expectedRevision: remoteFactoryRevision,
+            type: 'start'
+        })
+        const startedFactory = requireRecord(factoryStart.factory, 'Started remote factory')
+        remoteFactoryRevision = requireNumber(startedFactory.revision, 'Started remote factory revision')
+        let remoteFactoryCollectRevision = remoteFactoryRevision
+        await expect
+            .poll(
+                async () => {
+                    const snapshot = await executeRequiredRuntimeCommand(
+                        api,
+                        importedMmoommId,
+                        runtimeWidgetId,
+                        'mmoomm.remote-factory.snapshot'
+                    )
+                    const factories = requireRecordArray(snapshot.factories, 'Remote factory states')
+                    const current = factories.find((factory) => factory.factoryId === remoteFactoryId)
+                    if (current) {
+                        remoteFactoryCollectRevision = requireNumber(current.revision, 'Remote factory production revision')
+                    }
+                    return current ? requireNumber(current.outputBufferUnits, 'Remote factory output buffer') : 0
+                },
+                { timeout: 30_000, intervals: [250, 500, 1_000], message: `${primaryJourneyLabel}: the factory must produce one ALLOY` }
+            )
+            .toBeGreaterThanOrEqual(1)
+        const collectOperationId = generateUuidV7()
+        const factoryCollectPayload = {
+            factoryId: remoteFactoryId,
+            expectedRevision: remoteFactoryCollectRevision,
+            type: 'collect',
+            units: 1
+        }
+        const factoryCollect = await executeRequiredRuntimeCommand(
+            api,
+            importedMmoommId,
+            runtimeWidgetId,
+            'mmoomm.remote-factory.operate',
+            factoryCollectPayload,
+            collectOperationId
+        )
+        const factoryCollectReplay = await executeRequiredRuntimeCommand(
+            api,
+            importedMmoommId,
+            runtimeWidgetId,
+            'mmoomm.remote-factory.operate',
+            factoryCollectPayload,
+            collectOperationId
+        )
+        expect(factoryCollectReplay, `${primaryJourneyLabel}: repeated factory collection returns its original result`).toEqual(
+            factoryCollect
+        )
+        expect(
+            requireNumber(
+                requireRecord(factoryCollect.factory, 'Collected remote factory').outputBufferUnits,
+                'Output buffer after collection'
+            )
+        ).toBe(0)
+        const remoteFactoryAfterCollect = await executeRequiredRuntimeCommand(
+            api,
+            importedMmoommId,
+            runtimeWidgetId,
+            'mmoomm.remote-factory.snapshot'
+        )
+        const shipInventoryAfterCollect = requireRecordArray(
+            remoteFactoryAfterCollect.shipInventory,
+            'Ship inventory after factory collection'
+        )
+        expect(
+            requireNumber(
+                shipInventoryAfterCollect.find((line) => line.itemCode === 'ALLOY')?.quantity ?? 0,
+                'Ship ALLOY quantity after collection'
+            )
+        ).toBe(initialShipAlloy)
 
         const logisticsSnapshot = await executeRequiredRuntimeCommand(api, importedMmoommId, runtimeWidgetId, 'mmoomm.logistics.snapshot')
         expect(logisticsSnapshot.kind).toBe('snapshot')
@@ -992,15 +1685,17 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         const logisticsInventory = requireRecordArray(logisticsSnapshot.inventory, 'Logistics inventory')
         const logisticsCarrier = requireRecord(logisticsSnapshot.carrier, 'Logistics carrier')
         const logisticsCapacity = requireNumber(logisticsCarrier.capacityUnits, 'Logistics carrier capacity')
-        const logisticsDestination = logisticsDestinations[0]
-        const logisticsLine = logisticsInventory.find(
-            (line) =>
-                requireNumber(line.quantity, 'Logistics inventory quantity') >= 1 &&
-                requireNumber(line.capacityUnitsPerUnit, 'Logistics inventory capacityUnitsPerUnit') <= logisticsCapacity
+        const alloyLine = logisticsInventory.find((line) => line.itemId === 'ALLOY')
+        expect(requireNumber(alloyLine?.quantity ?? 0, 'Factory ALLOY in logistics source warehouse')).toBe(
+            initialLogisticsAlloyQuantity + 1
         )
-        if (!logisticsDestination || !logisticsLine)
-            throw new Error(`${primaryJourneyLabel}: no affordable logistics reservation is available`)
+        const logisticsDestination = logisticsDestinations[0]
         const logisticsOperationId = generateUuidV7()
+        if (!logisticsDestination) throw new Error(`${primaryJourneyLabel}: no logistics destination is available`)
+        const logisticsDestinationCode = requireString(logisticsDestination.code, 'Logistics destination code')
+        if (requireNumber(alloyLine?.capacityUnitsPerUnit ?? Number.POSITIVE_INFINITY, 'ALLOY capacity') > logisticsCapacity) {
+            throw new Error(`${primaryJourneyLabel}: factory ALLOY output exceeds the logistics carrier capacity`)
+        }
         const logisticsReserve = await executeRequiredRuntimeCommand(
             api,
             importedMmoommId,
@@ -1011,13 +1706,7 @@ test('@generator imports the product ZIP into a separately reset clean target', 
                 change: {
                     type: 'reserve',
                     destinationLocationId: requireUuidV7(logisticsDestination.locationId, 'Logistics destinationLocationId'),
-                    cargo: [
-                        {
-                            itemId: requireString(logisticsLine.itemId, 'Logistics itemId'),
-                            unitId: requireString(logisticsLine.unitId, 'Logistics unitId'),
-                            quantity: 1
-                        }
-                    ]
+                    cargo: [{ itemId: 'ALLOY', unitId: requireString(alloyLine?.unitId, 'ALLOY unit'), quantity: 1 }]
                 }
             },
             logisticsOperationId
@@ -1025,11 +1714,512 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         expect(logisticsReserve.kind).toBe('updated')
         expect(logisticsReserve.status).toBe('reserved')
         expect(logisticsReserve.shipmentId).toBe(logisticsOperationId)
-        const logisticsCancel = await executeRequiredRuntimeCommand(api, importedMmoommId, runtimeWidgetId, 'mmoomm.logistics.update', {
+        const logisticsShipmentId = requireUuidV7(logisticsReserve.shipmentId, 'Logistics shipmentId')
+        const logisticsDispatchOperationId = generateUuidV7()
+        const logisticsDispatchPayload = {
             expectedRevision: requireNumber(logisticsReserve.revision, 'Logistics reserve revision'),
-            change: { type: 'cancel', shipmentId: requireUuidV7(logisticsReserve.shipmentId, 'Logistics shipmentId') }
+            change: { type: 'dispatch', shipmentId: logisticsShipmentId }
+        }
+        const logisticsDispatchStartedAtMs = Date.now()
+        const logisticsDispatch = await executeRequiredRuntimeCommand(
+            api,
+            importedMmoommId,
+            runtimeWidgetId,
+            'mmoomm.logistics.update',
+            logisticsDispatchPayload,
+            logisticsDispatchOperationId
+        )
+        const logisticsDispatchCompletedAtMs = Date.now()
+        expect(logisticsDispatch.status).toBe('in_transit')
+        const transitDurationText = process.env.MMOOMM_LOGISTICS_TRANSIT_DURATION_MS
+        const transitDurationMs = transitDurationText === undefined ? 60_000 : Number(transitDurationText)
+        if (!Number.isSafeInteger(transitDurationMs) || transitDurationMs < 1_000) {
+            throw new Error('MMOOMM_LOGISTICS_TRANSIT_DURATION_MS must be at least 1000 for the primary logistics journey')
+        }
+        const currentUserBeforeTransitRestart = requireRecord(await getCurrentUser(api), 'Authenticated E2E user before transit restart')
+        const userBeforeTransitRestart = isRecord(currentUserBeforeTransitRestart.user)
+            ? currentUserBeforeTransitRestart.user
+            : currentUserBeforeTransitRestart
+        const logisticsOwnerId = requireString(userBeforeTransitRestart.id, 'Authenticated E2E logistics owner id').toLowerCase()
+        const persistedShipmentAfterDispatch = await readPersistedLogisticsShipment(
+            api,
+            importedMmoommId,
+            logisticsOwnerId,
+            logisticsShipmentId
+        )
+        const originalDeliveryAvailableAtMs = requireNumber(
+            persistedShipmentAfterDispatch.deliveryAvailableAtMs,
+            'Persisted logistics deliveryAvailableAtMs after dispatch'
+        )
+        expect(originalDeliveryAvailableAtMs).toBeGreaterThanOrEqual(logisticsDispatchStartedAtMs + transitDurationMs)
+        expect(originalDeliveryAvailableAtMs).toBeLessThanOrEqual(logisticsDispatchCompletedAtMs + transitDurationMs)
+        const logisticsDeliverPayload = {
+            expectedRevision: requireNumber(logisticsDispatch.revision, 'Logistics dispatch revision'),
+            change: { type: 'deliver', shipmentId: logisticsShipmentId }
+        }
+        const earlyLogisticsDelivery = await executeMmoommRuntimeCommand(api, {
+            applicationId: importedMmoommId,
+            widgetId: runtimeWidgetId,
+            commandName: 'mmoomm.logistics.update',
+            payload: logisticsDeliverPayload,
+            operationId: generateUuidV7()
         })
-        expect(logisticsCancel.status).toBe('cancelled')
+        expect(earlyLogisticsDelivery.status).toBe(409)
+        expect(earlyLogisticsDelivery.payload).toMatchObject({ code: 'RUNTIME_LOGISTICS_TRANSIT_NOT_COMPLETE' })
+        const logisticsAfterEarlyDeliveryAttempt = await executeRequiredRuntimeCommand(
+            api,
+            importedMmoommId,
+            runtimeWidgetId,
+            'mmoomm.logistics.snapshot'
+        )
+        expect(logisticsAfterEarlyDeliveryAttempt.revision).toBe(logisticsDispatch.revision)
+        expect(
+            requireRecordArray(logisticsAfterEarlyDeliveryAttempt.shipments, 'Logistics shipments after early delivery rejection')
+        ).toEqual(expect.arrayContaining([expect.objectContaining({ shipmentId: logisticsShipmentId, status: 'in_transit' })]))
+        const logisticsControlReleaseResponsePromise = page.waitForResponse((response) => {
+            const request = response.request()
+            return (
+                request.method() === 'POST' &&
+                new URL(request.url()).pathname === `/api/v1/applications/${importedMmoommId}/runtime/mmoomm/commands` &&
+                request.postData()?.includes('"commandName":"mmoomm.control.revoke"') === true
+            )
+        })
+        await gameUi.getByRole('button', { name: 'Release ship control', exact: true }).click()
+        const logisticsControlReleaseResponse = await logisticsControlReleaseResponsePromise
+        expect(logisticsControlReleaseResponse.status()).toBe(200)
+        await expect(gameUi.getByRole('button', { name: 'Take ship control', exact: true })).toBeEnabled()
+        const mmoommRuntimeUrlBeforeRestart = page.url()
+        await restartManagedBackendForE2E()
+        await page.reload({ waitUntil: 'domcontentloaded', timeout: 120_000 })
+        await expect(page, `${primaryJourneyLabel}: backend restart requires a fresh development session`).toHaveURL(/\/auth(?:[/?#]|$)/u)
+        // The development Express session store and generated session secret are process-local.
+        await loginThroughUi(page, primaryCredentials)
+        await page.goto(mmoommRuntimeUrlBeforeRestart, { waitUntil: 'domcontentloaded', timeout: 120_000 })
+        await disposeApiContext(api)
+        api = await createLoggedInApiContext(primaryCredentials)
+        await expect(runtime, `${primaryJourneyLabel}: imported runtime after in-transit backend restart`).toBeVisible({ timeout: 180_000 })
+        await expect(canvas, `${primaryJourneyLabel}: assigned ship after in-transit backend restart`).toHaveAttribute(
+            'data-local-ship-id-assigned',
+            'true',
+            { timeout: 180_000 }
+        )
+        await expect(gameUi.getByText(/^(?:Realtime connected|Realtime restored)$/u)).toBeVisible({ timeout: 180_000 })
+        await ensureMmoommShipControlLease(page, gameUi, `${primaryJourneyLabel}: after in-transit backend restart`)
+        const logisticsAfterBackendRestart = await executeRequiredRuntimeCommand(
+            api,
+            importedMmoommId,
+            runtimeWidgetId,
+            'mmoomm.logistics.snapshot'
+        )
+        const logisticsShipmentAfterBackendRestart = requireRecordArray(
+            logisticsAfterBackendRestart.shipments,
+            'Logistics shipments after in-transit backend restart'
+        ).find((shipment) => shipment.shipmentId === logisticsShipmentId)
+        expect(logisticsShipmentAfterBackendRestart).toMatchObject({ shipmentId: logisticsShipmentId, status: 'in_transit' })
+        const persistedShipmentAfterRestart = await readPersistedLogisticsShipment(
+            api,
+            importedMmoommId,
+            logisticsOwnerId,
+            logisticsShipmentId
+        )
+        expect(persistedShipmentAfterRestart.deliveryAvailableAtMs).toBe(originalDeliveryAvailableAtMs)
+        expect(Date.now()).toBeLessThan(logisticsDispatchStartedAtMs + transitDurationMs)
+        const earlyLogisticsDeliveryAfterRestart = await executeMmoommRuntimeCommand(api, {
+            applicationId: importedMmoommId,
+            widgetId: runtimeWidgetId,
+            commandName: 'mmoomm.logistics.update',
+            payload: logisticsDeliverPayload,
+            operationId: generateUuidV7()
+        })
+        expect(earlyLogisticsDeliveryAfterRestart.status).toBe(409)
+        expect(earlyLogisticsDeliveryAfterRestart.payload).toMatchObject({ code: 'RUNTIME_LOGISTICS_TRANSIT_NOT_COMPLETE' })
+        const remainingTransitMs = Math.max(0, logisticsDispatchCompletedAtMs + transitDurationMs + 100 - Date.now())
+        if (remainingTransitMs > 0) await page.waitForTimeout(remainingTransitMs)
+        const logisticsDeliverOperationId = generateUuidV7()
+        const logisticsDeliver = await executeRequiredRuntimeCommand(
+            api,
+            importedMmoommId,
+            runtimeWidgetId,
+            'mmoomm.logistics.update',
+            logisticsDeliverPayload,
+            logisticsDeliverOperationId
+        )
+        expect(logisticsDeliver.status).toBe('delivered')
+        await expect(
+            executeRequiredRuntimeCommand(
+                api,
+                importedMmoommId,
+                runtimeWidgetId,
+                'mmoomm.logistics.update',
+                logisticsDeliverPayload,
+                logisticsDeliverOperationId
+            )
+        ).resolves.toEqual(logisticsDeliver)
+        const logisticsReloadLeaseReleaseResponsePromise = page.waitForResponse((response) => {
+            const request = response.request()
+            return (
+                request.method() === 'POST' &&
+                new URL(request.url()).pathname === `/api/v1/applications/${importedMmoommId}/runtime/mmoomm/commands` &&
+                request.postData()?.includes('"commandName":"mmoomm.control.revoke"') === true
+            )
+        })
+        await releaseMmoommShipControlLease(page, gameUi, `${primaryJourneyLabel}: before logistics page reload`)
+        const logisticsReloadLeaseReleaseResponse = await logisticsReloadLeaseReleaseResponsePromise
+        expect(logisticsReloadLeaseReleaseResponse.status()).toBe(200)
+        expect(await logisticsReloadLeaseReleaseResponse.json()).toMatchObject({
+            contractVersion: 1,
+            status: 'completed',
+            result: { controllerId: null, leaseExpiresAtMs: null }
+        })
+        await page.reload({ waitUntil: 'domcontentloaded', timeout: 120_000 })
+        await expect(runtime, `${primaryJourneyLabel}: imported runtime after logistics page reload`).toBeVisible({ timeout: 180_000 })
+        await expect(canvas, `${primaryJourneyLabel}: assigned ship after logistics page reload`).toHaveAttribute(
+            'data-local-ship-id-assigned',
+            'true',
+            { timeout: 180_000 }
+        )
+        await expect(gameUi.getByText(/^(?:Realtime connected|Realtime restored)$/u)).toBeVisible({ timeout: 180_000 })
+        await ensureMmoommShipControlLease(page, gameUi, `${primaryJourneyLabel}: after logistics page reload`)
+        const logisticsAfterRuntimeReload = await executeRequiredRuntimeCommand(
+            api,
+            importedMmoommId,
+            runtimeWidgetId,
+            'mmoomm.logistics.snapshot'
+        )
+        const durableLogisticsShipment = requireRecordArray(
+            logisticsAfterRuntimeReload.shipments,
+            'Logistics shipments after runtime reload'
+        ).find((shipment) => shipment.shipmentId === logisticsShipmentId)
+        expect(durableLogisticsShipment).toMatchObject({ shipmentId: logisticsShipmentId, status: 'delivered' })
+        expect(durableLogisticsShipment?.destinationName).toEqual(logisticsDestination.name)
+        expect(durableLogisticsShipment?.cargo).toEqual(expect.arrayContaining([expect.objectContaining({ itemId: 'ALLOY', quantity: 1 })]))
+        const currentUser = requireRecord(await getCurrentUser(api), 'Authenticated E2E user')
+        const authenticatedUser = isRecord(currentUser.user) ? currentUser.user : currentUser
+        const actorId = requireString(authenticatedUser.id, 'Authenticated E2E user id').toLowerCase()
+        expect(actorId).toBe(logisticsOwnerId)
+        const logisticsCancellationOperationIds: string[] = []
+        const cancelLogisticsShipmentThroughPanel = async (): Promise<Record<string, unknown>> => {
+            const logisticsToggle = gameUi.locator('[data-mmoomm-window-toggle="logistics"]')
+            if ((await logisticsToggle.getAttribute('aria-pressed')) !== 'true') await logisticsToggle.click()
+            const logisticsWindow = gameUi.locator('[data-mmoomm-window="logistics"]')
+            await expect(logisticsWindow, `${primaryJourneyLabel}: logistics window`).toBeVisible()
+            await logisticsWindow.locator('[data-logistics-action="refresh"]').click()
+            const cancelButton = logisticsWindow.getByRole('button', { name: 'Cancel shipment', exact: true })
+            await expect(cancelButton, `${primaryJourneyLabel}: one active shipment can be cancelled`).toHaveCount(1)
+            const cancellationResponsePromise = page.waitForResponse((response) => {
+                const request = response.request()
+                if (
+                    request.method() !== 'POST' ||
+                    new URL(request.url()).pathname !== `/api/v1/applications/${importedMmoommId}/runtime/mmoomm/commands`
+                ) {
+                    return false
+                }
+                try {
+                    const body = request.postDataJSON()
+                    return (
+                        isRecord(body) &&
+                        body.commandName === 'mmoomm.logistics.update' &&
+                        isRecord(body.payload) &&
+                        isRecord(body.payload.change) &&
+                        body.payload.change.type === 'cancel'
+                    )
+                } catch {
+                    return false
+                }
+            })
+            await cancelButton.click()
+            const cancellationResponse = await cancellationResponsePromise
+            expect(cancellationResponse.status()).toBe(200)
+            const requestBody = requireRecord(cancellationResponse.request().postDataJSON(), 'Logistics cancellation request')
+            expect(requestBody.commandName).toBe('mmoomm.logistics.update')
+            const operationId = requireUuidV7(requestBody.operationId, 'Logistics cancellation operation id')
+            const payload = requireRecord(requestBody.payload, 'Logistics cancellation payload')
+            const responsePayload = requireRecord(await cancellationResponse.json(), 'Logistics cancellation response')
+            const cancellationResult = requireCommandResult(
+                { operationId, status: cancellationResponse.status(), payload: responsePayload },
+                'PCUI logistics cancellation'
+            )
+            const cancellationReplay = await executeRequiredRuntimeCommand(
+                api,
+                importedMmoommId,
+                runtimeWidgetId,
+                'mmoomm.logistics.update',
+                payload,
+                operationId
+            )
+            expect(cancellationReplay).toEqual(cancellationResult)
+            await expect(logisticsWindow.getByText('Status: Cancelled', { exact: true }).first()).toBeVisible()
+            logisticsCancellationOperationIds.push(operationId)
+            return cancellationResult
+        }
+        const logisticsBeforeCancellation = await executeRequiredRuntimeCommand(
+            api,
+            importedMmoommId,
+            runtimeWidgetId,
+            'mmoomm.logistics.snapshot'
+        )
+        const availableCancellationCargo = requireRecordArray(
+            logisticsBeforeCancellation.inventory,
+            'Logistics inventory before cancellation'
+        ).find((line) => line.itemId === 'ORE' && requireNumber(line.quantity, 'Available ORE quantity') >= 1)
+        if (!availableCancellationCargo) throw new Error(`${primaryJourneyLabel}: a unit of ORE is required for cancellation proof`)
+        const cancellationCargo = [
+            {
+                itemId: 'ORE',
+                unitId: requireString(availableCancellationCargo.unitId, 'ORE unit for cancellation proof'),
+                quantity: 1
+            }
+        ]
+        const reservedCancellationShipmentId = generateUuidV7()
+        const reservedCancellation = await executeRequiredRuntimeCommand(
+            api,
+            importedMmoommId,
+            runtimeWidgetId,
+            'mmoomm.logistics.update',
+            {
+                expectedRevision: requireNumber(logisticsBeforeCancellation.revision, 'Logistics cancellation reserve revision'),
+                change: {
+                    type: 'reserve',
+                    destinationLocationId: requireUuidV7(logisticsDestination.locationId, 'Logistics cancellation destination'),
+                    cargo: cancellationCargo
+                }
+            },
+            reservedCancellationShipmentId
+        )
+        expect(reservedCancellation).toMatchObject({ status: 'reserved', shipmentId: reservedCancellationShipmentId })
+        await cancelLogisticsShipmentThroughPanel()
+        const logisticsAfterReservedCancellation = await executeRequiredRuntimeCommand(
+            api,
+            importedMmoommId,
+            runtimeWidgetId,
+            'mmoomm.logistics.snapshot'
+        )
+        expect(
+            requireRecordArray(logisticsAfterReservedCancellation.shipments, 'Logistics shipments after reserved cancellation').find(
+                (shipment) => shipment.shipmentId === reservedCancellationShipmentId
+            )
+        ).toMatchObject({ status: 'cancelled' })
+        const transitCancellationShipmentId = generateUuidV7()
+        const transitCancellationReserve = await executeRequiredRuntimeCommand(
+            api,
+            importedMmoommId,
+            runtimeWidgetId,
+            'mmoomm.logistics.update',
+            {
+                expectedRevision: requireNumber(
+                    logisticsAfterReservedCancellation.revision,
+                    'Logistics in-transit cancellation reserve revision'
+                ),
+                change: {
+                    type: 'reserve',
+                    destinationLocationId: requireUuidV7(logisticsDestination.locationId, 'Logistics in-transit cancellation destination'),
+                    cargo: cancellationCargo
+                }
+            },
+            transitCancellationShipmentId
+        )
+        const transitCancellationDispatch = await executeRequiredRuntimeCommand(
+            api,
+            importedMmoommId,
+            runtimeWidgetId,
+            'mmoomm.logistics.update',
+            {
+                expectedRevision: requireNumber(transitCancellationReserve.revision, 'Logistics in-transit cancellation reserve revision'),
+                change: { type: 'dispatch', shipmentId: transitCancellationShipmentId }
+            },
+            generateUuidV7()
+        )
+        expect(transitCancellationDispatch.status).toBe('in_transit')
+        const inTransitCancellation = await cancelLogisticsShipmentThroughPanel()
+        expect(inTransitCancellation).toMatchObject({ status: 'cancelled', shipmentId: transitCancellationShipmentId })
+        const logisticsAfterTransitCancellation = await executeRequiredRuntimeCommand(
+            api,
+            importedMmoommId,
+            runtimeWidgetId,
+            'mmoomm.logistics.snapshot'
+        )
+        expect(
+            requireRecordArray(logisticsAfterTransitCancellation.shipments, 'Logistics shipments after in-transit cancellation').find(
+                (shipment) => shipment.shipmentId === transitCancellationShipmentId
+            )
+        ).toMatchObject({ status: 'cancelled' })
+        const [factoryOutputFacts, shipmentTransferFacts] = await Promise.all([
+            readInventoryLedgerFactsBySourceRows(api, importedMmoommId, [collectOperationId]),
+            readInventoryLedgerFactsBySourceRows(api, importedMmoommId, [logisticsShipmentId])
+        ])
+        expect(factoryOutputFacts).toEqual([
+            expect.objectContaining({
+                ownerKey: `warehouse:${actorId}`,
+                stationCode: expect.stringMatching(/^WH:/u),
+                itemCode: 'ALLOY',
+                quantity: 1,
+                sourceRowId: collectOperationId,
+                sourceLineId: `remote-factory:${remoteFactoryId}:ALLOY`
+            })
+        ])
+        expect(shipmentTransferFacts).toHaveLength(2)
+        expect(shipmentTransferFacts).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    ownerKey: `warehouse:${actorId}`,
+                    itemCode: 'ALLOY',
+                    quantity: -1,
+                    sourceRowId: logisticsShipmentId,
+                    sourceLineId: 'warehouse-transfer:source:ALLOY'
+                }),
+                expect.objectContaining({
+                    ownerKey: `warehouse:${actorId}`,
+                    stationCode: `WH:${logisticsDestinationCode}`,
+                    itemCode: 'ALLOY',
+                    quantity: 1,
+                    sourceRowId: logisticsShipmentId,
+                    sourceLineId: 'warehouse-transfer:destination:ALLOY'
+                })
+            ])
+        )
+        const factoryOutputFact = factoryOutputFacts[0]
+        const shipmentSourceDebit = shipmentTransferFacts.find((fact) => fact.sourceLineId === 'warehouse-transfer:source:ALLOY')
+        const shipmentDestinationCredit = shipmentTransferFacts.find((fact) => fact.sourceLineId === 'warehouse-transfer:destination:ALLOY')
+        expect(shipmentSourceDebit?.stationCode).toBe(factoryOutputFact?.stationCode)
+        expect(shipmentDestinationCredit?.stationCode).toBe(`WH:${logisticsDestinationCode}`)
+        expect(shipmentSourceDebit?.stationCode).not.toBe(shipmentDestinationCredit?.stationCode)
+        const logisticsDurability = await withE2eDatabaseClient(async (client) => {
+            const result = await client.query<{
+                receiptCount: number
+                outboxCount: number
+                factoryCollectReceiptCount: number
+                factoryCollectOutboxCount: number
+                cancellationReceiptCount: number
+                cancellationOutboxCount: number
+            }>(
+                `SELECT
+                    (SELECT COUNT(*)::int FROM applications.obj_runtime_command_receipts WHERE operation_id = $1 AND application_id = $2 AND status = 'completed') AS "receiptCount",
+                    (SELECT COUNT(*)::int FROM applications.obj_runtime_command_outbox WHERE operation_id = $1 AND application_id = $2) AS "outboxCount",
+                    (SELECT COUNT(*)::int FROM applications.obj_runtime_command_receipts WHERE operation_id = $3 AND application_id = $2 AND status = 'completed') AS "factoryCollectReceiptCount",
+                    (SELECT COUNT(*)::int FROM applications.obj_runtime_command_outbox WHERE operation_id = $3 AND application_id = $2) AS "factoryCollectOutboxCount",
+                    (SELECT COUNT(*)::int FROM applications.obj_runtime_command_receipts WHERE operation_id = ANY($4::uuid[]) AND application_id = $2 AND status = 'completed') AS "cancellationReceiptCount",
+                    (SELECT COUNT(*)::int FROM applications.obj_runtime_command_outbox WHERE operation_id = ANY($4::uuid[]) AND application_id = $2) AS "cancellationOutboxCount"`,
+                [logisticsDeliverOperationId, importedMmoommId, collectOperationId, logisticsCancellationOperationIds]
+            )
+            return result.rows[0]
+        })
+        expect(logisticsDurability).toMatchObject({
+            receiptCount: 1,
+            outboxCount: 1,
+            factoryCollectReceiptCount: 1,
+            factoryCollectOutboxCount: 0,
+            cancellationReceiptCount: 2,
+            cancellationOutboxCount: 2
+        })
+        const logisticsProof = {
+            shipmentId: logisticsShipmentId,
+            transitDurationMs,
+            earlyDeliveryRejected: earlyLogisticsDelivery.payload?.code === 'RUNTIME_LOGISTICS_TRANSIT_NOT_COMPLETE',
+            statusAfterRuntimeReload: durableLogisticsShipment?.status,
+            destination: logisticsDestinationCode,
+            factoryOutputLedgerRows: factoryOutputFacts.length,
+            shipmentLedgerRows: shipmentTransferFacts.length,
+            factoryCollectReplayMatched: true,
+            sourceDebit: shipmentSourceDebit?.quantity,
+            destinationCredit: shipmentDestinationCredit?.quantity,
+            factoryOutputStationCode: factoryOutputFact?.stationCode,
+            shipmentSourceStationCode: shipmentSourceDebit?.stationCode,
+            shipmentDestinationStationCode: shipmentDestinationCredit?.stationCode,
+            receiptCount: logisticsDurability?.receiptCount,
+            outboxEventCount: logisticsDurability?.outboxCount,
+            factoryCollectReceiptCount: logisticsDurability?.factoryCollectReceiptCount,
+            factoryCollectOutboxCount: logisticsDurability?.factoryCollectOutboxCount,
+            cancellationReceiptCount: logisticsDurability?.cancellationReceiptCount,
+            cancellationOutboxCount: logisticsDurability?.cancellationOutboxCount,
+            reservedCancellationReplayMatched: true,
+            inTransitCancellationReplayMatched: true,
+            deliveryDeadlineSurvivedBackendRestart: true,
+            earlyDeliveryRejectedAfterRestart: earlyLogisticsDeliveryAfterRestart.payload?.code === 'RUNTIME_LOGISTICS_TRANSIT_NOT_COMPLETE'
+        }
+
+        const productionDurationRemainderMs = Math.max(0, 60_000 - (Date.now() - productionRunStartedAt))
+        if (productionDurationRemainderMs > 0) await page.waitForTimeout(productionDurationRemainderMs + 100)
+        await expect(productionWindow.getByRole('button', { name: 'Complete job', exact: true })).toBeVisible({ timeout: 60_000 })
+        const productionCompleteRequestPromise = page.waitForRequest(
+            (request) =>
+                request.method() === 'POST' &&
+                new URL(request.url()).pathname === `/api/v1/applications/${importedMmoommId}/runtime/mmoomm/commands` &&
+                request.postData()?.includes('"commandName":"mmoomm.production.complete"') === true,
+            { timeout: 60_000 }
+        )
+        await productionWindow.getByRole('button', { name: 'Complete job', exact: true }).click()
+        const productionCompleteRequest = await productionCompleteRequestPromise
+        const productionCompleteBody = requireRecord(productionCompleteRequest.postDataJSON(), 'Production complete request')
+        expect(requireRecord(productionCompleteBody.payload, 'Production complete payload').jobId).toBe(productionRunJobId)
+        await expect(productionJobStatus).toHaveText('Completed', { timeout: 60_000 })
+
+        const productionRuntimeResponse = await apiGet(
+            api,
+            `/api/v1/applications/${importedMmoommId}/runtime?objectCollectionCodename=ProductionState&limit=100&offset=0&locale=en`
+        )
+        expect(productionRuntimeResponse.ok, 'Completed production state must be readable from the imported runtime').toBe(true)
+        const productionRuntimePayload = requireRecord(await productionRuntimeResponse.json(), 'Production runtime response')
+        const productionSection = requireRecord(productionRuntimePayload.section, 'Production runtime section')
+        const productionTableName = requireString(productionSection.tableName, 'Production runtime table name')
+        const productionStateJson = await withE2eDatabaseClient(async (client) => {
+            const applicationResult = await client.query<{ schemaName: string }>(
+                `SELECT schema_name AS "schemaName" FROM applications.obj_applications
+                 WHERE id = $1 AND _upl_deleted = false AND _app_deleted = false`,
+                [importedMmoommId]
+            )
+            const schemaName = requireString(applicationResult.rows[0]?.schemaName, 'Imported application schema name')
+            const schemaIdent = quoteE2eIdentifier(schemaName, 'Imported application schema')
+            const tableIdent = quoteE2eIdentifier(productionTableName, 'Production state table')
+            const productionStateObjectId = requireUuidV7(productionSection.id, 'Production state object id')
+            const componentResult = await client.query<{ columnName: string }>(
+                `SELECT column_name AS "columnName" FROM ${schemaIdent}._app_components
+                 WHERE object_id = $1
+                   AND parent_component_id IS NULL
+                   AND COALESCE(
+                       codename->'locales'->(codename->>'_primary')->>'content',
+                       codename->'locales'->'en'->>'content',
+                       codename #>> '{}',
+                       ''
+                   ) = $2
+                   AND _upl_deleted = false
+                   AND _app_deleted = false
+                 ORDER BY id ASC
+                 LIMIT 2`,
+                [productionStateObjectId, 'StateJson']
+            )
+            if (componentResult.rows.length !== 1) throw new Error('Production StateJson component metadata is unavailable')
+            const stateColumnName = componentResult.rows[0]?.columnName
+            const stateColumn = quoteE2eIdentifier(stateColumnName, 'Production StateJson column')
+            const stateResult = await client.query<{ stateJson: string }>(
+                `SELECT ${stateColumn}::text AS "stateJson" FROM ${schemaIdent}.${tableIdent}
+                 WHERE id = $1 AND _upl_deleted = false AND _app_deleted = false`,
+                [productionStateId]
+            )
+            if (stateResult.rows.length !== 1) throw new Error('Completed production state row is missing after runtime reload')
+            return stateResult.rows[0]?.stateJson
+        })
+        const persistedProductionState = requireRecord(
+            JSON.parse(requireString(productionStateJson, 'Persisted production state JSON')),
+            'Persisted production state'
+        )
+        const persistedProductionJobs = requireRecordArray(persistedProductionState.jobs, 'Persisted production jobs')
+        const persistedProductionJob = persistedProductionJobs.find((job) => job.jobId === productionRunJobId)
+        expect(persistedProductionJob).toMatchObject({
+            status: 'completed',
+            plan: {
+                steps: [
+                    { stepId: 'step-1', recipeId: 'smelt-ore', batches: 1, dependsOnStepIds: [] },
+                    { stepId: 'step-2', recipeId: 'smelt-ore', batches: 1, dependsOnStepIds: ['step-1'] }
+                ]
+            }
+        })
+        const productionAssumptionsVersion = requireNumber(
+            persistedProductionJob?.assumptionsVersion,
+            'Persisted production assumptions version'
+        )
+        expect(productionAssumptionsVersion).toBeGreaterThan(0)
+        const productionInventory = requireRecordArray(persistedProductionState.inventory, 'Persisted production inventory')
+        expect(productionInventory).toContainEqual(expect.objectContaining({ itemId: 'ALLOY', quantity: 2 }))
 
         const organizationName = `Imported QA ${targetRunSuffix}`
         const organizationCreate = await executeRequiredRuntimeCommand(
@@ -1860,6 +3050,65 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         await ensureMmoommShipControlLease(page, gameUi, `${primaryJourneyLabel}: return Sol control`)
         await expectMmoommShipControlLeaseActive(page, gameUi, `${primaryJourneyLabel}: return Sol control`)
 
+        const marketOrderProof = await runMmoommMarketOrderAcceptance({
+            page,
+            gameUi,
+            api,
+            applicationId: importedMmoommId,
+            widgetId: runtimeWidgetId,
+            organizationId,
+            organizationName,
+            label: `${primaryJourneyLabel}: imported market order book and organization treasury`,
+            captureOpenOrder: async () => {
+                await expectMmoommRuntimeNoTechnicalLeakage(gameUi, `${primaryJourneyLabel}: visible partial-fill order`)
+                await expectNoPageHorizontalOverflow(page, `${primaryJourneyLabel}: visible partial-fill order`)
+                const marketOrderScreenshot = await page.screenshot({ fullPage: true })
+                await writeSuiteRunArtifactFile(suiteRunId, targetArtifactNames.marketOrderbook, marketOrderScreenshot)
+                await testInfo.attach('mmoomm-market-orderbook-partial-fill.png', {
+                    body: marketOrderScreenshot,
+                    contentType: 'image/png'
+                })
+                const originalViewport = page.viewportSize()
+                if (!originalViewport) throw new Error('The market acceptance page has no browser viewport')
+                const activeOrderViewports = [
+                    { name: 'tablet', width: 768, height: 1024, artifact: targetArtifactNames.marketOrderbookActiveTablet },
+                    { name: 'mobile', width: 390, height: 844, artifact: targetArtifactNames.marketOrderbookActiveMobile }
+                ] as const
+                for (const viewport of activeOrderViewports) {
+                    await page.setViewportSize({ width: viewport.width, height: viewport.height })
+                    const activeOrderCard = gameUi.locator('[data-mmoomm-window="market"] .mmoomm-browser-ui__market-order')
+                    await expect(activeOrderCard, `${primaryJourneyLabel}: active order card at ${viewport.name}`).toBeVisible()
+                    await activeOrderCard.scrollIntoViewIfNeeded()
+                    await expect(activeOrderCard).toBeInViewport()
+                    const activeOrderBounds = await activeOrderCard.boundingBox()
+                    const activeOrderViewport = page.viewportSize()
+                    if (!activeOrderBounds || !activeOrderViewport) {
+                        throw new Error(`${primaryJourneyLabel}: active market order needs measurable viewport bounds`)
+                    }
+                    expect(activeOrderBounds.x).toBeGreaterThanOrEqual(0)
+                    expect(activeOrderBounds.y).toBeGreaterThanOrEqual(0)
+                    expect(activeOrderBounds.x + activeOrderBounds.width).toBeLessThanOrEqual(activeOrderViewport.width)
+                    expect(activeOrderBounds.y + activeOrderBounds.height).toBeLessThanOrEqual(activeOrderViewport.height)
+                    await expectNoPageHorizontalOverflow(page, `${primaryJourneyLabel}: active market order at ${viewport.name}`)
+                    const screenshot = await page.screenshot({ fullPage: false })
+                    await writeSuiteRunArtifactFile(suiteRunId, viewport.artifact, screenshot)
+                    await testInfo.attach(`mmoomm-market-orderbook-active-${viewport.name}.png`, {
+                        body: screenshot,
+                        contentType: 'image/png'
+                    })
+                }
+                await page.setViewportSize(originalViewport)
+            }
+        })
+        await expectMmoommRuntimeNoTechnicalLeakage(gameUi, `${primaryJourneyLabel}: market order book`)
+        await expectNoPageHorizontalOverflow(page, `${primaryJourneyLabel}: market order book`)
+        await testInfo.attach('mmoomm-market-orderbook-proof.json', {
+            body: Buffer.from(JSON.stringify(marketOrderProof, null, 2)),
+            contentType: 'application/json'
+        })
+        const marketToggleAfterProof = gameUi.locator('[data-mmoomm-window-toggle="market"]')
+        if ((await marketToggleAfterProof.getAttribute('aria-pressed')) === 'true') await marketToggleAfterProof.click()
+
         if (!secondaryCredentials) throw new Error('MMOOMM second client credentials were not created')
         const multiplayerTrace = await expectMmoommSecondClientAndReconnect(
             browser,
@@ -2018,11 +3267,12 @@ test('@generator imports the product ZIP into a separately reset clean target', 
                     await expect(runtime, `${label}: full-window PlayCanvas renderer`).toBeVisible({ timeout: 180_000 })
                     await expect(canvas, `${label}: visible canvas`).toBeVisible()
                     await expect(page.locator('html'), `${label}: selected locale`).toHaveAttribute('lang', locale)
+                    await expect(gameUi, `${label}: product interface`).toBeVisible({ timeout: 180_000 })
+                    await configureMmoommPreferences(locale, theme)
                     await expect(page.locator('.playcanvasApplicationRuntime'), `${label}: selected theme`).toHaveAttribute(
                         'data-theme',
                         theme
                     )
-                    await expect(gameUi, `${label}: product interface`).toBeVisible({ timeout: 180_000 })
                     await expect(canvas, `${label}: assigned ship remains available`).toHaveAttribute(
                         'data-local-ship-id-assigned',
                         'true',
@@ -2035,6 +3285,93 @@ test('@generator imports the product ZIP into a separately reset clean target', 
                     await page.keyboard.press('ArrowDown')
                     await expect(gameUi.getByRole('button', { name: gameControlsLabel, exact: true })).toBeFocused()
                     await expectNoPageHorizontalOverflow(page, label)
+
+                    const marketViewportName =
+                        viewport.name === 'desktop' && locale === 'en' && theme === 'light'
+                            ? 'desktop'
+                            : viewport.name === 'tablet' && locale === 'ru' && theme === 'dark'
+                            ? 'tablet'
+                            : viewport.name === 'mobile' && locale === 'ru' && theme === 'light'
+                            ? 'mobile'
+                            : null
+                    if (marketViewportName) {
+                        const marketToggle = gameUi.locator('[data-mmoomm-window-toggle="market"]')
+                        if ((await marketToggle.getAttribute('aria-pressed')) !== 'true') await marketToggle.click()
+                        const marketPanel = gameUi.locator('[data-mmoomm-market]')
+                        await expect(marketPanel, `${label}: responsive market window`).toBeVisible()
+                        await expect(marketPanel.getByRole('status').first()).toHaveText(
+                            locale === 'ru' ? 'Данные рынка актуальны.' : 'Market data is up to date.',
+                            { timeout: 60_000 }
+                        )
+                        await expect(marketPanel.getByRole('heading', { name: locale === 'ru' ? /^Рынок/u : /^Market/u })).toBeVisible()
+                        const marketQuantityInput = marketPanel.getByRole('textbox', {
+                            name: locale === 'ru' ? 'Количество' : 'Quantity',
+                            exact: true
+                        })
+                        const marketPriceInput = marketPanel.getByRole('textbox', {
+                            name: locale === 'ru' ? 'Цена за предмет' : 'Limit price per item',
+                            exact: true
+                        })
+                        await marketPriceInput.fill('0.001')
+                        await marketQuantityInput.fill('0')
+                        const invalidMarketQuantityMessage =
+                            locale === 'ru' ? 'Введите целое количество от 1 до 1 000 000.' : 'Enter a whole quantity from 1 to 1,000,000.'
+                        const marketOrderEntry = marketPanel
+                            .locator('section.mmoomm-browser-ui__panel')
+                            .filter({ hasText: locale === 'ru' ? 'Разместить заявку' : 'Place order' })
+                        await expect(marketOrderEntry, `${label}: order form panel`).toHaveCount(1)
+                        await expect(marketQuantityInput, `${label}: invalid quantity remains in the editable field`).toHaveValue('0')
+                        await expect(
+                            marketOrderEntry.locator('p.mmoomm-browser-ui__panel-summary'),
+                            `${label}: localized invalid quantity feedback`
+                        ).toHaveText(invalidMarketQuantityMessage)
+                        const marketPlaceButton = marketPanel.getByRole('button', {
+                            name: locale === 'ru' ? 'Разместить заявку' : 'Place order',
+                            exact: true
+                        })
+                        await expect(marketPlaceButton).toBeDisabled()
+                        await marketQuantityInput.fill('1')
+                        await marketPriceInput.fill('0.001')
+                        await expect(marketQuantityInput, `${label}: valid quantity is editable`).toHaveValue('1')
+                        await expect(marketPriceInput, `${label}: valid price is editable`).toHaveValue('0.001')
+                        await expect(marketPlaceButton).toBeEnabled()
+                        await marketPlaceButton.scrollIntoViewIfNeeded()
+                        await expect(marketQuantityInput).toBeInViewport()
+                        await expect(marketPriceInput).toBeInViewport()
+                        await expect(marketPlaceButton).toBeInViewport()
+                        const responsiveViewport = page.viewportSize()
+                        const responsiveControlBounds = await Promise.all([
+                            marketQuantityInput.boundingBox(),
+                            marketPriceInput.boundingBox(),
+                            marketPlaceButton.boundingBox()
+                        ])
+                        const visibleControlBounds = responsiveControlBounds.filter(
+                            (bounds): bounds is NonNullable<typeof bounds> => bounds !== null
+                        )
+                        if (!responsiveViewport || visibleControlBounds.length !== 3) {
+                            throw new Error(`${label}: market controls must have measurable viewport bounds`)
+                        }
+                        for (const bounds of visibleControlBounds) {
+                            expect(bounds.x).toBeGreaterThanOrEqual(0)
+                            expect(bounds.y).toBeGreaterThanOrEqual(0)
+                            expect(bounds.x + bounds.width).toBeLessThanOrEqual(responsiveViewport.width)
+                            expect(bounds.y + bounds.height).toBeLessThanOrEqual(responsiveViewport.height + 1)
+                        }
+                        await expectNoPageHorizontalOverflow(page, `${label}: responsive market`)
+                        const responsiveMarketScreenshot = await page.screenshot({ fullPage: false })
+                        const responsiveMarketArtifact =
+                            marketViewportName === 'desktop'
+                                ? targetArtifactNames.marketOrderbookDesktop
+                                : marketViewportName === 'tablet'
+                                ? targetArtifactNames.marketOrderbookTablet
+                                : targetArtifactNames.marketOrderbookMobile
+                        await writeSuiteRunArtifactFile(suiteRunId, responsiveMarketArtifact, responsiveMarketScreenshot)
+                        await testInfo.attach(responsiveMarketArtifact, {
+                            body: responsiveMarketScreenshot,
+                            contentType: 'image/png'
+                        })
+                        await marketToggle.click()
+                    }
 
                     if (viewport.name === 'tablet' && locale === 'ru' && theme === 'dark') {
                         const communicationsToggle = gameUi.locator('[data-mmoomm-window-toggle="communications"]')
@@ -2123,6 +3460,43 @@ test('@generator imports the product ZIP into a separately reset clean target', 
                             responsiveGeometry.windowBodyDoesNotNeedScrolling,
                             `${label}: composer must be visible without scrolling`
                         ).toBe(true)
+
+                        const productionToggle = gameUi.locator('[data-mmoomm-window-toggle="production"]')
+                        if ((await productionToggle.getAttribute('aria-pressed')) !== 'true') await productionToggle.click()
+                        await expect(productionWindow, `${label}: Russian production graph window`).toBeVisible()
+                        await expect(
+                            productionWindow
+                                .getByRole('region', { name: 'Цепочка производства', exact: true })
+                                .getByRole('heading', { name: 'Зависимости производства', exact: true })
+                        ).toBeVisible()
+                        if ((await productionNodes.count()) === 1) {
+                            await productionWindow.getByRole('button', { name: 'Добавить шаг', exact: true }).click()
+                            await expect(productionNodes).toHaveCount(2)
+                            await productionNodes.nth(1).click()
+                            await productionWindow.getByRole('button', { name: 'Рецепт 3', exact: true }).click()
+                            await productionWindow.getByRole('button', { name: 'Шаг 1', exact: true }).click()
+                            await expect(productionGraph.locator('.mmoomm-browser-ui__production-graph-edge')).toHaveCount(1)
+                        }
+                        await expect(productionNodes).toHaveCount(2)
+                        const maximizeRussianProduction = productionWindow.locator('[data-mmoomm-window-action="maximize"]')
+                        await maximizeRussianProduction.click()
+                        await expect(productionWindow).toHaveClass(/mmoomm-browser-ui__window--maximized/u)
+                        await productionNodes.nth(1).scrollIntoViewIfNeeded()
+                        await expect(productionNodes.first()).toBeInViewport()
+                        await expect(productionNodes.nth(1)).toBeInViewport()
+                        await expectNoPageHorizontalOverflow(page, `${label}: Russian production graph`)
+                        const productionGraphRussianScreenshot = await page.screenshot({ fullPage: false })
+                        await writeSuiteRunArtifactFile(
+                            suiteRunId,
+                            targetArtifactNames.productionGraphRussian,
+                            productionGraphRussianScreenshot
+                        )
+                        await testInfo.attach(targetArtifactNames.productionGraphRussian, {
+                            body: productionGraphRussianScreenshot,
+                            contentType: 'image/png'
+                        })
+                        await maximizeRussianProduction.click()
+                        await productionToggle.click()
                     }
 
                     const shouldCapture =
@@ -2168,9 +3542,19 @@ test('@generator imports the product ZIP into a separately reset clean target', 
                     },
                     mmoommApplicationId: importedMmoommId,
                     ringoApplicationId: importedRingoId,
+                    selectedRuntimeDataTransfer: preferenceImportReceiptEvidence,
                     sharedConversationMessages: 2,
                     sharedConversationAttachments: 1,
                     idempotentStructurePlacement: structurePlacementPersistence,
+                    productionGraph: {
+                        stepCount: savedProductionSteps.length,
+                        dependencyEdgeCount: 1,
+                        assumptionsVersion: productionAssumptionsVersion,
+                        statusAfterRuntimeReload: 'completed',
+                        deliveredInventory: productionInventory
+                    },
+                    logistics: logisticsProof,
+                    marketOrderBook: marketOrderProof,
                     missionSystemEvent: {
                         type: missionSystemEventProof?.event.type,
                         locale: 'en',
@@ -2188,11 +3572,20 @@ test('@generator imports the product ZIP into a separately reset clean target', 
                     },
                     screenshots: [
                         targetArtifactNames.importSuccess,
+                        targetArtifactNames.dataTransferPreview,
                         targetArtifactNames.ringoStandalone,
                         targetArtifactNames.missionEvent,
                         targetArtifactNames.organizationEvent,
                         targetArtifactNames.mmoommRuntime,
                         targetArtifactNames.ringoRoundtrip,
+                        targetArtifactNames.marketOrderbook,
+                        targetArtifactNames.marketOrderbookActiveTablet,
+                        targetArtifactNames.marketOrderbookActiveMobile,
+                        targetArtifactNames.marketOrderbookDesktop,
+                        targetArtifactNames.marketOrderbookTablet,
+                        targetArtifactNames.marketOrderbookMobile,
+                        targetArtifactNames.productionGraph,
+                        targetArtifactNames.productionGraphRussian,
                         ...runtimeVariantScreenshots
                     ]
                 },

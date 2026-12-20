@@ -33,6 +33,8 @@ import { executeMmoommLogisticsCommand, logisticsPayloadSchemas } from './runtim
 import { executeMmoommPilotSkillsCommand, pilotSkillsPayloadSchemas } from './runtimeMmoommPilotSkillsCommandService'
 import { executeMmoommShipIntegrityCommand, loadMmoommShipIntegrityRuntimeSnapshot } from './runtimeMmoommShipIntegrityCommandService'
 import { shipIntegrityPayloadSchemas } from './runtimeMmoommShipIntegrityContract'
+import { marketOrderPayloadSchemas } from './runtimeMmoommMarketOrderCommandContract'
+import { executeMmoommMarketOrderCommand } from './runtimeMmoommMarketOrderCommandService'
 import { executeMmoommStructurePlacementCommand, structurePlacementPayloadSchemas } from './runtimeMmoommStructurePlacementCommandService'
 import { organizationPayloadSchemas, type MmoommOrganizationPolicyBridge } from './runtimeMmoommOrganizationCommandContract'
 import {
@@ -119,7 +121,8 @@ const payloadSchemas = {
     ...logisticsPayloadSchemas,
     ...pilotSkillsPayloadSchemas,
     ...structurePlacementPayloadSchemas,
-    ...shipIntegrityPayloadSchemas
+    ...shipIntegrityPayloadSchemas,
+    ...marketOrderPayloadSchemas
 } satisfies Record<MmoommRuntimeCommandName, z.ZodType<PlainRecord>>
 
 export const parseMmoommRuntimeCommandPayload = (commandName: MmoommRuntimeCommandName, input: unknown): PlainRecord => {
@@ -257,6 +260,16 @@ export const executeMmoommRuntimeCommand = async (params: {
     }
     const nowMs = params.nowMs ?? Date.now()
     if (!Number.isSafeInteger(nowMs) || nowMs < 0) throw new UpdateFailure(500, { error: 'Runtime clock is unavailable' })
+    if (params.command.commandName.startsWith('mmoomm.market.')) {
+        return executeMmoommMarketOrderCommand({
+            executor: params.executor,
+            context: params.context,
+            policy: params.policy,
+            command: params.command,
+            payload: params.payload,
+            nowMs
+        })
+    }
     if (params.command.commandName.startsWith('mmoomm.organization.')) {
         return executeMmoommOrganizationCommand({
             executor: params.executor,
@@ -301,6 +314,7 @@ export const executeMmoommRuntimeCommand = async (params: {
         if (params.command.commandName.startsWith('mmoomm.logistics.')) {
             return await executeMmoommLogisticsCommand({
                 store,
+                executor: params.executor,
                 policy: params.policy,
                 context: params.context,
                 command: params.command,

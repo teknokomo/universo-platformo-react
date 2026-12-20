@@ -23,16 +23,21 @@ Never install a similarly named package expecting this tool.
 ## Prerequisites
 
 -   Node.js `>=22.12.0` (already required by this repository).
+-   Node.js `<26` for this OntoIndex release.
 -   The `git` command line tool.
--   On Linux, `python3`, `make`, and a C++ compiler for native parser builds.
+-   On Linux, `glibc >=2.34` for the native addon; this release was qualified on Linux x86-64.
 
 ## Install
 
 Install the pinned release per developer. It is an external tool, so it is not
-added to the repository dependencies.
+added to the repository dependencies. This release's Windows and macOS builds
+were not qualified.
 
 ```bash
-pnpm add -g https://github.com/ontograph/ontoindex/releases/download/v2.0.10/ontoindex-2.0.10.tgz
+curl --fail --location --remote-name https://github.com/ontograph/ontoindex/releases/download/github-release/3.2.3/ontoindex-3.2.3.tgz
+curl --fail --location --remote-name https://github.com/ontograph/ontoindex/releases/download/github-release/3.2.3/SHA256SUMS
+sha256sum --check SHA256SUMS
+npm install --global ./ontoindex-3.2.3.tgz
 ontoindex --version
 ```
 
