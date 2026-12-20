@@ -9,11 +9,11 @@ description: Record the ownership, trust boundaries, and accepted revision evide
 
 ## Source revision matrix
 
-| Repository                | Current revision                                       | Status and evidence                                                                                                                                                     |
-| ------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Platformo React           | Base commit `4a56b729936ed75575feb1d327a23e49ed9fa831` | The local integration worktree contains uncommitted changes. The `mmoomm-pa8-20261220-04` clean-target journey passed; this worktree is not yet the published revision. |
-| MMOOMM PlayCanvas         | `a1e60e8e12cef363055074842978a495dd413814`             | Clean immutable product revision; build/typecheck and the `mmoomm-pa8-20261220-04` multiplayer/runtime journey passed.                                                  |
-| Platformo React Contracts | `6669775eef1474c8ce5ad3aa66b1a2c4d492012b`             | Published suite data-transfer contract; Platformo pins this exact SHA in its consumers and lockfile.                                                                    |
+| Repository                | Current revision                           | Status and evidence                                                                                                                                                                   |
+| ------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Platformo React           | `2251b9c332a92dbe7a565313fac6190fd096ff62` | Contains the exact MMOOMM product pin and the embedded Ringo participant assertion. The `mmoomm-pa8-20261220-06` clean-target journey passed 2/2; PR #947 remains open as a draft.    |
+| MMOOMM PlayCanvas         | `ef4fa2589c2682c4aca457442867f4d5f5ef1320` | Clean immutable product revision with the external-auth UUID participant fix; build/typecheck and the `mmoomm-pa8-20261220-06` runtime journey passed. PR #7 remains open as a draft. |
+| Platformo React Contracts | `6669775eef1474c8ce5ad3aa66b1a2c4d492012b` | Published suite data-transfer contract; Platformo pins this exact SHA in its consumers and lockfile.                                                                                  |
 
 A source commit, trusted product inventory, browser adapter digest, browser-UI digest, archive checksum, and schema fingerprint identify different artifacts. The final archive must be rebuilt after publishing the implementation revisions.
 
@@ -43,13 +43,13 @@ Game-domain records use the generic Object/Ledger stores rather than duplicate M
 
 Authenticated runtime commands carry strict UUID v7 operation IDs and are scoped to the application, workspace, actor, active ship, and product policy resolved by the host. Domain mutations, receipts, and optional outbox events share the request transaction. The bounded outbox validates events and delivers only to the authorized room; offline delivery is deferred. The room checks persisted versions and lease fencing for every movement intent.
 
-The `mmoomm-pa8-20261220-04` clean-target journey verified two authenticated clients, authoritative shared movement, control-lease fencing, actor-private state isolation, reconnect with lease continuity, and idempotent command replay with exactly one receipt and one delivered outbox event. The same run exercised logistics delivery across a backend process replacement. It did not simulate a process crash and room reconstruction.
+The `mmoomm-pa8-20261220-06` clean-target journey verified two authenticated clients, authoritative shared movement, control-lease fencing, actor-private state isolation, reconnect with lease continuity, and idempotent command replay with exactly one receipt and one delivered outbox event. The same run exercised logistics delivery across a backend process replacement. It did not simulate a process crash and room reconstruction.
 
 ## Full-window PlayCanvas renderer
 
 Platformo owns the existing authenticated React route, renderer lifecycle, canvas, host context, and narrow DOM slots. `@universo-react/apps-template-playcanvas` does not create a second React root, authentication provider, game server, or product runtime. MMOOMM supplies an independent PCUI DOM artifact without React or ReactDOM; the host verifies its trusted descriptor and exact SHA-256 before import.
 
-The generic PlayCanvas widget in `apps-template-mui` remains a bounded MUI dashboard widget. MMOOMM uses the dedicated full-window renderer. The captured `mmoomm-pa8-20261220-04` browser journey confirmed the full-window runtime, PCUI controls, and absence of the retired MUI-embedded MMOOMM surface. See [MMOOMM PlayCanvas Application Runtime](../platform/mmoomm-playcanvas-application-runtime.md).
+The generic PlayCanvas widget in `apps-template-mui` remains a bounded MUI dashboard widget. MMOOMM uses the dedicated full-window renderer. The captured `mmoomm-pa8-20261220-06` browser journey confirmed the full-window runtime, PCUI controls, and absence of the retired MUI-embedded MMOOMM surface. See [MMOOMM PlayCanvas Application Runtime](../platform/mmoomm-playcanvas-application-runtime.md).
 
 ## Version axes and current integration evidence
 
@@ -63,7 +63,7 @@ The generic PlayCanvas widget in `apps-template-mui` remains a bounded MUI dashb
 | PCUI                    | `6.1.4`       | Product UI uses the DOM component API and does not bundle another React runtime.             |
 | Suite archive boundary  | Separate      | Archive format and integrity manifest are independent from metahub schema/template versions. |
 
-Candidate `mmoomm-pa8-20261220-04/suite-export.zip` is 738,696 bytes with SHA-256 `19aee8e203ec45132df7304536dd59b42509c1056342a26949a59f58499bcd5e`. It contains 24 applications, 24 metahubs, and one bounded allowlisted MMOOMM preference dataset. The clean-target import and primary gameplay/multiplayer Playwright journey passed 2/2. This candidate was generated from the local Platformo worktree and clean pinned MMOOMM revision; regenerate and validate after publishing the Platformo implementation revisions.
+Candidate `mmoomm-pa8-20261220-06/suite-export.zip` is 732,773 bytes with SHA-256 `579d44d92c881052bcf8592bb6c2015c9310a5819f39759fb8a7c7beb076f88a`. It contains 24 applications, 24 metahubs, and one bounded allowlisted MMOOMM preference dataset. The generator passed 2/2 in 24.1 minutes and the clean-target import passed 2/2 in 8.7 minutes. The run verified standalone and embedded Ringo, external-auth participant rendering, gameplay and multiplayer controls, reconnect, responsive/keyboard behavior, and idempotent receipt/outbox behavior. The candidate was generated from Platformo commit `2251b9c332a92dbe7a565313fac6190fd096ff62` and pinned MMOOMM revision `ef4fa2589c2682c4aca457442867f4d5f5ef1320`; the open draft PRs still need merging before the release ZIP is regenerated from `main`.
 
 ## Import identity and trust
 
@@ -73,6 +73,6 @@ Preserve an archived UUID only when it is collision-free in the target. Otherwis
 
 ## Acceptance and remaining release gate
 
-The `mmoomm-pa8-20261220-04` clean-target gate imported the suite through `inspect -> preview -> explicit apply`, verified the 24-application/24-metahub graph, durable restore maps, trusted PlayCanvas restore, selected preference data and import replay, and exercised standalone and embedded Ringo, gameplay, two-user movement/control, reconnect, and idempotent receipt/outbox behavior.
+The `mmoomm-pa8-20261220-06` clean-target gate imported the suite through `inspect -> preview -> explicit apply`, verified the 24-application/24-metahub graph, durable restore maps, trusted PlayCanvas restore, selected preference data and import replay, and exercised standalone and embedded Ringo, gameplay, two-user movement/control, reconnect, and idempotent receipt/outbox behavior.
 
 Final publication of the scoped implementation commits, regeneration of the suite ZIP from published revisions, independent archive inventory/hash validation, and a short clean-target smoke remain open. No hosted data is reset; only the disposable local E2E database is cleared. See [Suite Archive Import](../platform/suite-archive-import.md) for the import steps.

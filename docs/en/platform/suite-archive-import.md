@@ -4,7 +4,7 @@ description: Inspect, preview, and explicitly apply a validated ZIP suite archiv
 
 # Suite Archive Import
 
-> **Acceptance status:** Fresh archive `mmoomm-pa8-20261220-04/suite-export.zip` (738,696 bytes; SHA-256 `19aee8e203ec45132df7304536dd59b42509c1056342a26949a59f58499bcd5e`) passed the clean-target Playwright journey on 2026-12-20. The run imported 24 applications and 24 metahubs, applied one allowlisted runtime-data record, and passed the primary imported MMOOMM/Ringo scenarios. The archive was generated from a pinned, clean MMOOMM source revision and the local Platformo worktree; final PR publication and regeneration from the merged Platformo revision remain pending.
+> **Acceptance status:** Fresh archive `mmoomm-pa8-20261220-06/suite-export.zip` (732,773 bytes; SHA-256 `579d44d92c881052bcf8592bb6c2015c9310a5819f39759fb8a7c7beb076f88a`) passed the generator and clean-target Playwright gates on 2026-12-20 (2/2 each). The import restored 24 applications and 24 metahubs, applied one allowlisted runtime-data record, and passed the primary MMOOMM/Ringo scenarios, including embedded participant loading for an external-auth UUID. The export ran from Platformo source content committed as `2251b9c332a92dbe7a565313fac6190fd096ff62` and pinned MMOOMM revision `ef4fa2589c2682c4aca457442867f4d5f5ef1320`. PRs #947 and #7 remain open drafts; regenerate the release archive after merge.
 
 ![English-language clean-target screenshot showing the inspected and imported 24-application suite.](../.gitbook/assets/mmoomm-mvp-plus/suite-import-en.png)
 

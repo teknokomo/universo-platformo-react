@@ -4,7 +4,7 @@ description: Share one authenticated Ringo service across provider and consumer 
 
 # Shared Ringo Provider Applications
 
-> **Acceptance status:** The 2026-12-20 clean-target run `mmoomm-pa8-20261220-04` passed the 2/2 Playwright gate. It verified standalone and embedded Ringo messaging, attachment download, shared conversation state, localized mission/organization events, and the imported MMOOMM runtime. The archive was generated from the local Platformo worktree; final PR publication and regeneration from the merged Platformo revision remain pending. See [Suite Archive Import](./suite-archive-import.md).
+> **Acceptance status:** The 2026-12-20 clean-target run `mmoomm-pa8-20261220-06` passed the 2/2 Playwright gate. It verified standalone and embedded Ringo messaging, attachment download, shared conversation state, localized mission/organization events, and the imported MMOOMM runtime. The embedded participant list rendered the external-auth user without a load error. Platformo commit `2251b9c332a92dbe7a565313fac6190fd096ff62` and MMOOMM revision `ef4fa2589c2682c4aca457442867f4d5f5ef1320` are in open draft PRs; regenerate the release archive after they are merged. See [Suite Archive Import](./suite-archive-import.md).
 
 ![English-language clean-import capture of the standalone Ringo conversation and attachment round-trip.](../.gitbook/assets/mmoomm-mvp-plus/ringo-roundtrip-en.png)
 
@@ -15,6 +15,8 @@ The capture is cropped to the conversation area; the participant panel is outsid
 Ringo conversations and provider links are handled by the shared Platformo applications backend. A provider is an Application selected for Ringo use; a consumer Application connects to that provider and can present Ringo inside its own user experience. This avoids embedding a separate messaging backend in each product.
 
 The authenticated consumer panel is hosted in the existing Messenger application shell and reuses its MUI runtime surface. MMOOMM has a separate PlayCanvas communications window. Platformo injects a narrow Ringo client into that product UI, and the client calls the same authenticated Ringo API. The MMOOMM artifact does not receive a user token or open a second backend connection of its own.
+
+The embedded participant-list parser accepts standard RFC UUID versions for externally managed authentication users, including UUID v4. Platformo-managed identifiers continue to use UUID v7 at their persistence boundaries.
 
 ## Authorize a provider link
 
