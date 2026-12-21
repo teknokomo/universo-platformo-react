@@ -16,6 +16,9 @@ export type MmoommBrowserMarketCommand = Readonly<{
 export interface MmoommBrowserMarketClient {
     execute(command: MmoommBrowserMarketCommand): Promise<unknown>
     createOperationId(): string
+    loadPendingMutation(): unknown
+    persistPendingMutation(command: MmoommBrowserMarketCommand): void
+    clearPendingMutation(): void
     dispose(): void
 }
 
@@ -60,6 +63,21 @@ const commandSchema = z
         payload: z.record(z.string().min(1).max(64), z.unknown())
     })
     .strict()
+
+const parsePendingMutation = (value: unknown): MmoommBrowserMarketCommand => {
+    const parsed = commandSchema.safeParse(value)
+    if (!parsed.success || parsed.data.commandName === 'mmoomm.market.orderbook.snapshot') {
+        throw new TypeError('Invalid pending market mutation.')
+    }
+    const payload = marketCommandSchemas[parsed.data.commandName].safeParse(parsed.data.payload)
+    if (!payload.success) throw new TypeError('Invalid pending market mutation payload.')
+    return parsed.data
+}
+
+const requirePendingStorage = (actorUserId: string | null): Storage => {
+    if (!actorUserId || typeof window === 'undefined') throw new Error('MARKET_PENDING_STORAGE_UNAVAILABLE')
+    return window.localStorage
+}
 
 const commandResponseSchema = z
     .object({
@@ -138,10 +156,22 @@ export const createMmoommBrowserMarketClient = (options: {
     applicationId: string
     workspaceId: string | null
     widgetId: string
+    actorUserId?: string | null
 }): MmoommBrowserMarketClient => {
     const applicationId = uuidV7Schema.parse(options.applicationId)
     const widgetId = uuidV7Schema.parse(options.widgetId)
     if (options.workspaceId !== null) uuidV7Schema.parse(options.workspaceId)
+    const actorUserId = options.actorUserId ?? null
+    const pendingMutationKey = [
+        'universo',
+        'mmoomm',
+        'market-pending',
+        'v1',
+        applicationId,
+        options.workspaceId ?? 'global',
+        widgetId,
+        actorUserId ?? 'unauthenticated'
+    ].join(':')
     const controllers = new Set<AbortController>()
     let disposed = false
 
@@ -236,6 +266,24 @@ export const createMmoommBrowserMarketClient = (options: {
             }
         },
         createOperationId: () => generateUuidV7(),
+        loadPendingMutation: () => {
+            const serialized = requirePendingStorage(actorUserId).getItem(pendingMutationKey)
+            if (serialized === null) return null
+            let value: unknown
+            try {
+                value = JSON.parse(serialized)
+            } catch {
+                throw new TypeError('Invalid serialized pending market mutation.')
+            }
+            return parsePendingMutation(value)
+        },
+        persistPendingMutation: (input) => {
+            const command = parsePendingMutation(input)
+            requirePendingStorage(actorUserId).setItem(pendingMutationKey, JSON.stringify(command))
+        },
+        clearPendingMutation: () => {
+            requirePendingStorage(actorUserId).removeItem(pendingMutationKey)
+        },
         dispose: () => {
             if (disposed) return
             disposed = true

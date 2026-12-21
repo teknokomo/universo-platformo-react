@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
+import { useAuth } from '@universo-react/auth-frontend'
 import { useTheme } from '@mui/material/styles'
 import '@universo-react/apps-template-playcanvas/styles.css'
 import { Client } from '@universo-react/colyseus-client'
@@ -202,6 +203,7 @@ export function PlayCanvasApplicationHost({
     onApplySettings,
     onReturn
 }: PlayCanvasApplicationHostProps) {
+    const { user } = useAuth()
     const { t, i18n } = useTranslation('apps')
     const theme = useTheme()
     const queryClient = useQueryClient()
@@ -481,7 +483,8 @@ export function PlayCanvasApplicationHost({
             marketClient = createMmoommBrowserMarketClient({
                 applicationId,
                 workspaceId: currentWorkspaceId,
-                widgetId: runtimeManifest.widgetId
+                widgetId: runtimeManifest.widgetId,
+                actorUserId: user?.id ?? null
             })
         } catch {
             marketClient = null
@@ -614,7 +617,8 @@ export function PlayCanvasApplicationHost({
         currentWorkspaceId,
         locale,
         runtimeManifest.widgetId,
-        slotsReady
+        slotsReady,
+        user?.id
     ])
 
     useEffect(() => {

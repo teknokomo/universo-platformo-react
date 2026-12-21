@@ -84,7 +84,6 @@ export type LogisticsShipment = Readonly<{
     reservedAtMs: number
     reservationExpiresAtMs: number
     dispatchedAtMs?: number
-    deliveryAvailableAtMs?: number
     deliveredAtMs?: number
     cancelledAtMs?: number
 }>
@@ -296,7 +295,6 @@ export const parseTransition = (
             reservedAtMs: revisionSchema,
             reservationExpiresAtMs: revisionSchema,
             dispatchedAtMs: revisionSchema.optional(),
-            deliveryAvailableAtMs: revisionSchema.optional(),
             deliveredAtMs: revisionSchema.optional(),
             cancelledAtMs: revisionSchema.optional()
         })

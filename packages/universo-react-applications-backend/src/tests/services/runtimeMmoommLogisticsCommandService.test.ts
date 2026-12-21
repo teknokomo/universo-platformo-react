@@ -165,7 +165,12 @@ const createLogisticsPolicy = (
         itemCatalog: [{ itemId: 'ORE', unitId: 'Kg', capacityUnitsPerUnit: 1_000 }],
         inventory: [{ itemId: 'ORE', unitId: 'Kg', quantity: 10 }],
         shipments,
-        operations: []
+        operations: [] as Array<{
+            operationId: string
+            requestFingerprint: string
+            shipmentId: string
+            revision: number
+        }>
     }
     const transitionMmoommLogisticsShipment = jest.fn(
         (state: typeof policyState, command: Record<string, unknown>, policyConfiguration?: unknown) => {
@@ -189,16 +194,11 @@ const createLogisticsPolicy = (
                 }
             } else if (change.type === 'dispatch') {
                 const previousShipment = state.shipments.find((entry) => entry.shipmentId === change.shipmentId)
-                const transitDurationMs =
-                    typeof policyConfiguration === 'object' && policyConfiguration !== null && 'transitDurationMs' in policyConfiguration
-                        ? (policyConfiguration.transitDurationMs as number)
-                        : 60_000
                 if (!previousShipment) return { ok: false, code: 'SHIPMENT_NOT_FOUND', hostCommands: [] }
                 shipment = {
                     ...previousShipment,
                     status: 'in_transit',
-                    dispatchedAtMs: change.nowMs as number,
-                    deliveryAvailableAtMs: (change.nowMs as number) + transitDurationMs
+                    dispatchedAtMs: change.nowMs as number
                 }
                 intent = {
                     type: 'dispatch_logistics_shipment',
@@ -214,14 +214,43 @@ const createLogisticsPolicy = (
                 }
             } else if (change.type === 'deliver') {
                 const previousShipment = state.shipments.find((entry) => entry.shipmentId === change.shipmentId)
-                if (!previousShipment || typeof previousShipment.deliveryAvailableAtMs !== 'number') {
+                const configuredTransitDurationMs =
+                    typeof policyConfiguration === 'object' && policyConfiguration !== null && 'transitDurationMs' in policyConfiguration
+                        ? (policyConfiguration.transitDurationMs as number)
+                        : 60_000
+                let recordedTransitDurationMs: number | undefined
+                for (let index = state.operations.length - 1; index >= 0; index -= 1) {
+                    const operation = state.operations[index]
+                    if (!operation || operation.shipmentId !== change.shipmentId) continue
+                    let fingerprint: unknown
+                    try {
+                        fingerprint = JSON.parse(operation.requestFingerprint)
+                    } catch {
+                        continue
+                    }
+                    if (
+                        typeof fingerprint === 'object' &&
+                        fingerprint !== null &&
+                        !Array.isArray(fingerprint) &&
+                        (fingerprint as Record<string, unknown>).type === 'dispatch' &&
+                        (fingerprint as Record<string, unknown>).shipmentId === change.shipmentId &&
+                        typeof (fingerprint as Record<string, unknown>).transitDurationMs === 'number'
+                    ) {
+                        recordedTransitDurationMs = (fingerprint as Record<string, number>).transitDurationMs
+                        break
+                    }
+                }
+                const transitDurationMs = recordedTransitDurationMs ?? configuredTransitDurationMs
+                if (!previousShipment || typeof previousShipment.dispatchedAtMs !== 'number') {
                     return { ok: false, code: 'SHIPMENT_NOT_FOUND', hostCommands: [] }
+                }
+                if ((change.nowMs as number) < previousShipment.dispatchedAtMs + transitDurationMs) {
+                    return { ok: false, code: 'TRANSIT_NOT_COMPLETE', hostCommands: [] }
                 }
                 shipment = {
                     ...previousShipment,
                     status: 'delivered',
-                    deliveredAtMs: change.nowMs,
-                    deliveryAvailableAtMs: previousShipment.deliveryAvailableAtMs
+                    deliveredAtMs: change.nowMs
                 }
                 intent = {
                     type: 'deliver_logistics_shipment',
@@ -262,7 +291,20 @@ const createLogisticsPolicy = (
                     ...state.operations,
                     {
                         operationId: change.operationId as string,
-                        requestFingerprint: 'test-fingerprint',
+                        requestFingerprint: JSON.stringify({
+                            type: change.type,
+                            shipmentId: shipment.shipmentId,
+                            ...(change.type === 'dispatch'
+                                ? {
+                                      transitDurationMs:
+                                          typeof policyConfiguration === 'object' &&
+                                          policyConfiguration !== null &&
+                                          'transitDurationMs' in policyConfiguration
+                                              ? policyConfiguration.transitDurationMs
+                                              : 60_000
+                                  }
+                                : {})
+                        }),
                         shipmentId: shipment.shipmentId as string,
                         revision: state.revision + 1
                     }
@@ -592,9 +634,17 @@ describe('MMOOMM logistics runtime commands', () => {
             expect(transitionMmoommLogisticsShipment.mock.calls[0]?.[1]).not.toHaveProperty('transitDurationMs')
             expect(transitionMmoommLogisticsShipment.mock.calls[0]?.[2]).toEqual({ transitDurationMs: 5_000 })
             const persistedState = JSON.parse(String(storedStateRow.fields.StateJson)) as {
-                shipments: Array<{ shipmentId: string; deliveryAvailableAtMs?: number }>
+                shipments: Array<{ shipmentId: string; dispatchedAtMs?: number }>
+                operations: Array<{ operationId: string; shipmentId: string; requestFingerprint: string }>
             }
-            expect(persistedState.shipments.find((entry) => entry.shipmentId === ids.operation)?.deliveryAvailableAtMs).toBe(6_000)
+            expect(persistedState.shipments.find((entry) => entry.shipmentId === ids.operation)).toMatchObject({
+                status: 'in_transit',
+                dispatchedAtMs: 1_000
+            })
+            expect(
+                JSON.parse(persistedState.operations.find((entry) => entry.operationId === dispatchCommand.operationId)!.requestFingerprint)
+            ).toMatchObject({ type: 'dispatch', transitDurationMs: 5_000 })
+            process.env.MMOOMM_LOGISTICS_TRANSIT_DURATION_MS = 'invalid-after-dispatch'
 
             const deliverCommand: ParsedMmoommRuntimeCommand = {
                 ...updateCommand,
@@ -612,7 +662,8 @@ describe('MMOOMM logistics runtime commands', () => {
                     nowMs: 5_999
                 })
             ).rejects.toMatchObject({ statusCode: 409, body: { code: 'RUNTIME_LOGISTICS_TRANSIT_NOT_COMPLETE' } })
-            expect(transitionMmoommLogisticsShipment).toHaveBeenCalledTimes(1)
+            expect(transitionMmoommLogisticsShipment).toHaveBeenCalledTimes(2)
+            expect(transitionMmoommLogisticsShipment.mock.calls[1]?.[2]).toBeUndefined()
             expect(domainStore.update).toHaveBeenCalledTimes(1)
 
             const deliveryAtDeadline = await executeMmoommLogisticsCommand({
@@ -625,19 +676,20 @@ describe('MMOOMM logistics runtime commands', () => {
                 nowMs: 6_000
             })
             expect(deliveryAtDeadline.response).toMatchObject({ result: { status: 'delivered', revision: 3 } })
+            expect(transitionMmoommLogisticsShipment.mock.calls[2]?.[2]).toBeUndefined()
             expect(deliveryAtDeadline.outboxEvent).toMatchObject({
                 eventType: 'mmoomm.logistics.shipment.updated',
                 payload: { shipmentId: ids.operation, status: 'delivered' }
             })
             const deliveredState = JSON.parse(String(storedStateRow.fields.StateJson)) as {
-                shipments: Array<{ shipmentId: string; status: string; deliveryAvailableAtMs?: number; deliveredAtMs?: number }>
+                shipments: Array<{ shipmentId: string; status: string; dispatchedAtMs?: number; deliveredAtMs?: number }>
             }
             expect(deliveredState.shipments.find((entry) => entry.shipmentId === ids.operation)).toMatchObject({
                 status: 'delivered',
-                deliveryAvailableAtMs: 6_000,
+                dispatchedAtMs: 1_000,
                 deliveredAtMs: 6_000
             })
-            expect(transitionMmoommLogisticsShipment).toHaveBeenCalledTimes(2)
+            expect(transitionMmoommLogisticsShipment).toHaveBeenCalledTimes(3)
             expect(domainStore.update).toHaveBeenCalledTimes(2)
         } finally {
             if (previousDuration === undefined) delete process.env.MMOOMM_LOGISTICS_TRANSIT_DURATION_MS

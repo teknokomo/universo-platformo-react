@@ -768,9 +768,7 @@ const executeUpdate = async (input: {
     const transitionState = rebasedState ?? runtime.state
     const shipmentId = change.type === 'reserve' ? input.command.operationId : change.shipmentId
     const previousShipment = transitionState.shipments.find((shipment) => shipment.shipmentId === shipmentId)
-    const needsTransitDuration =
-        change.type === 'dispatch' ||
-        (change.type === 'deliver' && previousShipment?.status === 'in_transit' && previousShipment.deliveryAvailableAtMs === undefined)
+    const needsTransitDuration = change.type === 'dispatch'
     let transitDurationMs: number | undefined
     if (needsTransitDuration) {
         const configuredDuration = process.env.MMOOMM_LOGISTICS_TRANSIT_DURATION_MS
@@ -788,22 +786,6 @@ const executeUpdate = async (input: {
             })
         }
         transitDurationMs = parsedDuration.data
-    }
-    if (change.type === 'deliver' && previousShipment?.status === 'in_transit') {
-        const dispatchedAtMs = previousShipment.dispatchedAtMs
-        if (!Number.isSafeInteger(dispatchedAtMs) || (dispatchedAtMs as number) < 0) return commandUnavailable()
-        const deliveryAvailableAtMs =
-            previousShipment.deliveryAvailableAtMs ??
-            (transitDurationMs === undefined ? undefined : (dispatchedAtMs as number) + transitDurationMs)
-        if (!Number.isSafeInteger(deliveryAvailableAtMs) || (deliveryAvailableAtMs as number) < (dispatchedAtMs as number)) {
-            return commandUnavailable()
-        }
-        if (input.nowMs < (deliveryAvailableAtMs as number)) {
-            throw new UpdateFailure(409, {
-                error: 'Shipment transit has not completed',
-                code: 'RUNTIME_LOGISTICS_TRANSIT_NOT_COMPLETE'
-            })
-        }
     }
     const policyCommand = {
         type: change.type,
@@ -854,24 +836,15 @@ const executeUpdate = async (input: {
         return commandUnavailable()
     }
     if (change.type === 'dispatch') {
-        const expectedDeliveryAvailableAtMs = transitDurationMs === undefined ? Number.NaN : input.nowMs + transitDurationMs
-        if (
-            !Number.isSafeInteger(expectedDeliveryAvailableAtMs) ||
-            transition.shipment.dispatchedAtMs !== input.nowMs ||
-            transition.shipment.deliveryAvailableAtMs !== expectedDeliveryAvailableAtMs
-        ) {
-            return commandUnavailable()
-        }
+        if (transition.shipment.dispatchedAtMs !== input.nowMs) return commandUnavailable()
     }
     if (change.type === 'deliver' && previousShipment?.status === 'in_transit') {
         const dispatchedAtMs = previousShipment.dispatchedAtMs
-        const minimumDeliveryTime =
-            previousShipment.deliveryAvailableAtMs ??
-            (transitDurationMs === undefined || dispatchedAtMs === undefined ? Number.NaN : dispatchedAtMs + transitDurationMs)
         if (
-            !Number.isSafeInteger(minimumDeliveryTime) ||
+            !Number.isSafeInteger(dispatchedAtMs) ||
+            (dispatchedAtMs as number) < 0 ||
             transition.shipment.deliveredAtMs !== input.nowMs ||
-            transition.shipment.deliveredAtMs < minimumDeliveryTime
+            transition.shipment.deliveredAtMs < (dispatchedAtMs as number)
         ) {
             return commandUnavailable()
         }

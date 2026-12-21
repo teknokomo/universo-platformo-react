@@ -244,7 +244,7 @@ const readPersistedLogisticsShipment = async (
     applicationId: string,
     ownerUserId: string,
     shipmentId: string
-): Promise<Record<string, unknown>> => {
+): Promise<{ shipment: Record<string, unknown>; dispatchDeadlineAtMs: number }> => {
     const metadataResponse = await apiGet(
         api,
         `/api/v1/applications/${applicationId}/runtime?objectCollectionCodename=MmoommLogisticsState&limit=100&offset=0&locale=en`
@@ -301,12 +301,41 @@ const readPersistedLogisticsShipment = async (
         } catch {
             throw new Error('Persisted logistics state JSON is invalid')
         }
-        const shipment = requireRecordArray(
-            requireRecord(state, 'Persisted logistics state').shipments,
-            'Persisted logistics shipments'
-        ).find((entry) => entry.shipmentId === shipmentId)
+        const persistedState = requireRecord(state, 'Persisted logistics state')
+        const shipment = requireRecordArray(persistedState.shipments, 'Persisted logistics shipments').find(
+            (entry) => entry.shipmentId === shipmentId
+        )
         if (!shipment) throw new Error(`Persisted logistics shipment ${shipmentId} was not found`)
-        return shipment
+        const dispatchOperation = requireRecordArray(persistedState.operations, 'Persisted logistics operations').find((operation) => {
+            if (operation.shipmentId !== shipmentId || typeof operation.requestFingerprint !== 'string') return false
+            let fingerprint: unknown
+            try {
+                fingerprint = JSON.parse(operation.requestFingerprint) as unknown
+            } catch {
+                return false
+            }
+            return (
+                isRecord(fingerprint) &&
+                fingerprint.type === 'dispatch' &&
+                fingerprint.shipmentId === shipmentId &&
+                typeof fingerprint.transitDurationMs === 'number' &&
+                Number.isSafeInteger(fingerprint.transitDurationMs) &&
+                fingerprint.transitDurationMs > 0
+            )
+        })
+        if (!dispatchOperation || typeof dispatchOperation.requestFingerprint !== 'string') {
+            throw new Error(`Persisted logistics dispatch receipt for shipment ${shipmentId} was not found`)
+        }
+        const fingerprint = requireRecord(
+            JSON.parse(dispatchOperation.requestFingerprint) as unknown,
+            'Persisted logistics dispatch fingerprint'
+        )
+        const dispatchedAtMs = requireNumber(shipment.dispatchedAtMs, 'Persisted logistics dispatchedAtMs')
+        const transitDurationMs = requireNumber(fingerprint.transitDurationMs, 'Persisted logistics dispatch transitDurationMs')
+        const dispatchDeadlineAtMs = dispatchedAtMs + transitDurationMs
+        if (!Number.isSafeInteger(dispatchDeadlineAtMs))
+            throw new Error('Persisted logistics dispatch deadline is outside the safe integer range')
+        return { shipment, dispatchDeadlineAtMs }
     })
 }
 
@@ -799,10 +828,8 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         await expect(page.getByText(new RegExp(`${product.catalog.sources.length} metahubs,`))).toBeVisible()
         await expect(page.getByText(/Ringo provider links: 1/)).toBeVisible()
         await expect(page.getByText(`Selected application: ${expectedMmoommDisplayName}`, { exact: true })).toBeVisible()
-        await expect(
-            page.getByText('The package contains 24 application manifests, 1 datasets, 1 data files, and 1 records.')
-        ).toBeVisible()
-        await expect(page.getByText('Selected runtime data: 1 datasets and 1 records')).toBeVisible()
+        await expect(page.getByText('The package contains 24 application manifests, 1 dataset, 1 data file, and 1 record.')).toBeVisible()
+        await expect(page.getByText('Selected runtime data: 1 dataset and 1 record')).toBeVisible()
         await expect(page.getByText('Target scopes: Mapped application')).toBeVisible()
         await expect(page.getByText('Owner mapping: Importing user')).toBeVisible()
         const dataTransferPreviewScreenshot = await page.screenshot({ fullPage: true })
@@ -1747,12 +1774,9 @@ test('@generator imports the product ZIP into a separately reset clean target', 
             logisticsOwnerId,
             logisticsShipmentId
         )
-        const originalDeliveryAvailableAtMs = requireNumber(
-            persistedShipmentAfterDispatch.deliveryAvailableAtMs,
-            'Persisted logistics deliveryAvailableAtMs after dispatch'
-        )
-        expect(originalDeliveryAvailableAtMs).toBeGreaterThanOrEqual(logisticsDispatchStartedAtMs + transitDurationMs)
-        expect(originalDeliveryAvailableAtMs).toBeLessThanOrEqual(logisticsDispatchCompletedAtMs + transitDurationMs)
+        expect(persistedShipmentAfterDispatch.shipment).not.toHaveProperty('deliveryAvailableAtMs')
+        expect(persistedShipmentAfterDispatch.dispatchDeadlineAtMs).toBeGreaterThanOrEqual(logisticsDispatchStartedAtMs + transitDurationMs)
+        expect(persistedShipmentAfterDispatch.dispatchDeadlineAtMs).toBeLessThanOrEqual(logisticsDispatchCompletedAtMs + transitDurationMs)
         const logisticsDeliverPayload = {
             expectedRevision: requireNumber(logisticsDispatch.revision, 'Logistics dispatch revision'),
             change: { type: 'deliver', shipmentId: logisticsShipmentId }
@@ -1822,28 +1846,40 @@ test('@generator imports the product ZIP into a separately reset clean target', 
             logisticsOwnerId,
             logisticsShipmentId
         )
-        expect(persistedShipmentAfterRestart.deliveryAvailableAtMs).toBe(originalDeliveryAvailableAtMs)
-        expect(Date.now()).toBeLessThan(logisticsDispatchStartedAtMs + transitDurationMs)
+        expect(persistedShipmentAfterRestart.shipment).not.toHaveProperty('deliveryAvailableAtMs')
+        expect(persistedShipmentAfterRestart.dispatchDeadlineAtMs).toBe(persistedShipmentAfterDispatch.dispatchDeadlineAtMs)
+        let logisticsDeliveryOperationId = generateUuidV7()
         const earlyLogisticsDeliveryAfterRestart = await executeMmoommRuntimeCommand(api, {
             applicationId: importedMmoommId,
             widgetId: runtimeWidgetId,
             commandName: 'mmoomm.logistics.update',
             payload: logisticsDeliverPayload,
-            operationId: generateUuidV7()
+            operationId: logisticsDeliveryOperationId
         })
-        expect(earlyLogisticsDeliveryAfterRestart.status).toBe(409)
-        expect(earlyLogisticsDeliveryAfterRestart.payload).toMatchObject({ code: 'RUNTIME_LOGISTICS_TRANSIT_NOT_COMPLETE' })
-        const remainingTransitMs = Math.max(0, logisticsDispatchCompletedAtMs + transitDurationMs + 100 - Date.now())
+        let logisticsDeliver: Record<string, unknown> | null = null
+        if (earlyLogisticsDeliveryAfterRestart.status === 409) {
+            expect(earlyLogisticsDeliveryAfterRestart.payload).toMatchObject({ code: 'RUNTIME_LOGISTICS_TRANSIT_NOT_COMPLETE' })
+            logisticsDeliveryOperationId = generateUuidV7()
+        } else {
+            logisticsDeliver = requireCommandResult(
+                earlyLogisticsDeliveryAfterRestart,
+                'Logistics delivery after in-transit backend restart'
+            )
+            expect(Date.now()).toBeGreaterThanOrEqual(persistedShipmentAfterRestart.dispatchDeadlineAtMs)
+            expect(logisticsDeliver.status).toBe('delivered')
+        }
+        const remainingTransitMs = Math.max(0, persistedShipmentAfterRestart.dispatchDeadlineAtMs + 100 - Date.now())
         if (remainingTransitMs > 0) await page.waitForTimeout(remainingTransitMs)
-        const logisticsDeliverOperationId = generateUuidV7()
-        const logisticsDeliver = await executeRequiredRuntimeCommand(
-            api,
-            importedMmoommId,
-            runtimeWidgetId,
-            'mmoomm.logistics.update',
-            logisticsDeliverPayload,
-            logisticsDeliverOperationId
-        )
+        if (!logisticsDeliver) {
+            logisticsDeliver = await executeRequiredRuntimeCommand(
+                api,
+                importedMmoommId,
+                runtimeWidgetId,
+                'mmoomm.logistics.update',
+                logisticsDeliverPayload,
+                logisticsDeliveryOperationId
+            )
+        }
         expect(logisticsDeliver.status).toBe('delivered')
         await expect(
             executeRequiredRuntimeCommand(
@@ -1852,7 +1888,7 @@ test('@generator imports the product ZIP into a separately reset clean target', 
                 runtimeWidgetId,
                 'mmoomm.logistics.update',
                 logisticsDeliverPayload,
-                logisticsDeliverOperationId
+                logisticsDeliveryOperationId
             )
         ).resolves.toEqual(logisticsDeliver)
         const logisticsReloadLeaseReleaseResponsePromise = page.waitForResponse((response) => {

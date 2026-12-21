@@ -32,7 +32,7 @@ const step = (
 describe('MMOOMM shadow primitive compatibility', () => {
     it('matches the current three-file Editor build lock hash contract', () => {
         expect(readShadowPrimitiveContract().platformCompatibility.editorBuildLockHash).toBe(
-            'sha256:b6c1d2a5be2ab309e9de385202dfd74bf01ffccb0797289c771d5bacf5fa93af'
+            'sha256:b325859eb5cf4c23f9a32e52e829bf876ca01c1cd7e39fa9b0f56ae0492da9f1'
         )
         const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mmoomm-shadow-lock-'))
         try {

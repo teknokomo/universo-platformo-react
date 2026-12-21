@@ -12,6 +12,8 @@ const applicationId = '018f0000-0000-7000-8000-000000000501'
 const workspaceId = '018f0000-0000-7000-8000-000000000502'
 const widgetId = '018f0000-0000-7000-8000-000000000503'
 const operationId = '018f0000-0000-7000-8000-000000000504'
+const actorUserId = '018f0000-0000-7000-8000-000000000505'
+const otherActorUserId = '018f0000-0000-7000-8000-000000000506'
 
 const response = (id: string) => ({
     contractVersion: 1,
@@ -23,6 +25,44 @@ const response = (id: string) => ({
 afterEach(() => requestMock.mockReset())
 
 describe('MMOOMM market host capability', () => {
+    it('persists pending market mutations within the authenticated application and widget scope', () => {
+        const client = createMmoommBrowserMarketClient({ applicationId, workspaceId, widgetId, actorUserId })
+        const command: MmoommBrowserMarketCommand = {
+            contractVersion: 1,
+            operationId,
+            scope: 'runtime',
+            commandName: 'mmoomm.market.order.place',
+            payload: { accountType: 'player', side: 'buy', itemCode: 'ORE', quantity: 2, limitPriceUnits: 1000 }
+        }
+        client.persistPendingMutation(command)
+
+        expect(client.loadPendingMutation()).toEqual(command)
+        expect(
+            createMmoommBrowserMarketClient({ applicationId, workspaceId, widgetId, actorUserId: otherActorUserId }).loadPendingMutation()
+        ).toBeNull()
+        expect(
+            createMmoommBrowserMarketClient({ applicationId, workspaceId: null, widgetId, actorUserId }).loadPendingMutation()
+        ).toBeNull()
+
+        client.clearPendingMutation()
+        expect(client.loadPendingMutation()).toBeNull()
+        client.dispose()
+    })
+
+    it('rejects pending mutation storage without an authenticated actor', () => {
+        const client = createMmoommBrowserMarketClient({ applicationId, workspaceId: null, widgetId })
+        const command: MmoommBrowserMarketCommand = {
+            contractVersion: 1,
+            operationId,
+            scope: 'runtime',
+            commandName: 'mmoomm.market.order.cancel',
+            payload: { orderId: actorUserId }
+        }
+
+        expect(() => client.persistPendingMutation(command)).toThrow('MARKET_PENDING_STORAGE_UNAVAILABLE')
+        client.dispose()
+    })
+
     it('sends a validated market command through the authenticated runtime route', async () => {
         const client = createMmoommBrowserMarketClient({ applicationId, workspaceId, widgetId })
         const command: MmoommBrowserMarketCommand = {
