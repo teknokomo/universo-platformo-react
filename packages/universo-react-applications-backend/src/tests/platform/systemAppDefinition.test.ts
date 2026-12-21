@@ -32,7 +32,11 @@ describe('applications system-app definition', () => {
             'CreateRingoProvider1800000000410',
             'CreateRuntimeMmoommExplorationJournal1800000000420',
             'CreateRingoPolicyAndRetention1800000000450',
-            'CreateRingoPrivateSystemEvents1800000000460'
+            'CreateRingoPrivateSystemEvents1800000000460',
+            'CreateRuntimeMarketOrders1800000000470',
+            'CreateRuntimeOrganizationTreasury1800000000480',
+            'CreateRuntimeMarketBookState1800000000490',
+            'CreateSuiteArchiveDataTransferReceipts1800000000500'
         ])
     })
 

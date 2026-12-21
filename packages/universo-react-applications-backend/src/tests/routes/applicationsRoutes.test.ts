@@ -16538,6 +16538,7 @@ describe('Applications Routes', () => {
         const economyWalletObjectId = '018f8a78-7b8f-7c1d-a111-2222333346c4'
         const economyOperationObjectId = '018f8a78-7b8f-7c1d-a111-2222333346c5'
         const economyStationObjectId = '018f8a78-7b8f-7c1d-a111-2222333346c6'
+        const economyPlayerProfileObjectId = '018f8a78-7b8f-7c1d-a111-222233334720'
         const economyOperationTypeEnumId = '018f8a78-7b8f-7c1d-a111-2222333346c7'
         const economyStatusEnumId = '018f8a78-7b8f-7c1d-a111-2222333346c8'
         const economyStarterTypeId = '018f8a78-7b8f-7c1d-a111-2222333346c9'
@@ -16549,6 +16550,7 @@ describe('Applications Routes', () => {
         const economyStationRowId = '018f8a78-7b8f-7c1d-a111-2222333346cf'
         const economyWalletRowId = '018f8a78-7b8f-7c1d-a111-2222333346d0'
         const economyGrantRowId = '018f8a78-7b8f-7c1d-a111-2222333346d1'
+        const economyPlayerProfileRowId = '018f8a78-7b8f-7c1d-a111-222233334724'
         const economyOperationRowId = '018f8a78-7b8f-7c1d-a111-2222333346d2'
         const economyWalletLedgerId = '018f8a78-7b8f-7c1d-a111-2222333346d3'
         const economyInventoryLedgerId = '018f8a78-7b8f-7c1d-a111-2222333346d4'
@@ -16746,6 +16748,29 @@ describe('Applications Routes', () => {
                     column_name: 'market_enabled',
                     data_type: 'BOOLEAN'
                 })
+            ],
+            [economyPlayerProfileObjectId]: [
+                economyAttr({
+                    id: '018f8a78-7b8f-7c1d-a111-222233334721',
+                    codename: 'OwnerUserId',
+                    column_name: 'owner_user_id',
+                    data_type: 'STRING',
+                    is_required: true
+                }),
+                economyAttr({
+                    id: '018f8a78-7b8f-7c1d-a111-222233334722',
+                    codename: 'Revision',
+                    column_name: 'revision',
+                    data_type: 'NUMBER',
+                    is_required: true
+                }),
+                economyAttr({
+                    id: '018f8a78-7b8f-7c1d-a111-222233334723',
+                    codename: 'StateJson',
+                    column_name: 'state_json',
+                    data_type: 'STRING',
+                    is_required: true
+                })
             ]
         }
 
@@ -16875,7 +16900,14 @@ describe('Applications Routes', () => {
                 table_name: 'operation',
                 config: economyBehaviorConfig
             },
-            FlightStation: { id: economyStationObjectId, kind: 'object', codename: 'FlightStation', table_name: 'station', config: null }
+            FlightStation: { id: economyStationObjectId, kind: 'object', codename: 'FlightStation', table_name: 'station', config: null },
+            MmoommPlayerProfile: {
+                id: economyPlayerProfileObjectId,
+                kind: 'object',
+                codename: 'MmoommPlayerProfile',
+                table_name: 'mmoomm_player_profile',
+                config: null
+            }
         }
 
         const economyEnumValues: Record<string, Array<Record<string, unknown>>> = {
@@ -17011,6 +17043,7 @@ describe('Applications Routes', () => {
         }
 
         interface EconomyRouteState {
+            playerProfileRows: Array<Record<string, unknown>>
             walletRows: Array<Record<string, unknown>>
             grantRows: Array<Record<string, unknown>>
             nomenclatureRows: Array<Record<string, unknown>>
@@ -17024,6 +17057,23 @@ describe('Applications Routes', () => {
         }
 
         const buildEconomyRouteState = (overrides: Partial<EconomyRouteState> = {}): EconomyRouteState => ({
+            playerProfileRows: [
+                {
+                    id: economyPlayerProfileRowId,
+                    _upl_version: 1,
+                    owner_user_id: economyUserId,
+                    revision: 1,
+                    state_json: JSON.stringify({
+                        ownerUserId: economyUserId,
+                        revision: 1,
+                        selection: { avatarCode: 'robot-amber', shipModelCode: 'cargo-skiff', worldCode: 'SOL' },
+                        training: { status: 'completed', currentStepId: null, completedStepIds: [] },
+                        settingsConfigured: true,
+                        settings: { locale: 'en', theme: 'system', cameraSensitivity: 100 },
+                        operations: []
+                    })
+                }
+            ],
             walletRows: [{ id: economyWalletRowId }],
             grantRows: [{ id: economyGrantRowId }],
             nomenclatureRows: [
@@ -17063,8 +17113,12 @@ describe('Applications Routes', () => {
 
                 if (statement.includes('._app_constants')) return economyConstants
 
-                if (statement.includes('._app_objects')) {
+                if (statement.includes('_app_objects')) {
                     if (statement.includes("kind = 'set'")) return [{ id: economySetId }]
+                    if (statement.includes("NOT IN ('hub', 'set'")) {
+                        const row = economyObjectRows[String(params?.[0])]
+                        return row ? [row] : []
+                    }
                     if (statement.includes('ledgerSchema')) {
                         if (statement.includes('id = $1')) {
                             if (params?.[0] === economyWalletLedgerId) return [economyWalletLedgerRow]
@@ -17080,7 +17134,7 @@ describe('Applications Routes', () => {
                     return []
                 }
 
-                if (statement.includes('._app_components')) {
+                if (statement.includes('_app_components')) {
                     const componentObjectId = String(params?.[0] ?? '')
                     if (economyLedgerAttrs[componentObjectId]) return economyLedgerAttrs[componentObjectId]
                     if (statement.includes('object_id = ANY')) {
@@ -17132,6 +17186,8 @@ describe('Applications Routes', () => {
                 }
 
                 if (statement.includes(`FROM "${economySchemaName}"."station"`)) return state.stationRows
+
+                if (statement.includes(`FROM "${economySchemaName}"."mmoomm_player_profile"`)) return state.playerProfileRows
 
                 if (statement.includes(`FROM "${economySchemaName}"."operation"`)) {
                     if (statement.includes('FOR UPDATE')) return state.postSourceRow ? [state.postSourceRow] : []

@@ -912,6 +912,7 @@ export async function createExistingApplicationReleaseBundle(options: {
     return createApplicationReleaseBundle({
         applicationId: application.id,
         applicationKey: application.id,
+        applicationDisplayName: application.name,
         releaseVersion: releaseLineage.releaseVersion,
         sourceKind: 'application',
         snapshot,

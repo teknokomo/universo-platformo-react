@@ -48,6 +48,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@universo-react/template-mui', () => ({
     useDebouncedSearch: ({ onSearchChange }: { onSearchChange: (value: string) => void }) => ({ setSearchValue: onSearchChange }),
     EDITABLE_SIDE_MENU_MODES: ['wide', 'compact', 'overlay'],
+    HexColorPickerPopover: () => null,
     ThemeAppearancePanel: () => null,
     ThemePresetManagerDialog: () => null,
     MarketingActionPolicySection: () => null,
@@ -304,6 +305,28 @@ describe('LayoutDetails interpretation network widget editor', () => {
                 showHierarchicalTableHeaders: true,
                 showHierarchicalTableHeaderCard: true,
                 showMatrixTreeTotalCells: true,
+                cellStylePolicy: {
+                    allowedColors: [
+                        '#000000',
+                        '#FFFFFF',
+                        '#E53935',
+                        '#FB8C00',
+                        '#FDD835',
+                        '#43A047',
+                        '#00897B',
+                        '#1E88E5',
+                        '#3949AB',
+                        '#8E24AA'
+                    ],
+                    allowCustomColors: true,
+                    editable: {
+                        fillColor: true,
+                        textColor: true,
+                        borderColor: true,
+                        borderWidth: true,
+                        borderStyle: true
+                    }
+                },
                 colorBreadcrumbsByCell: true,
                 allowNewAxesInCellDialog: false,
                 conceptCodename: 'concepts',

@@ -65,7 +65,8 @@ const ids = {
     productionInitialize: '019b0000-0000-7000-8000-000000000025',
     shipIntegrityPolicy: '019b0000-0000-7000-8000-000000000026',
     shipIntegrityState: '019b0000-0000-7000-8000-000000000027',
-    shipIntegrityHazard: '019b0000-0000-7000-8000-000000000028'
+    shipIntegrityHazard: '019b0000-0000-7000-8000-000000000028',
+    organization: '019b0000-0000-7000-8000-000000000029'
 } as const
 
 const context = {
@@ -711,6 +712,50 @@ describe('MMOOMM runtime command service', () => {
             ).toMatchObject({ productionStateId: ids.productionState, jobId: ids.productionJob })
             expect(parseMmoommRuntimeCommandPayload('mmoomm.ship.operations.snapshot', {})).toEqual({})
             expect(parseMmoommRuntimeCommandPayload('mmoomm.organization.list', {})).toEqual({})
+            expect(parseMmoommRuntimeCommandPayload('mmoomm.market.orderbook.snapshot', { accountType: 'player' })).toEqual({
+                accountType: 'player'
+            })
+            expect(
+                parseMmoommRuntimeCommandPayload('mmoomm.market.orderbook.snapshot', {
+                    accountType: 'organization',
+                    organizationId: ids.organization,
+                    itemCode: 'ORE'
+                })
+            ).toEqual({ accountType: 'organization', organizationId: ids.organization, itemCode: 'ORE' })
+            expect(() =>
+                parseMmoommRuntimeCommandPayload('mmoomm.market.orderbook.snapshot', {
+                    accountType: 'player',
+                    organizationId: ids.organization
+                })
+            ).toThrow()
+            expect(
+                parseMmoommRuntimeCommandPayload('mmoomm.market.order.place', {
+                    accountType: 'player',
+                    side: 'buy',
+                    itemCode: 'ORE',
+                    quantity: 2,
+                    limitPriceUnits: 1250
+                })
+            ).toEqual({
+                accountType: 'player',
+                side: 'buy',
+                itemCode: 'ORE',
+                quantity: 2,
+                limitPriceUnits: 1250
+            })
+            expect(() =>
+                parseMmoommRuntimeCommandPayload('mmoomm.market.order.place', {
+                    accountType: 'player',
+                    organizationId: ids.organization,
+                    side: 'buy',
+                    itemCode: 'ORE',
+                    quantity: 2,
+                    limitPriceUnits: 1250
+                })
+            ).toThrow()
+            expect(parseMmoommRuntimeCommandPayload('mmoomm.market.order.cancel', { orderId: ids.productionJob })).toEqual({
+                orderId: ids.productionJob
+            })
             expect(
                 parseMmoommRuntimeCommandPayload('mmoomm.organization.directory.search', {
                     organizationId: ids.application,

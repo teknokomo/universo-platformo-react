@@ -4,6 +4,7 @@ import type {
     PlayCanvasRuntimeSceneConfig,
     PlayCanvasRuntimeSceneResolver
 } from '@teknokomo/platformo-react-contracts/playcanvas/host'
+import type { SuiteDataTransferAllowlist } from '@teknokomo/platformo-react-contracts/archive'
 import type { EconomyAsteroidState, EconomyMarketEntry, EconomyMiningChunk, EconomyTradeRequest } from '@universo-react/types'
 import { PLAYCANVAS_HOST_CONTRACT_VERSION } from '@teknokomo/platformo-react-contracts/playcanvas/host'
 import { z } from 'zod'
@@ -33,6 +34,53 @@ export const productRuntimeBrowserUiArtifactDescriptorSchema = z
 
 export type ProductRuntimeBrowserUiArtifactDescriptor = Readonly<z.infer<typeof productRuntimeBrowserUiArtifactDescriptorSchema>>
 
+type ProductRuntimeAdapterSuiteDataTransferRecordField = Readonly<SuiteDataTransferAllowlist[number]['recordSchema']['fields'][number]>
+
+export type ProductRuntimeAdapterSuiteDataTransferAllowlistEntry = Readonly<
+    Omit<
+        SuiteDataTransferAllowlist[number],
+        'schema' | 'recordSchema' | 'allowedSourceScopeKinds' | 'allowedTargetScopes' | 'allowedTargetOwnerRoles'
+    > & {
+        schema: Readonly<SuiteDataTransferAllowlist[number]['schema']>
+        recordSchema: Readonly<{ fields: readonly ProductRuntimeAdapterSuiteDataTransferRecordField[] }>
+        allowedSourceScopeKinds: readonly SuiteDataTransferAllowlist[number]['allowedSourceScopeKinds'][number][]
+        allowedTargetScopes: readonly SuiteDataTransferAllowlist[number]['allowedTargetScopes'][number][]
+        allowedTargetOwnerRoles: readonly SuiteDataTransferAllowlist[number]['allowedTargetOwnerRoles'][number][]
+    }
+>
+
+export type ProductRuntimeSuiteDataTransferResult<T> =
+    | Readonly<{ ok: true; value: T; changed?: boolean }>
+    | Readonly<{ ok: false; code: string }>
+
+const suiteDataTransferBindingCodenameSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9._-]{0,127}$/u)
+
+export const productRuntimeSuiteDataTransferStorageBindingSchema = z.strictObject({
+    objectCodename: suiteDataTransferBindingCodenameSchema,
+    ownerFieldCodename: suiteDataTransferBindingCodenameSchema,
+    revisionFieldCodename: suiteDataTransferBindingCodenameSchema,
+    stateFieldCodename: suiteDataTransferBindingCodenameSchema
+})
+
+export type ProductRuntimeSuiteDataTransferStorageBinding = Readonly<z.infer<typeof productRuntimeSuiteDataTransferStorageBindingSchema>>
+
+export interface ProductRuntimeSuiteDataTransferCodec {
+    readonly storageBinding: ProductRuntimeSuiteDataTransferStorageBinding
+    projectSourceRecord(
+        input: Readonly<{
+            sourceRow: Readonly<{ id: string; fields: Readonly<Record<string, unknown>> }>
+            authenticatedSourceOwnerId: string
+        }>
+    ): ProductRuntimeSuiteDataTransferResult<Readonly<Record<string, unknown>>>
+    mergeTargetRecord(
+        input: Readonly<{
+            record: Readonly<Record<string, unknown>>
+            authenticatedTargetOwnerId: string
+            targetState: unknown | null
+        }>
+    ): ProductRuntimeSuiteDataTransferResult<unknown>
+}
+
 export interface ProductRuntimeBrowserUiArtifact {
     descriptor: ProductRuntimeBrowserUiArtifactDescriptor
     bytes: Buffer
@@ -45,6 +93,8 @@ export interface ProductRuntimeAdapterManifest {
     schemaFingerprint: string
     /** Metahub source namespaces that must be present exactly once in a trusted suite archive. */
     suiteArchiveSources?: readonly Readonly<{ namespace: string }>[]
+    /** Product-owned datasets this exact trusted adapter revision permits the host to transfer. */
+    readonly suiteDataTransferAllowlist?: readonly ProductRuntimeAdapterSuiteDataTransferAllowlistEntry[]
     artifactHash?: string
     browserAdapter?: {
         artifactPath: string
@@ -197,6 +247,8 @@ export interface ProductRuntimeAdapter {
     prepareSuiteArchiveMetahubSnapshot?: (
         snapshot: Readonly<Record<string, unknown>>
     ) => ProductRuntimeMetahubArchiveSnapshotPreparation | undefined
+    /** Product-owned record projection/merge functions for manifest-allowlisted datasets. */
+    readonly suiteDataTransferCodecs?: Readonly<Record<string, ProductRuntimeSuiteDataTransferCodec>>
 }
 
 export interface ResolvedProductRuntimeScene {

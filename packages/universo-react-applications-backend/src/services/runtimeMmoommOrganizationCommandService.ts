@@ -12,6 +12,8 @@ import { assertContext, organizationFailure, storeFailure } from './runtimeMmoom
 import { executeOrganizationMembershipCommand } from './runtimeMmoommOrganizationMembershipCommands'
 import { executeOrganizationQueryCommand } from './runtimeMmoommOrganizationQueryCommands'
 import { executeOrganizationStorageCommand } from './runtimeMmoommOrganizationStorageCommands'
+import { executeOrganizationMarketInventoryCommand } from './runtimeMmoommOrganizationMarketInventoryCommands'
+import { executeOrganizationTreasuryCommand } from './runtimeMmoommOrganizationTreasuryCommands'
 
 /** Runs through the caller's request-scoped transaction executor so records and journals commit atomically. */
 export const executeMmoommOrganizationCommand = async (params: {
@@ -66,6 +68,10 @@ export const executeMmoommOrganizationCommand = async (params: {
         if (membership) return membership
         const storage = await executeOrganizationStorageCommand(shared)
         if (storage) return storage
+        const marketInventory = await executeOrganizationMarketInventoryCommand(shared)
+        if (marketInventory) return marketInventory
+        const treasury = await executeOrganizationTreasuryCommand(shared)
+        if (treasury) return treasury
         return commandUnavailable()
     } catch (error) {
         return storeFailure(error)

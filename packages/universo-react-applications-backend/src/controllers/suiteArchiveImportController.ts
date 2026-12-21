@@ -49,6 +49,20 @@ import { resolveUserId } from '../shared/runtimeHelpers'
 import { remapSuiteArchiveApplication, type SuiteArchiveApplicationCompositionIdMap } from '../services/suiteArchiveImportRemap'
 import type { LoadPublishedApplicationSyncContext } from '../services/applicationSyncContracts'
 import { restoreApplicationLayoutArchiveState } from '../persistence/applicationLayoutArchiveStateStore'
+import { SUITE_DATA_TRANSFER_PACKAGE_CONFIGURATION_PATH } from '@teknokomo/platformo-react-contracts/archive'
+import {
+    assessSuiteArchiveDataTransferPolicy,
+    bindSuiteDataTransferAssessmentToPreviewFingerprint,
+    createSuiteArchiveDataTransferPreviewSummary,
+    getSuiteDataTransferApplyBlockers,
+    validateSuiteDataTransferPackageForImport,
+    type SuiteArchiveDataTransferBindingInput,
+    type SuiteArchiveDataTransferPolicyAssessment,
+    type SuiteArchiveDataTransferPreviewSummary
+} from '../services/suiteArchiveImportDataTransfer'
+import { applySuiteArchiveDataTransfer } from '../services/suiteArchiveImportDataTransferApply'
+import { readSuiteDataTransferPackageZip, type SuiteDataTransferPackageZipReadResult } from '../services/suiteDataTransferPackageZip'
+import { SuiteArchiveZipError } from '../services/suiteArchiveZip'
 
 const ADMIN_ROLES: ApplicationRole[] = ['owner', 'admin']
 const IMPORT_RECEIPT_KEY = 'suiteArchiveImport'
@@ -68,6 +82,7 @@ interface ImportPlan {
     readonly alreadyInstalled: boolean
     readonly requiresDestructiveConfirmation: boolean
     readonly createsSuite: boolean
+    readonly dataTransferSummary: SuiteArchiveDataTransferPreviewSummary | null
 }
 
 interface SuiteArchiveImportController {
@@ -136,6 +151,12 @@ const isCleanApplicationShell = async (application: ApplicationCopySourceRecord,
     return !(await applicationRuntimeSchemaExists(executor, application.schemaName))
 }
 
+const schemaSnapshotForReleaseComparison = (snapshot: unknown): unknown => {
+    const record = asRecord(snapshot)
+    if (!record) return snapshot
+    return Object.fromEntries(Object.entries(record).filter(([key]) => key !== 'generatedAt'))
+}
+
 const isExactInstalledRelease = (
     application: ApplicationCopySourceRecord,
     sourceApplication: SuiteArchiveImportAnalysis['selectedApplication']
@@ -157,7 +178,8 @@ const isExactInstalledRelease = (
     return (
         extractInstalledReleaseVersion(installed) === sourceApplication.bundle.releaseVersion &&
         installed.snapshotHash === expectedSnapshotHash &&
-        stableJson(installed.releaseSchemaSnapshot) === stableJson(sourceApplication.syncSource.incrementalPayload.schemaSnapshot)
+        stableJson(schemaSnapshotForReleaseComparison(installed.releaseSchemaSnapshot)) ===
+            stableJson(schemaSnapshotForReleaseComparison(sourceApplication.syncSource.incrementalPayload.schemaSnapshot))
     )
 }
 
@@ -174,7 +196,9 @@ const buildPlan = async (
     application: ApplicationCopySourceRecord | null,
     analysis: SuiteArchiveImportAnalysis,
     userId: string,
-    executor: DbExecutor
+    executor: DbExecutor,
+    dataTransferPackage: SuiteArchiveDataTransferBindingInput | null = null,
+    dataTransferPolicyAssessment: SuiteArchiveDataTransferPolicyAssessment | null = null
 ): Promise<ImportPlan> => {
     const blockers = [...analysis.blockers]
     const createsSuite = targetApplicationId === NEW_SUITE_TARGET_ID
@@ -234,7 +258,7 @@ const buildPlan = async (
         ({ bundle }) =>
             Array.isArray(bundle.incrementalMigration.diff.destructive) && bundle.incrementalMigration.diff.destructive.length > 0
     )
-    const previewFingerprint = application
+    const basePreviewFingerprint = application
         ? calculateSuiteArchiveImportPreviewFingerprint({
               archiveSha256: analysis.archiveSha256,
               sourceApplicationId: analysis.selectedApplication.sourceApplicationId,
@@ -256,6 +280,14 @@ const buildPlan = async (
                   })
               )
               .digest('hex')
+    const previewFingerprint = dataTransferPolicyAssessment
+        ? bindSuiteDataTransferAssessmentToPreviewFingerprint({
+              basePreviewFingerprint,
+              assessment: dataTransferPolicyAssessment,
+              importingUserId: userId,
+              targetApplicationId
+          })
+        : basePreviewFingerprint
 
     return {
         analysis,
@@ -265,7 +297,22 @@ const buildPlan = async (
         previewFingerprint,
         alreadyInstalled,
         requiresDestructiveConfirmation,
-        createsSuite
+        createsSuite,
+        dataTransferSummary: dataTransferPackage ? createSuiteArchiveDataTransferPreviewSummary(dataTransferPackage) : null
+    }
+}
+
+const addDataTransferWorkspaceBlocker = (plan: ImportPlan, workspaceEnabled: boolean): ImportPlan => {
+    if (!workspaceEnabled || (plan.dataTransferSummary?.records ?? 0) === 0) return plan
+    return {
+        ...plan,
+        blockers: [
+            ...plan.blockers,
+            {
+                code: 'DATA_TRANSFER_WORKSPACE_SCOPE_UNSUPPORTED',
+                message: 'This data-transfer target requires an explicit workspace mapping that this import flow does not provide.'
+            }
+        ]
     }
 }
 
@@ -288,6 +335,11 @@ const writeImportReceipt = async (
             operationId: plan.operationId,
             archiveSha256: plan.analysis.archiveSha256,
             sourceApplicationId: sourceApplication.sourceApplicationId,
+            ...(sourceApplication.bundle.applicationSurface
+                ? { applicationSurface: sourceApplication.bundle.applicationSurface }
+                : existingReceipt?.applicationSurface
+                ? { applicationSurface: existingReceipt.applicationSurface }
+                : {}),
             createdTarget:
                 stagingMarker?.operationId === plan.operationId
                     ? stagingMarker.createdTarget === true
@@ -333,6 +385,9 @@ const previewBody = (targetApplicationId: string, plan: ImportPlan, mode: 'previ
     summary: {
         applications: plan.analysis.applicationCount,
         selectedApplication: plan.analysis.selectedApplication.applicationKey,
+        ...(plan.analysis.selectedApplication.bundle.applicationDisplayName
+            ? { selectedApplicationDisplayName: plan.analysis.selectedApplication.bundle.applicationDisplayName }
+            : {}),
         metahubs: plan.analysis.metahubCount,
         files: plan.analysis.fileCount,
         selectedFiles: plan.analysis.selectedFileCount,
@@ -348,7 +403,8 @@ const previewBody = (targetApplicationId: string, plan: ImportPlan, mode: 'previ
         ),
         requiresDestructiveConfirmation: plan.requiresDestructiveConfirmation,
         productLocks: lockSummaryStatus(plan.analysis.manifest.productArtifacts.length, plan.blockers, 'PRODUCT_'),
-        packageLocks: lockSummaryStatus(plan.analysis.manifest.packages.length, plan.blockers, 'PACKAGE_')
+        packageLocks: lockSummaryStatus(plan.analysis.manifest.packages.length, plan.blockers, 'PACKAGE_'),
+        ...(plan.dataTransferSummary ? { dataTransfer: plan.dataTransferSummary } : {})
     },
     blockers: plan.blockers
 })
@@ -382,32 +438,42 @@ const authorizeTarget = async (req: Request, res: Response, getRequestDbExecutor
     }
 }
 
-const inspectBody = (analysis: SuiteArchiveImportAnalysis) => ({
-    status: analysis.blockers.length > 0 ? 'blocked' : 'inspectable',
-    mode: 'inspect',
-    archiveSha256: analysis.archiveSha256,
-    archiveVersion: analysis.manifest.archiveVersion,
-    platformContractAbiVersion: analysis.manifest.platformContractAbiVersion,
-    inventory: {
-        applications: analysis.manifest.applications.map((application) => ({
-            sourceApplicationId: application.sourceApplicationId,
-            applicationKey: application.applicationKey,
-            sourceKind: application.sourceKind
-        })),
-        metahubs: analysis.metahubCount,
-        files: analysis.manifest.files.map((file) => ({
-            path: file.path,
-            kind: file.kind,
-            mediaType: file.mediaType,
-            size: file.size,
-            sha256: file.sha256
-        })),
-        dataCategories: analysis.manifest.dataCategories,
-        packageLocks: analysis.manifest.packages.length,
-        productLocks: analysis.manifest.productArtifacts.length
-    },
-    blockers: analysis.blockers
-})
+const inspectBody = (analysis: SuiteArchiveImportAnalysis, dataTransferPackage: SuiteArchiveDataTransferBindingInput | null = null) => {
+    const applicationDisplayNames = new Map(
+        analysis.applications.map(({ sourceApplicationId, bundle }) => [sourceApplicationId, bundle.applicationDisplayName] as const)
+    )
+    return {
+        status: analysis.blockers.length > 0 ? 'blocked' : 'inspectable',
+        mode: 'inspect',
+        archiveSha256: analysis.archiveSha256,
+        archiveVersion: analysis.manifest.archiveVersion,
+        platformContractAbiVersion: analysis.manifest.platformContractAbiVersion,
+        inventory: {
+            applications: analysis.manifest.applications.map((application) => {
+                const applicationDisplayName = applicationDisplayNames.get(application.sourceApplicationId)
+                return {
+                    sourceApplicationId: application.sourceApplicationId,
+                    applicationKey: application.applicationKey,
+                    sourceKind: application.sourceKind,
+                    ...(applicationDisplayName ? { applicationDisplayName } : {})
+                }
+            }),
+            metahubs: analysis.metahubCount,
+            files: analysis.manifest.files.map((file) => ({
+                path: file.path,
+                kind: file.kind,
+                mediaType: file.mediaType,
+                size: file.size,
+                sha256: file.sha256
+            })),
+            dataCategories: analysis.manifest.dataCategories,
+            packageLocks: analysis.manifest.packages.length,
+            productLocks: analysis.manifest.productArtifacts.length,
+            ...(dataTransferPackage ? { dataTransfer: createSuiteArchiveDataTransferPreviewSummary(dataTransferPackage) } : {})
+        },
+        blockers: analysis.blockers
+    }
+}
 
 export const createSuiteArchiveImportController = (
     getRequestDbExecutor: (req: Request) => DbExecutor,
@@ -454,14 +520,81 @@ export const createSuiteArchiveImportController = (
             }
 
             let analysis: SuiteArchiveImportAnalysis
+            let dataTransferPackage: SuiteArchiveDataTransferBindingInput | null = null
+            let dataTransferPolicyAssessment: SuiteArchiveDataTransferPolicyAssessment | null = null
             try {
-                analysis = await analyzeSuiteArchiveForImport(req.body, parsedRequest.query.sourceApplicationId, {
-                    executor,
-                    productRuntimeAdapterRegistry: req.app?.locals?.productRuntimeAdapterRegistry as
+                let dataTransferArchive: SuiteDataTransferPackageZipReadResult | null = null
+                try {
+                    dataTransferArchive = await readSuiteDataTransferPackageZip(req.body)
+                } catch (error) {
+                    if (!(error instanceof SuiteArchiveZipError) || error.code !== 'INVALID_MANIFEST') {
+                        if (error instanceof SuiteArchiveZipError) {
+                            throw new SuiteArchiveImportValidationError(
+                                error.code === 'ARCHIVE_TOO_LARGE' ? 413 : 422,
+                                `SUITE_DATA_TRANSFER_PACKAGE_${error.code}`
+                            )
+                        }
+                        throw error
+                    }
+                }
+
+                const configurationArchiveBytes = dataTransferArchive
+                    ? dataTransferArchive.files.get(SUITE_DATA_TRANSFER_PACKAGE_CONFIGURATION_PATH)
+                    : req.body
+                if (!configurationArchiveBytes)
+                    throw new SuiteArchiveImportValidationError(422, 'DATA_TRANSFER_CONFIGURATION_ARCHIVE_MISSING')
+
+                const configurationAnalysis = await analyzeSuiteArchiveForImport(
+                    configurationArchiveBytes,
+                    parsedRequest.query.sourceApplicationId,
+                    {
+                        executor,
+                        productRuntimeAdapterRegistry: req.app?.locals?.productRuntimeAdapterRegistry as
+                            | ProductRuntimeAdapterRegistry
+                            | undefined,
+                        metahubRestoreHostAvailable: Boolean(restoreMetahubs)
+                    }
+                )
+                if (dataTransferArchive) {
+                    const dataFiles = new Map<string, Uint8Array>()
+                    for (const file of dataTransferArchive.manifest.files) {
+                        if (file.kind !== 'jsonl-dataset') continue
+                        const bytes = dataTransferArchive.files.get(file.path)
+                        if (!bytes) throw new SuiteArchiveImportValidationError(422, 'DATA_TRANSFER_DATASET_FILE_MISSING')
+                        dataFiles.set(file.path, bytes)
+                    }
+                    dataTransferPackage = {
+                        manifest: dataTransferArchive.manifest,
+                        dataManifests: dataTransferArchive.dataManifests,
+                        dataFiles
+                    }
+                    const boundConfigurationAnalysis: SuiteArchiveImportAnalysis = {
+                        ...configurationAnalysis,
+                        archiveSha256: createHash('sha256').update(req.body).digest('hex'),
+                        blockers: [
+                            ...configurationAnalysis.blockers,
+                            ...validateSuiteDataTransferPackageForImport(dataTransferPackage, configurationAnalysis)
+                        ]
+                    }
+                    const productRuntimeAdapterRegistry = req.app?.locals?.productRuntimeAdapterRegistry as
                         | ProductRuntimeAdapterRegistry
-                        | undefined,
-                    metahubRestoreHostAvailable: Boolean(restoreMetahubs)
-                })
+                        | undefined
+                    dataTransferPolicyAssessment = assessSuiteArchiveDataTransferPolicy(
+                        dataTransferPackage,
+                        boundConfigurationAnalysis,
+                        productRuntimeAdapterRegistry
+                    )
+                    analysis = {
+                        ...boundConfigurationAnalysis,
+                        blockers: [
+                            ...boundConfigurationAnalysis.blockers,
+                            ...dataTransferPolicyAssessment.blockers,
+                            ...getSuiteDataTransferApplyBlockers(dataTransferPackage)
+                        ]
+                    }
+                } else {
+                    analysis = configurationAnalysis
+                }
             } catch (error) {
                 if (error instanceof SuiteArchiveImportValidationError) {
                     return res.status(error.statusCode).json({ error: error.code })
@@ -469,11 +602,22 @@ export const createSuiteArchiveImportController = (
                 throw error
             }
 
-            if (parsedRequest.query.mode === 'inspect') return res.status(200).json(inspectBody(analysis))
+            if (parsedRequest.query.mode === 'inspect') return res.status(200).json(inspectBody(analysis, dataTransferPackage))
 
             const application = createsSuite ? null : await findApplicationCopySource(executor, parsedRequest.targetApplicationId)
             if (!createsSuite && !application) return res.status(404).json({ error: 'Application not found' })
-            const plan = await buildPlan(parsedRequest.targetApplicationId, application, analysis, userId, executor)
+            const plan = addDataTransferWorkspaceBlocker(
+                await buildPlan(
+                    parsedRequest.targetApplicationId,
+                    application,
+                    analysis,
+                    userId,
+                    executor,
+                    dataTransferPackage,
+                    dataTransferPolicyAssessment
+                ),
+                Boolean(application?.workspacesEnabled)
+            )
 
             if (parsedRequest.query.mode === 'preview' || parsedRequest.query.mode === 'dry-run') {
                 return res.status(200).json(previewBody(parsedRequest.targetApplicationId, plan, parsedRequest.query.mode))
@@ -524,7 +668,18 @@ export const createSuiteArchiveImportController = (
                     ? null
                     : await findApplicationCopySource(executor, parsedRequest.targetApplicationId)
                 if (!createsSuite && !currentApplication) return res.status(404).json({ error: 'Application not found' })
-                const currentPlan = await buildPlan(parsedRequest.targetApplicationId, currentApplication, analysis, userId, executor)
+                const currentPlan = addDataTransferWorkspaceBlocker(
+                    await buildPlan(
+                        parsedRequest.targetApplicationId,
+                        currentApplication,
+                        analysis,
+                        userId,
+                        executor,
+                        dataTransferPackage,
+                        dataTransferPolicyAssessment
+                    ),
+                    Boolean(currentApplication?.workspacesEnabled)
+                )
                 if (currentPlan.blockers.length > 0) {
                     return res.status(409).json({
                         error: 'SUITE_ARCHIVE_IMPORT_BLOCKED',
@@ -559,9 +714,10 @@ export const createSuiteArchiveImportController = (
                         userId,
                         operationId: currentPlan.operationId,
                         archiveSha256: analysis.archiveSha256,
-                        applications: analysis.applications.map(({ sourceApplicationId, applicationKey }) => ({
+                        applications: analysis.applications.map(({ sourceApplicationId, applicationKey, bundle }) => ({
                             sourceApplicationId,
-                            applicationKey
+                            applicationKey,
+                            applicationDisplayName: bundle.applicationDisplayName
                         })),
                         ...(currentApplication
                             ? {
@@ -576,6 +732,42 @@ export const createSuiteArchiveImportController = (
                 stagingStarted = true
 
                 const targetsBySourceId = new Map(staged.targets.map((target) => [target.sourceApplicationId, target]))
+                const applyDataTransferRecords = async (): Promise<void> => {
+                    if (!dataTransferPackage || dataTransferPackage.manifest.totals.recordCount === 0) return
+                    if (!dataTransferPolicyAssessment) throw new Error('DATA_TRANSFER_POLICY_ASSESSMENT_MISSING')
+                    const productRuntimeAdapterRegistry = req.app?.locals?.productRuntimeAdapterRegistry as
+                        | ProductRuntimeAdapterRegistry
+                        | undefined
+                    if (!productRuntimeAdapterRegistry) throw new Error('DATA_TRANSFER_TRUSTED_ADAPTER_UNAVAILABLE')
+
+                    const dataTargets = []
+                    for (const target of staged.targets) {
+                        const manifest = dataTransferPackage.dataManifests.get(target.sourceApplicationId)
+                        if (!manifest || manifest.totals.recordCount === 0) continue
+                        await ensureApplicationAccess(executor, userId, target.application.id, ADMIN_ROLES)
+                        const installedApplication = await findApplicationCopySource(executor, target.application.id)
+                        if (!installedApplication) throw new Error('DATA_TRANSFER_TARGET_APPLICATION_MISSING')
+                        dataTargets.push({
+                            sourceApplicationId: target.sourceApplicationId,
+                            application: {
+                                id: installedApplication.id,
+                                schemaName: installedApplication.schemaName,
+                                workspacesEnabled: installedApplication.workspacesEnabled
+                            }
+                        })
+                    }
+                    if (dataTargets.length === 0) throw new Error('DATA_TRANSFER_TARGET_MAPPING_MISSING')
+                    await applySuiteArchiveDataTransfer({
+                        dataTransfer: dataTransferPackage,
+                        analysis,
+                        productRuntimeAdapterRegistry,
+                        expectedPolicyFingerprint: dataTransferPolicyAssessment.fingerprint,
+                        operationId: currentPlan.operationId,
+                        importingUserId: userId,
+                        targets: dataTargets,
+                        runTransaction: runCommittedImportMutation
+                    })
+                }
                 const targetApplicationIdByKey = new Map<string, string>()
                 for (const sourceApplication of analysis.manifest.applications) {
                     const target = targetsBySourceId.get(sourceApplication.sourceApplicationId)
@@ -740,6 +932,7 @@ export const createSuiteArchiveImportController = (
                     )
                 })
                 if (fullyActivatedReplay) {
+                    await applyDataTransferRecords()
                     await verifySuiteArchiveImportActivation(executor, {
                         userId,
                         operationId: currentPlan.operationId,
@@ -902,6 +1095,8 @@ export const createSuiteArchiveImportController = (
                         status: String(syncBody.status ?? 'synced')
                     })
                 }
+
+                await applyDataTransferRecords()
 
                 for (const target of staged.targets) {
                     const sourceApplication = importApplicationsBySourceId.get(target.sourceApplicationId)

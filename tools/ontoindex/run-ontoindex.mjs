@@ -18,12 +18,12 @@ import { pathToFileURL } from 'node:url'
 // Keep in sync with:
 //   .agents/skills/ontoindex-code-intelligence/SKILL.md (metadata.version)
 //   .agents/skills/SOURCES.md (ledger row)
-export const PINNED_VERSION = '2.0.10'
+export const PINNED_VERSION = '3.2.3'
 
 export const BINARY = process.platform === 'win32' ? 'ontoindex.cmd' : 'ontoindex'
 // `.cmd` shims on Windows require a shell; elsewhere keep shell disabled.
 const SHELL = process.platform === 'win32'
-const INSTALL_URL = `https://github.com/ontograph/ontoindex/releases/download/v${PINNED_VERSION}/ontoindex-${PINNED_VERSION}.tgz`
+const INSTALL_URL = `https://github.com/ontograph/ontoindex/releases/download/github-release/${PINNED_VERSION}/ontoindex-${PINNED_VERSION}.tgz`
 
 // Exported for unit testing; returns the process exit code instead of calling
 // process.exit, so the suite can assert behavior without tearing down the runner.
@@ -44,8 +44,8 @@ export function run(argv, deps = {}) {
                 'OntoIndex CLI not found on PATH.',
                 `Install the pinned version (${PINNED_VERSION}) per the contributor docs:`,
                 '  docs/en/contributing/ontoindex-code-intelligence.md',
-                'Quick install:',
-                `  pnpm add -g ${INSTALL_URL}`
+                `Release archive: ${INSTALL_URL}`,
+                'Download and verify SHA256SUMS, then install the local archive as documented.'
             ].join('\n')
         )
         return 127

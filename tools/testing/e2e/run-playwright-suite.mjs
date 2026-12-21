@@ -9,6 +9,7 @@ import {
     requiresImmutableMmoommProductLock,
     requiresMmoommProductAdapter
 } from './support/mmoommProductAdapterEnvironment.mjs'
+import { startManagedBackendRestartControl } from './support/managedBackendRestart.mjs'
 
 const env = loadE2eEnvironment()
 ensureE2eDirectories()
@@ -22,6 +23,7 @@ const mmoommAdapterEnvironment = requiresMmoommProductAdapter(playwrightArgs)
           requireGitProvenance: requiresImmutableMmoommProductLock(playwrightArgs)
       })
     : {}
+const requiresManagedBackendRestart = playwrightArgs.some((argument) => argument.endsWith('mmoomm-mvp-plus-suite-import.spec.ts'))
 const baseCommandEnv = {
     ...withoutE2eRunLockDelegation(process.env),
     ...mmoommAdapterEnvironment,
@@ -40,6 +42,7 @@ let serverProcess = null
 let serverProcessDetached = false
 let runnerStopping = false
 let runLockLease = null
+let managedBackendRestartControl = null
 const lockPath = `${artifactsDir}/run.lock`
 const testResultsDir = `${repoRoot}/test-results`
 const playwrightReportDir = `${repoRoot}/playwright-report`
@@ -304,7 +307,11 @@ async function stopServerIfOwned() {
 async function runPlaywrightTests(args) {
     const child = spawn('pnpm', ['exec', 'playwright', 'test', '-c', 'tools/testing/e2e/playwright.config.mjs', ...args], {
         cwd: repoRoot,
-        env: baseCommandEnv,
+        env: {
+            ...baseCommandEnv,
+            E2E_MANAGED_BACKEND_RESTART_URL: managedBackendRestartControl?.url ?? '',
+            E2E_MANAGED_BACKEND_RESTART_TOKEN: managedBackendRestartControl?.token ?? ''
+        },
         stdio: 'inherit'
     })
 
@@ -335,6 +342,17 @@ async function finalizeAndExit(code) {
             await cleanupE2eRun({ quiet: false })
         } catch (error) {
             manifestCleanupError = error
+        }
+    }
+
+    if (managedBackendRestartControl) {
+        const control = managedBackendRestartControl
+        managedBackendRestartControl = null
+        try {
+            await control.close()
+        } catch (error) {
+            cleanupFailed = true
+            console.error(`[e2e-runner] Failed to close managed backend restart control: ${toErrorMessage(error)}`)
         }
     }
 
@@ -387,7 +405,22 @@ async function main() {
         }
 
         await runFullReset('runner-pre-start')
-        await startServerIfNeeded()
+        const serverStartedByRunner = await startServerIfNeeded()
+        if (requiresManagedBackendRestart && serverStartedByRunner) {
+            managedBackendRestartControl = await startManagedBackendRestartControl(async () => {
+                const previousPid = serverProcess?.pid
+                if (!Number.isInteger(previousPid) || previousPid <= 0) {
+                    throw new Error('The runner does not own a restartable E2E backend process')
+                }
+
+                await stopServerIfOwned()
+                runnerStopping = false
+                const restartedByRunner = await startServerIfNeeded()
+                if (!restartedByRunner || !Number.isInteger(serverProcess?.pid) || serverProcess.pid === previousPid) {
+                    throw new Error('The managed E2E backend did not restart as a new owned process')
+                }
+            })
+        }
         const exitCode = await runPlaywrightTests(playwrightArgs)
         await finalizeAndExit(exitCode)
     } catch (error) {

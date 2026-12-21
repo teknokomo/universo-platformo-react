@@ -1,4 +1,4 @@
-> **Last Reviewed**: 2026-11-01 (refreshed: repository 0.88.0-alpha; Messenger App runtime, catalog, and bot-binding contracts added)
+> **Last Reviewed**: 2026-12-20 (refreshed: repository 0.95.0-alpha; suite archive and trusted MMOOMM runtime boundaries reviewed)
 
 # Technical Context
 

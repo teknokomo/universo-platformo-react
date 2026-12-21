@@ -1,4 +1,4 @@
-> **Last Reviewed**: 2026-11-01 (refreshed: repository 0.88.0-alpha; Messenger App template and public runtime baseline added)
+> **Last Reviewed**: 2026-12-20 (refreshed: repository 0.95.0-alpha; suite archive import and MMOOMM PlayCanvas runtime baseline reviewed)
 
 # Project Brief - Universo Platformo
 
@@ -45,7 +45,7 @@ The platform is also the foundation for two larger initiatives:
 
 ## Current Status
 
--   **Repository version**: `0.88.0-alpha`.
+-   **Repository version**: `0.95.0-alpha`.
 -   **Architecture status**: in active transition from a "feature packages
     on `universo-template-mui`" layout to an "everything is an Application
     on `apps-template-mui`" layout. Legacy packages remain functional and

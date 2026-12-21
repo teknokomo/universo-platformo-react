@@ -180,7 +180,8 @@ export async function listApplications(
 ): Promise<{ items: ApplicationListItemRecord[]; total: number }> {
     const parameters: unknown[] = [input.userId, input.showAll]
     let whereSql = `WHERE ${activeRowPredicate('a')}
-        AND ($2::boolean = true OR membership.user_id IS NOT NULL OR (a.is_public = true AND a.show_in_app_list = true))`
+        AND ($2::boolean = true OR membership.user_id IS NOT NULL OR (a.is_public = true AND a.show_in_app_list = true))
+        AND ($2::boolean = true OR a.installed_release_metadata->'suiteArchiveImport'->>'applicationSurface' IS DISTINCT FROM 'configuration')`
 
     if (input.search) {
         parameters.push(`%${input.search}%`)

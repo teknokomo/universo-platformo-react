@@ -6,7 +6,7 @@ description: Source-backed MMOOMM MVP Plus runtime capabilities and acceptance b
 
 ## Scope and evidence
 
-The Platformo and MMOOMM source trees contain the product UI, PlayCanvas widget controllers, server policies, runtime command services, authoring data, and persistence adapters described here. The `main-21` candidate passed a clean 24-application/24-metahub suite import and the consolidated MMOOMM gameplay/multiplayer browser journey on 2026-12-14. This is integration evidence for a local Platformo worktree and the pushed MMOOMM product revision, not a final published integration release; the final ZIP must be regenerated from published Platformo commits.
+The Platformo and MMOOMM source trees contain the product UI, PlayCanvas widget controllers, server policies, runtime command services, authoring data, and persistence adapters described here. Candidate `mmoomm-pa8-20261220-06` passed the 24-application/24-metahub generator and clean-target import gates on 2026-12-20 (2/2 each). The runtime journey includes the embedded Ringo participant fix for externally managed auth UUIDs. The tested source corresponds to Platformo commit `2251b9c332a92dbe7a565313fac6190fd096ff62` and MMOOMM revision `ef4fa2589c2682c4aca457442867f4d5f5ef1320`; the open draft PRs must merge before regenerating the release ZIP from `main`.
 
 ![English desktop capture of the imported MMOOMM PlayCanvas workspace.](../.gitbook/assets/mmoomm-mvp-plus/full-window-runtime-en.png)
 
@@ -32,6 +32,6 @@ On a successful decline or abandonment, the runtime updates the player mission t
 
 ## Responsive layout and browser acceptance
 
-The `main-21` browser journey passed English/Russian, light/dark, desktop/tablet/mobile runtime checks, keyboard focus, and no page-level horizontal overflow. The acceptance uses the current imported product runtime and does not claim mechanics that are not described above.
+The `mmoomm-pa8-20261220-06` browser journey passed English/Russian, light/dark, desktop/tablet/mobile runtime checks, keyboard focus, and no page-level horizontal overflow. The acceptance uses the current imported product runtime and does not claim mechanics that are not described above.
 
 The clean import and local candidate acceptance are verified; public release publication and final ZIP regeneration remain open. See [MMOOMM PlayCanvas application runtime](../platform/mmoomm-playcanvas-application-runtime.md) and [MMOOMM extraction testing and evidence](../platform/mmoomm-extraction-testing.md) for the host boundary and final acceptance gates.

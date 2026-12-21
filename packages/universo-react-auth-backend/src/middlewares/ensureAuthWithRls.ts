@@ -62,6 +62,8 @@ export type RequestWithDbContext = AuthenticatedRequest & BaseRequestWithDbConte
  */
 export interface EnsureAuthWithRlsOptions {
     getKnex: () => Knex
+    /** Resolves a server-owned isolation policy before any request transaction query runs. */
+    resolveTransactionIsolation?: (req: Request) => 'repeatable-read' | undefined
 }
 
 /**
@@ -359,6 +361,12 @@ export function createEnsureAuthWithRls(options: EnsureAuthWithRlsOptions) {
                         // Begin a request-level transaction — JWT claims will be transaction-local.
                         // This guarantees claims auto-disappear on COMMIT/ROLLBACK, preventing leaks.
                         await knex.raw('BEGIN').connection(connection)
+                        const transactionIsolation = options.resolveTransactionIsolation?.(req)
+                        if (transactionIsolation === 'repeatable-read') {
+                            await knex.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ').connection(connection)
+                        } else if (transactionIsolation !== undefined) {
+                            throw new Error('Unsupported request transaction isolation policy')
+                        }
                         await knex.raw(buildSetLocalStatementTimeoutSql(REQUEST_STATEMENT_TIMEOUT_MS)).connection(connection)
 
                         session = createDbSession({

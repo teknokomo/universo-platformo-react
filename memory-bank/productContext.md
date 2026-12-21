@@ -1,4 +1,4 @@
-> **Last Reviewed**: 2026-11-01 (refreshed: repository 0.88.0-alpha; Messenger App MAX/Telegram runtime and bot bindings added)
+> **Last Reviewed**: 2026-12-20 (refreshed: repository 0.95.0-alpha; suite archive import and MMOOMM PlayCanvas runtime baseline reviewed)
 
 # Product Context
 
@@ -164,7 +164,7 @@ product.
 
 ## Current Status
 
--   **Repository version**: `0.88.0-alpha`.
+-   **Repository version**: `0.95.0-alpha`.
 -   **Recent focus**: Messenger App MAX/Telegram bot bindings, catalog visibility, and bounded public runtime; LMS guest quiz delivery, answer persistence/retries, and workspace-scoped reporting; preserve the completed Entity-backed Marketing Page authoring/runtime, unified application-template widgets/scoped layouts, and shared MUI selection controls. Interpretation Network and PlayCanvas/MMOOMM remain major runtime workloads.
 -   **Platform groundwork**: ongoing consolidation of the metahub
     configuration model, the entity type constructor, and the

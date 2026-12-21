@@ -4,7 +4,7 @@ description: Compose a metahub from immutable published versions and review sour
 
 # Published Metahub Source Dependencies
 
-> **Verification status:** Focused backend/frontend tests pass for source-version impact preview and atomic publication-fork compare/update. The `main-21` clean-target import also verified the 24-metahub linked graph. This page documents the source-management workflow; it does not claim separate browser acceptance of every authoring interaction.
+> **Verification status:** Focused backend/frontend tests pass for source-version impact preview and atomic publication-fork compare/update. The `mmoomm-pa8-20261220-06` clean-target import also verified the 24-metahub linked graph. This page documents the source-management workflow; it does not claim separate browser acceptance of every authoring interaction.
 
 ## What a source dependency means
 

@@ -55,6 +55,7 @@ describeIntegration('Application public catalog visibility PostgreSQL behavior',
             const unlistedPublicId = generateUuidV7()
             const closedListedId = generateUuidV7()
             const memberUnlistedId = generateUuidV7()
+            const memberConfigurationId = generateUuidV7()
             const marker = `catalog-visibility-${generateUuidV7().slice(-8)}`
 
             for (const [id, emailPrefix] of [
@@ -87,9 +88,18 @@ describeIntegration('Application public catalog visibility PostgreSQL behavior',
                 ]
             )
             await trx.raw(
+                `INSERT INTO applications.obj_applications (id, name, is_public, show_in_app_list, installed_release_metadata)
+                 VALUES (?, ?::jsonb, true, true, ?::jsonb)`,
+                [
+                    memberConfigurationId,
+                    JSON.stringify(applicationName(`${marker} source configuration`)),
+                    JSON.stringify({ suiteArchiveImport: { applicationSurface: 'configuration' } })
+                ]
+            )
+            await trx.raw(
                 `INSERT INTO applications.rel_application_users (id, application_id, user_id, role)
-                 VALUES (?, ?, ?, 'owner')`,
-                [generateUuidV7(), memberUnlistedId, ownerId]
+                 VALUES (?, ?, ?, 'owner'), (?, ?, ?, 'owner')`,
+                [generateUuidV7(), memberUnlistedId, ownerId, generateUuidV7(), memberConfigurationId, ownerId]
             )
 
             const executor = createKnexExecutor(trx)
@@ -112,6 +122,14 @@ describeIntegration('Application public catalog visibility PostgreSQL behavior',
             })
             expect(hiddenSearch).toEqual({ items: [], total: 0 })
 
+            const hiddenConfigurationSearch = await listApplications(executor, {
+                ...baseInput,
+                userId: ownerId,
+                showAll: false,
+                search: `${marker} source configuration`
+            })
+            expect(hiddenConfigurationSearch).toEqual({ items: [], total: 0 })
+
             const ownerRows = await listApplications(executor, { ...baseInput, userId: ownerId, showAll: false })
             expect(ownerRows.total).toBe(2)
             expect(ownerRows.items.map(({ id }) => id).sort()).toEqual([listedPublicId, memberUnlistedId].sort())
@@ -123,14 +141,14 @@ describeIntegration('Application public catalog visibility PostgreSQL behavior',
                 limit: 2,
                 offset: 1
             })
-            expect(privilegedPage.total).toBe(4)
+            expect(privilegedPage.total).toBe(5)
             expect(privilegedPage.items).toHaveLength(2)
             expect(privilegedPage.items.map(({ id }) => id)).toEqual([listedPublicId, memberUnlistedId])
 
             const privilegedAll = await listApplications(executor, { ...baseInput, userId: nonMemberId, showAll: true })
-            expect(privilegedAll.total).toBe(4)
+            expect(privilegedAll.total).toBe(5)
             expect(privilegedAll.items.map(({ id }) => id).sort()).toEqual(
-                [listedPublicId, unlistedPublicId, closedListedId, memberUnlistedId].sort()
+                [listedPublicId, unlistedPublicId, closedListedId, memberUnlistedId, memberConfigurationId].sort()
             )
         })
     })

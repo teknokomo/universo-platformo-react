@@ -300,6 +300,12 @@ export const createValidShadowPlanFixture = (): MmoommShadowPlan => {
                             kind: 'turnover',
                             dimensions: ['OwnerKey', 'NomenclatureCode'],
                             resources: ['Quantity', 'Cost']
+                        },
+                        {
+                            codename: 'stockByStation',
+                            kind: 'balance',
+                            dimensions: ['OwnerKey', 'StationCode', 'NomenclatureCode'],
+                            resources: ['Quantity', 'Cost']
                         }
                     ]
                 }

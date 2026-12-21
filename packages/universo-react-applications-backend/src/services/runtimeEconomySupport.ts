@@ -299,7 +299,10 @@ export const resolveEnumValueLabels = async (
 // D3 economy constants (materialized `_app_constants`, fail-soft reads)
 // ---------------------------------------------------------------------------
 
-export const resolveEconomyConstants = async (executor: DbExecutor, ctx: RuntimeSchemaContext): Promise<Map<string, unknown>> => {
+export const resolveEconomyConstants = async (
+    executor: DbExecutor,
+    ctx: Pick<RuntimeSchemaContext, 'schemaName' | 'schemaIdent'>
+): Promise<Map<string, unknown>> => {
     const allConstants = await loadApplicationRuntimeConstants(executor, ctx.schemaName)
     const groupRows = (await executor.query(
         `
@@ -340,7 +343,7 @@ export const readStringConstant = (constants: Map<string, unknown>, codename: st
 // Row loading helpers
 // ---------------------------------------------------------------------------
 
-export const buildEconomyActiveCondition = (ctx: RuntimeSchemaContext, collection: EconomyCollection): string =>
+export const buildEconomyActiveCondition = (ctx: Pick<RuntimeSchemaContext, 'currentWorkspaceId'>, collection: EconomyCollection): string =>
     buildRuntimeActiveRowCondition(collection.lifecycleContract, collection.config, undefined, ctx.currentWorkspaceId)
 
 export const loadNomenclatureRowsByCode = async (

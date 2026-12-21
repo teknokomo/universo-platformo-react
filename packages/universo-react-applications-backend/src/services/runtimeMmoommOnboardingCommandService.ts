@@ -571,10 +571,16 @@ export const executeMmoommOnboardingCommand = async (input: {
     ) {
         return commandUnavailable()
     }
+    const change = parsed.data.change
+    const startSelectionAlreadyPersisted =
+        change.type === 'select-start' &&
+        current.selection.avatarCode === change.avatarCode &&
+        current.selection.shipModelCode === change.shipModelCode &&
+        current.selection.worldCode === change.worldCode
     let reconnectRequired = false
-    if (parsed.data.change.type === 'select-start') {
+    if (change.type === 'select-start') {
         reconnectRequired =
-            transition.data.changed === false
+            transition.data.changed === false || startSelectionAlreadyPersisted
                 ? true
                 : await applyStartSelectionToUnusedShip({
                       store: input.store,

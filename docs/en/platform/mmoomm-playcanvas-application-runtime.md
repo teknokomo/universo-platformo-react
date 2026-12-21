@@ -4,7 +4,7 @@ description: Distinguish the authenticated full-window PlayCanvas application re
 
 # MMOOMM PlayCanvas Application Runtime
 
-> **Acceptance status:** The 2026-12-14 `main-21` clean-target journey passed against the dedicated authenticated PlayCanvas renderer. It verified the imported runtime, two independently authenticated users with shared ship movement/control, reconnect, keyboard and responsive checks, and no page-level horizontal overflow. The final archive from published Platformo revisions remains pending.
+> **Acceptance status:** The 2026-12-20 clean-target run `mmoomm-pa8-20261220-06` passed 2/2 against the dedicated authenticated PlayCanvas renderer. It verified the imported full-window runtime, two independently authenticated users with shared ship movement/control, lease fencing, reconnect, keyboard and responsive checks, no page-level horizontal overflow, and the embedded Ringo participant list. The candidate corresponds to Platformo commit `2251b9c332a92dbe7a565313fac6190fd096ff62` and MMOOMM revision `ef4fa2589c2682c4aca457442867f4d5f5ef1320`; the open draft PRs must merge before release regeneration.
 
 ![English desktop capture of the authenticated full-window MMOOMM PlayCanvas runtime.](../.gitbook/assets/mmoomm-mvp-plus/full-window-runtime-en.png)
 

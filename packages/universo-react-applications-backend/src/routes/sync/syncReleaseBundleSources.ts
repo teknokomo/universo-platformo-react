@@ -92,6 +92,7 @@ export function createPublicationApplicationReleaseBundle(options: {
     return createApplicationReleaseBundle({
         applicationId: options.application.id,
         applicationKey: options.application.id,
+        applicationDisplayName: options.application.name,
         releaseVersion: resolveApplicationReleaseVersion({
             publicationVersionId: options.syncContext.publicationVersionId,
             snapshot: options.syncContext.snapshot,

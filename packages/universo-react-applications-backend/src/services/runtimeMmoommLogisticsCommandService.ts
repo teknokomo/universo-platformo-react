@@ -11,15 +11,12 @@ import { describeFlightContextForRuntimeScope } from './runtimeFlightRoomBridge'
 import { ensureMmoommStarterShip } from './runtimeMmoommStarterShip'
 import type { MmoommCommandPolicy } from './runtimeMmoommCommandPolicySelection'
 import {
-    canonicalStockJson,
     compareCode,
-    inventoryLinesToStock,
     logisticsCodeSchema,
     logisticsPayloadSchemas,
     parseTransition,
     type LogisticsPolicyIntent,
     localizedNameSchema,
-    MAX_LOGISTICS_INVENTORY_ROWS,
     MAX_LOGISTICS_ITEMS,
     MAX_LOGISTICS_QUANTITY,
     MAX_LOGISTICS_SNAPSHOT_CARGO_LINES,
@@ -27,6 +24,8 @@ import {
     MAX_LOGISTICS_SNAPSHOT_SHIPMENTS,
     MAX_LOGISTICS_WORLDS,
     MAX_SAFE_INTEGER,
+    DEFAULT_LOGISTICS_TRANSIT_DURATION_MS,
+    logisticsTransitDurationSchema,
     parseBoundedJson,
     parsePolicyState,
     parseStock,
@@ -35,7 +34,6 @@ import {
     revisionSchema,
     safeLocalizedName,
     serializeState,
-    serializeStock,
     stockToInventoryLines,
     type LogisticsChange,
     type LogisticsCommandName,
@@ -48,6 +46,13 @@ import {
     type WorldView
 } from './runtimeMmoommLogisticsState'
 import { UpdateFailure } from '../shared/runtimeHelpers'
+import type { DbExecutor } from '@universo-react/utils'
+import {
+    appendRuntimeMmoommWarehouseMovement,
+    appendRuntimeMmoommWarehouseTransfer,
+    lockRuntimeMmoommInventory,
+    readRuntimeMmoommWarehouseInventory
+} from './runtimeMmoommInventoryLedger'
 import {
     commandConflict,
     commandResponse,
@@ -79,7 +84,6 @@ export { logisticsPayloadSchemas }
 type LogisticsRuntime = Readonly<{
     stateRow: MmoommDomainRow | null
     state: LogisticsState
-    inventoryRow: MmoommDomainRow | null
     sourceStock: Readonly<Record<string, number>>
     ship: MmoommDomainRow
     source: WorldView
@@ -143,7 +147,6 @@ const assertLogisticsDomainSchema = async (store: RuntimeDomainStore): Promise<v
     const shipOperationsState = await store.resolveObject(OBJECTS.shipOperationsState)
     const productionCatalog = await store.resolveObject(OBJECTS.productionCatalog)
     const logisticsState = await store.resolveObject(OBJECTS.logisticsState)
-    const logisticsInventory = await store.resolveObject(OBJECTS.logisticsInventoryState)
     const expected: Array<readonly [MmoommDomainObject, string, string]> = [
         [world, 'Code', 'STRING'],
         [world, 'NameEn', 'STRING'],
@@ -179,11 +182,7 @@ const assertLogisticsDomainSchema = async (store: RuntimeDomainStore): Promise<v
         [logisticsState, 'CarrierId', 'REF'],
         [logisticsState, 'SourceLocationId', 'REF'],
         [logisticsState, 'Revision', 'NUMBER'],
-        [logisticsState, 'StateJson', 'STRING'],
-        [logisticsInventory, 'OwnerUserId', 'STRING'],
-        [logisticsInventory, 'LocationId', 'REF'],
-        [logisticsInventory, 'StockJson', 'STRING'],
-        [logisticsInventory, 'UpdatedAtMs', 'NUMBER']
+        [logisticsState, 'StateJson', 'STRING']
     ]
     for (const [object, codename, dataType] of expected) validateField(object, codename, dataType)
 }
@@ -312,25 +311,6 @@ const starterInventory = async (store: RuntimeDomainStore, itemCatalog: readonly
     return stock
 }
 
-const listOwnedInventoryRows = async (store: RuntimeDomainStore, actorId: string): Promise<MmoommDomainRow[]> => {
-    const rows = await store.listByField({
-        codename: OBJECTS.logisticsInventoryState,
-        fieldCodename: 'OwnerUserId',
-        fieldValue: actorId,
-        limit: MAX_LOGISTICS_INVENTORY_ROWS + 1
-    })
-    if (rows.length > MAX_LOGISTICS_INVENTORY_ROWS) return commandUnavailable()
-    return rows
-}
-
-const resolveInventoryRow = (rows: readonly MmoommDomainRow[], actorId: string, locationId: string): MmoommDomainRow | null => {
-    const matches = rows.filter((row) => readFieldString(row, 'LocationId').toLowerCase() === locationId.toLowerCase())
-    if (matches.length > 1) return commandUnavailable()
-    const row = matches[0] ?? null
-    if (row && readFieldString(row, 'OwnerUserId').toLowerCase() !== actorId) return commandUnavailable()
-    return row
-}
-
 const buildLogisticsState = (
     policy: LogisticsPolicy,
     input: {
@@ -399,17 +379,58 @@ const currentItemCatalogMatches = (left: readonly LogisticsItem[], right: readon
     return JSON.stringify(sort(left)) === JSON.stringify(sort(right))
 }
 
-const currentInventoryMatches = (state: LogisticsState, stock: Readonly<Record<string, number>>): boolean =>
-    canonicalStockJson(inventoryLinesToStock(state.inventory)) === canonicalStockJson(stock)
+const parseCanonicalWarehouseStock = (
+    stock: Readonly<Record<string, number>>,
+    itemCatalog: readonly LogisticsItem[]
+): Record<string, number> => parseStock(JSON.stringify(stock), itemCatalog)
+
+const reconcileStateInventory = (
+    policy: LogisticsPolicy,
+    state: LogisticsState,
+    stock: Readonly<Record<string, number>>
+): LogisticsState => {
+    let result: unknown
+    try {
+        result = policy.createMmoommLogisticsState({
+            ...state,
+            inventory: stockToInventoryLines(stock, state.itemCatalog)
+        })
+    } catch {
+        return commandUnavailable()
+    }
+    if (!isPlainRecord(result) || result.ok !== true) return commandUnavailable()
+    const reconciled = parsePolicyState(policy, result.state)
+    if (
+        reconciled.ownerUserId !== state.ownerUserId ||
+        reconciled.carrierId !== state.carrierId ||
+        reconciled.sourceLocationId !== state.sourceLocationId ||
+        reconciled.revision !== state.revision ||
+        reconciled.lastUpdatedAtMs !== state.lastUpdatedAtMs ||
+        JSON.stringify(reconciled.shipments) !== JSON.stringify(state.shipments) ||
+        JSON.stringify(reconciled.operations) !== JSON.stringify(state.operations)
+    ) {
+        return commandUnavailable()
+    }
+    return reconciled
+}
 
 const loadRuntime = async (input: {
     store: RuntimeDomainStore
+    executor: DbExecutor
     policy: LogisticsPolicy
     context: MmoommRuntimeCommandContext
     nowMs: number
 }): Promise<LogisticsRuntime> => {
-    const { store, policy, context, nowMs } = input
+    const { store, executor, policy, context, nowMs } = input
     const actorId = context.actorId.toLowerCase()
+    const inventoryContext = {
+        executor,
+        applicationId: context.applicationId,
+        schemaName: context.schemaName,
+        actorId,
+        workspaceId: context.workspaceId
+    }
+    await lockRuntimeMmoommInventory(inventoryContext)
     await store.lockAdvisory(`mmoomm-logistics:${context.applicationId}:${context.workspaceId ?? 'global'}:${actorId}`)
     await assertLogisticsDomainSchema(store)
 
@@ -424,11 +445,11 @@ const loadRuntime = async (input: {
     const source = worlds.find((world) => world.id.toLowerCase() === sourceLocationId.toLowerCase())
     if (!source) return commandUnavailable()
     const profile = await createCarrierProfile({ store, policy, ship, actorId })
-    const ownedInventoryRows = await listOwnedInventoryRows(store, actorId)
-    const inventoryRow = resolveInventoryRow(ownedInventoryRows, actorId, sourceLocationId)
-
     let state: LogisticsState
-    let sourceStock: Record<string, number>
+    let sourceStock = parseCanonicalWarehouseStock(
+        await readRuntimeMmoommWarehouseInventory(inventoryContext, source.code),
+        profile.itemCatalog
+    )
     if (stateRow) {
         state = parseStoredState(stateRow, policy, actorId)
         if (
@@ -438,14 +459,27 @@ const loadRuntime = async (input: {
         ) {
             return commandUnavailable()
         }
-        sourceStock = inventoryRow
-            ? parseStock(requireField(inventoryRow, 'StockJson'), state.itemCatalog)
-            : inventoryLinesToStock(state.inventory)
-        if (!currentInventoryMatches(state, sourceStock)) return commandUnavailable()
+        state = reconcileStateInventory(policy, state, sourceStock)
     } else {
-        sourceStock = inventoryRow
-            ? parseStock(requireField(inventoryRow, 'StockJson'), profile.itemCatalog)
-            : await starterInventory(store, profile.itemCatalog)
+        if (Object.keys(sourceStock).length === 0) {
+            const starterStock = await starterInventory(store, profile.itemCatalog)
+            const sourceObject = await store.resolveObject(OBJECTS.logisticsState)
+            for (const [itemCode, quantity] of Object.entries(starterStock).sort(([left], [right]) => compareCode(left, right))) {
+                await appendRuntimeMmoommWarehouseMovement(inventoryContext, {
+                    itemCode,
+                    quantityDelta: quantity,
+                    locationCode: source.code,
+                    sourceObjectId: sourceObject.id,
+                    sourceRowId: `starter:${context.applicationId}:${actorId}:${sourceLocationId}`,
+                    sourceLineId: `starter:${itemCode}`,
+                    occurredAtMs: nowMs
+                })
+            }
+            sourceStock = parseCanonicalWarehouseStock(
+                await readRuntimeMmoommWarehouseInventory(inventoryContext, source.code),
+                profile.itemCatalog
+            )
+        }
         state = buildLogisticsState(policy, {
             ownerUserId: actorId,
             sourceLocationId,
@@ -460,7 +494,6 @@ const loadRuntime = async (input: {
     return {
         stateRow,
         state,
-        inventoryRow,
         sourceStock,
         ship,
         source,
@@ -636,64 +669,59 @@ const updateResponseSchema = z.union([
         .strict()
 ])
 
-const saveInventoryRow = async (input: {
-    store: RuntimeDomainStore
-    row: MmoommDomainRow | null
-    actorId: string
-    locationId: string
-    stock: Readonly<Record<string, number>>
-    nowMs: number
-}): Promise<MmoommDomainRow> => {
-    const values = {
-        OwnerUserId: input.actorId,
-        LocationId: input.locationId,
-        StockJson: serializeStock(input.stock),
-        UpdatedAtMs: input.nowMs
-    }
-    if (!input.row) return input.store.insert({ codename: OBJECTS.logisticsInventoryState, values })
-    if (
-        readFieldString(input.row, 'OwnerUserId').toLowerCase() !== input.actorId ||
-        readFieldString(input.row, 'LocationId').toLowerCase() !== input.locationId.toLowerCase()
-    ) {
-        return commandUnavailable()
-    }
-    return input.store.update({
-        codename: OBJECTS.logisticsInventoryState,
-        rowId: input.row.id,
-        expectedVersion: input.row.version,
-        values
-    })
-}
-
 const applyDeliveredStock = async (input: {
     store: RuntimeDomainStore
+    inventoryContext: {
+        executor: DbExecutor
+        applicationId: string
+        schemaName: string
+        actorId: string
+        workspaceId: string | null
+    }
+    runtime: LogisticsRuntime
     policyIntent: LogisticsPolicyIntent
-    ownedInventoryRows: readonly MmoommDomainRow[]
     itemCatalog: readonly LogisticsItem[]
     actorId: string
     nowMs: number
 }): Promise<void> => {
-    const row = resolveInventoryRow(input.ownedInventoryRows, input.actorId, input.policyIntent.destinationLocationId)
-    const stock = row ? parseStock(requireField(row, 'StockJson'), input.itemCatalog) : (Object.create(null) as Record<string, number>)
+    const source = input.runtime.worlds.find((world) => world.id.toLowerCase() === input.policyIntent.sourceLocationId.toLowerCase())
+    const destination = input.runtime.worlds.find(
+        (world) => world.id.toLowerCase() === input.policyIntent.destinationLocationId.toLowerCase()
+    )
+    if (!source || !destination || source.id === destination.id) return commandUnavailable()
+    const sourceStock = { ...input.runtime.sourceStock }
+    const stock = parseCanonicalWarehouseStock(
+        await readRuntimeMmoommWarehouseInventory(input.inventoryContext, destination.code),
+        input.itemCatalog
+    )
+    const stateObject = await input.store.resolveObject(OBJECTS.logisticsState)
     for (const cargo of input.policyIntent.cargo) {
         const item = input.itemCatalog.find((candidate) => candidate.itemId === cargo.itemId)
         if (!item || item.unitId !== cargo.unitId || item.capacityUnitsPerUnit !== cargo.capacityUnitsPerUnit) return commandUnavailable()
+        const available = sourceStock[cargo.itemId] ?? 0
+        if (available < cargo.quantity) return commandConflict()
+        const remaining = available - cargo.quantity
+        if (remaining === 0) delete sourceStock[cargo.itemId]
+        else sourceStock[cargo.itemId] = remaining
         const updated = (stock[cargo.itemId] ?? 0) + cargo.quantity
         if (!Number.isSafeInteger(updated) || updated > MAX_LOGISTICS_QUANTITY) return commandConflict()
         stock[cargo.itemId] = updated
+        const transfer = await appendRuntimeMmoommWarehouseTransfer(input.inventoryContext, {
+            itemCode: cargo.itemId,
+            quantity: cargo.quantity,
+            sourceLocationCode: source.code,
+            destinationLocationCode: destination.code,
+            sourceObjectId: stateObject.id,
+            sourceRowId: input.policyIntent.shipmentId,
+            occurredAtMs: input.nowMs
+        })
+        if (transfer.length !== 2) return commandUnavailable()
     }
-    await saveInventoryRow({
-        store: input.store,
-        row,
-        actorId: input.actorId,
-        locationId: input.policyIntent.destinationLocationId,
-        stock,
-        nowMs: input.nowMs
-    })
 }
 
 const executeSnapshot = async (input: {
     store: RuntimeDomainStore
+    executor: DbExecutor
     policy: LogisticsPolicy
     context: MmoommRuntimeCommandContext
     command: ParsedMmoommRuntimeCommand
@@ -708,6 +736,7 @@ const executeSnapshot = async (input: {
 
 const executeUpdate = async (input: {
     store: RuntimeDomainStore
+    executor: DbExecutor
     policy: LogisticsPolicy
     context: MmoommRuntimeCommandContext
     command: ParsedMmoommRuntimeCommand
@@ -738,6 +767,26 @@ const executeUpdate = async (input: {
     if ((change.type === 'reserve' || change.type === 'dispatch') && !rebasedState) return commandConflict()
     const transitionState = rebasedState ?? runtime.state
     const shipmentId = change.type === 'reserve' ? input.command.operationId : change.shipmentId
+    const previousShipment = transitionState.shipments.find((shipment) => shipment.shipmentId === shipmentId)
+    const needsTransitDuration = change.type === 'dispatch'
+    let transitDurationMs: number | undefined
+    if (needsTransitDuration) {
+        const configuredDuration = process.env.MMOOMM_LOGISTICS_TRANSIT_DURATION_MS
+        const durationValue =
+            configuredDuration === undefined
+                ? DEFAULT_LOGISTICS_TRANSIT_DURATION_MS
+                : /^[1-9]\d*$/u.test(configuredDuration)
+                ? Number(configuredDuration)
+                : Number.NaN
+        const parsedDuration = logisticsTransitDurationSchema.safeParse(durationValue)
+        if (!parsedDuration.success) {
+            throw new UpdateFailure(500, {
+                error: 'MMOOMM logistics transit policy is misconfigured',
+                code: 'RUNTIME_LOGISTICS_POLICY_CONFIG_INVALID'
+            })
+        }
+        transitDurationMs = parsedDuration.data
+    }
     const policyCommand = {
         type: change.type,
         operationId: input.command.operationId,
@@ -751,7 +800,10 @@ const executeUpdate = async (input: {
 
     let rawTransition: unknown
     try {
-        rawTransition = input.policy.transitionMmoommLogisticsShipment(transitionState, policyCommand)
+        rawTransition =
+            transitDurationMs === undefined
+                ? input.policy.transitionMmoommLogisticsShipment(transitionState, policyCommand)
+                : input.policy.transitionMmoommLogisticsShipment(transitionState, policyCommand, { transitDurationMs })
     } catch {
         return commandUnavailable()
     }
@@ -782,6 +834,20 @@ const executeUpdate = async (input: {
 
     if (transition.state.revision !== runtime.state.revision + 1 || transition.shipment.sourceLocationId !== runtime.source.id) {
         return commandUnavailable()
+    }
+    if (change.type === 'dispatch') {
+        if (transition.shipment.dispatchedAtMs !== input.nowMs) return commandUnavailable()
+    }
+    if (change.type === 'deliver' && previousShipment?.status === 'in_transit') {
+        const dispatchedAtMs = previousShipment.dispatchedAtMs
+        if (
+            !Number.isSafeInteger(dispatchedAtMs) ||
+            (dispatchedAtMs as number) < 0 ||
+            transition.shipment.deliveredAtMs !== input.nowMs ||
+            transition.shipment.deliveredAtMs < (dispatchedAtMs as number)
+        ) {
+            return commandUnavailable()
+        }
     }
     if (
         transition.intent &&
@@ -815,7 +881,6 @@ const executeUpdate = async (input: {
     }
 
     const stateJson = serializeState(transition.state)
-    const currentSourceStock = inventoryLinesToStock(transition.state.inventory)
     let savedStateRow: MmoommDomainRow
     if (runtime.stateRow) {
         savedStateRow = await input.store.update({
@@ -840,25 +905,18 @@ const executeUpdate = async (input: {
         return commandUnavailable()
     }
 
-    const sourceRow =
-        !runtime.inventoryRow || !currentInventoryMatches(transition.state, runtime.sourceStock)
-            ? await saveInventoryRow({
-                  store: input.store,
-                  row: runtime.inventoryRow,
-                  actorId: input.context.actorId.toLowerCase(),
-                  locationId: runtime.state.sourceLocationId,
-                  stock: currentSourceStock,
-                  nowMs: input.nowMs
-              })
-            : runtime.inventoryRow
-    if (readFieldString(sourceRow, 'OwnerUserId').toLowerCase() !== input.context.actorId.toLowerCase()) return commandUnavailable()
-
     if (transition.intent?.type === 'deliver_logistics_shipment') {
-        const ownedInventoryRows = await listOwnedInventoryRows(input.store, input.context.actorId.toLowerCase())
         await applyDeliveredStock({
             store: input.store,
+            inventoryContext: {
+                executor: input.executor,
+                applicationId: input.context.applicationId,
+                schemaName: input.context.schemaName,
+                actorId: input.context.actorId.toLowerCase(),
+                workspaceId: input.context.workspaceId
+            },
+            runtime,
             policyIntent: transition.intent,
-            ownedInventoryRows,
             itemCatalog: transition.state.itemCatalog,
             actorId: input.context.actorId.toLowerCase(),
             nowMs: input.nowMs
@@ -894,6 +952,7 @@ const executeUpdate = async (input: {
 
 export const executeMmoommLogisticsCommand = async (input: {
     store: RuntimeDomainStore
+    executor: DbExecutor
     policy: MmoommCommandPolicy
     context: MmoommRuntimeCommandContext
     command: ParsedMmoommRuntimeCommand

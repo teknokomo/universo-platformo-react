@@ -50,6 +50,7 @@ describe('Application showInAppList persistence', () => {
         const sql = executor.query.mock.calls[0]?.[0] as string
         expect(sql).toContain('a.show_in_app_list = true')
         expect(sql).toContain('$2::boolean = true OR membership.user_id IS NOT NULL')
+        expect(sql).toContain("a.installed_release_metadata->'suiteArchiveImport'->>'applicationSurface' IS DISTINCT FROM 'configuration'")
         expect(sql).toContain('COUNT(*) OVER() AS "windowTotal"')
         expect(sql).toContain(
             "ORDER BY COALESCE(a.name->'locales'->(a.name->>'_primary')->>'content', a.name->'locales'->'en'->>'content', a.name #>> '{}', '') ASC, a.id ASC"

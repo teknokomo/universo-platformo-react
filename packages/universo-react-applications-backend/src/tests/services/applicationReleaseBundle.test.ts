@@ -4,12 +4,13 @@ import {
     calculateApplicationReleaseChecksum,
     createApplicationReleaseBundle,
     extractInstalledReleaseVersion,
+    resolveApplicationReleaseSurface,
     resolveApplicationReleaseSnapshotHash,
     validateApplicationReleaseBundleArtifacts
 } from '../../services/applicationReleaseBundle'
 import { createLoadPublishedApplicationSyncContext } from '../../services/applicationSyncContracts'
 import type { PublishedApplicationSnapshot } from '../../services/applicationSyncContracts'
-import type { VersionedLocalizedContent } from '@universo-react/types'
+import type { ApplicationLayoutSnapshot, VersionedLocalizedContent } from '@universo-react/types'
 import type { PublishedApplicationSyncContext } from '../../services/applicationSyncContracts'
 
 const createCodenameVlc = (primary: string, secondary?: string): VersionedLocalizedContent<string> => ({
@@ -67,6 +68,69 @@ describe('applicationReleaseBundle', () => {
     }
     const publicationSnapshotHash = calculateCanonicalApplicationReleaseSnapshotHash(snapshot, 'publication')
     const applicationSnapshotHash = calculateCanonicalApplicationReleaseSnapshotHash(snapshot, 'application')
+
+    it('classifies only an active default layout as a user-facing runtime surface', () => {
+        expect(resolveApplicationReleaseSurface()).toBe('configuration')
+        expect(
+            resolveApplicationReleaseSurface({
+                layouts: [
+                    {
+                        isActive: true,
+                        isDefault: true
+                    } as ApplicationLayoutSnapshot['layouts'][number]
+                ]
+            })
+        ).toBe('runtime')
+        expect(
+            resolveApplicationReleaseSurface({
+                layouts: [
+                    {
+                        isActive: false,
+                        isDefault: true
+                    } as ApplicationLayoutSnapshot['layouts'][number]
+                ]
+            })
+        ).toBe('configuration')
+    })
+
+    it('keeps the localized display name separate from the stable application key', () => {
+        const applicationDisplayName: VersionedLocalizedContent<string> = {
+            _schema: '1',
+            _primary: 'en',
+            locales: {
+                en: {
+                    content: 'MMOOMM Space',
+                    version: 1,
+                    isActive: true,
+                    createdAt: '1970-01-01T00:00:00.000Z',
+                    updatedAt: '1970-01-01T00:00:00.000Z'
+                },
+                ru: {
+                    content: 'Пространство MMOOMM',
+                    version: 1,
+                    isActive: true,
+                    createdAt: '1970-01-01T00:00:00.000Z',
+                    updatedAt: '1970-01-01T00:00:00.000Z'
+                }
+            }
+        }
+        const bundle = createApplicationReleaseBundle({
+            applicationId: 'application-1',
+            applicationKey: 'mmoomm-full-window',
+            applicationDisplayName,
+            applicationSurface: 'runtime',
+            releaseVersion: 'publication-version-1',
+            sourceKind: 'publication',
+            snapshot,
+            snapshotHash: publicationSnapshotHash,
+            publicationId: 'publication-1',
+            publicationVersionId: 'publication-version-1'
+        })
+
+        expect(bundle.applicationKey).toBe('mmoomm-full-window')
+        expect(bundle.applicationDisplayName).toEqual(applicationDisplayName)
+        expect(bundle.applicationSurface).toBe('runtime')
+    })
 
     it('creates a deterministic release bundle contract from a publication snapshot', () => {
         const bundle = createApplicationReleaseBundle({

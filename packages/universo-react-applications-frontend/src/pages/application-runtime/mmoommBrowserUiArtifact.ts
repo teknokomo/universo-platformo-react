@@ -13,6 +13,7 @@ import type { MmoommBrowserRemoteFactoryClient } from './remoteFactoryClient'
 import type { MmoommBrowserMissionClient } from './missionClient'
 import type { MmoommBrowserOnboardingClient } from './onboardingClient'
 import type { MmoommBrowserOrganizationClient } from './organizationClient'
+import type { MmoommBrowserMarketClient } from './marketClient'
 import type { MmoommBrowserLogisticsClient } from './logisticsClient'
 import type {
     MmoommBrowserPilotSkillsClient,
@@ -35,6 +36,7 @@ export interface MmoommBrowserUiOptions {
     missionClient?: MmoommBrowserMissionClient
     onboardingClient?: MmoommBrowserOnboardingClient
     organizationClient?: MmoommBrowserOrganizationClient
+    marketClient?: MmoommBrowserMarketClient
     logisticsClient?: MmoommBrowserLogisticsClient
     pilotSkillsClient?: MmoommBrowserPilotSkillsClient
     shipIntegrityClient?: MmoommBrowserShipIntegrityClient

@@ -18,3 +18,7 @@ export { createRingoProviderMigrationDefinition } from './1800000000410-CreateRi
 export { createRuntimeMmoommExplorationJournalMigrationDefinition } from './1800000000420-CreateRuntimeMmoommExplorationJournal.sql'
 export { createRingoPolicyAndRetentionMigrationDefinition } from './1800000000450-RingoPolicyAndRetention.sql'
 export { createRingoPrivateSystemEventsMigrationDefinition } from './1800000000460-RingoPrivateSystemEvents.sql'
+export { createRuntimeMarketOrdersMigrationDefinition } from './1800000000470-CreateRuntimeMarketOrders.sql'
+export { createRuntimeOrganizationTreasuryMigrationDefinition } from './1800000000480-CreateRuntimeOrganizationTreasury.sql'
+export { createRuntimeMarketBookStateMigrationDefinition } from './1800000000490-CreateRuntimeMarketBookState.sql'
+export { createSuiteArchiveDataTransferReceiptsMigrationDefinition } from './1800000000500-CreateSuiteArchiveDataTransferReceipts.sql'

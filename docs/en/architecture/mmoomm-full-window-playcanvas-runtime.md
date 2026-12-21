@@ -4,7 +4,7 @@ description: User and architecture guide to the authenticated full-window PlayCa
 
 # MMOOMM Full-Window PlayCanvas Runtime
 
-> **Scope and evidence.** This page describes the runtime architecture. Candidate `main-21` passed the 2026-12-14 clean-target import and primary gameplay/multiplayer browser journey. Final publication and a ZIP regenerated from published Platformo revisions remain open.
+> **Scope and evidence.** This page describes the runtime architecture. The fresh candidate `mmoomm-pa8-20261220-06` passed the 2026-12-20 clean-target import and primary gameplay/multiplayer browser journey. Final publication and a ZIP regenerated from the merged Platformo revision remain open.
 
 ![English desktop evidence capture of the full-window PlayCanvas renderer with PCUI controls.](../.gitbook/assets/mmoomm-mvp-plus/full-window-runtime-en.png)
 

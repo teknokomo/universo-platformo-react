@@ -11,6 +11,7 @@ import { listApplicationConnectorPublicationLinks } from '../persistence/connect
 import {
     createApplicationReleaseBundle,
     extractInstalledReleaseVersion,
+    resolveApplicationReleaseSurface,
     resolveApplicationReleaseSnapshotHash,
     validateApplicationReleaseBundleArtifacts,
     type ApplicationReleaseBundle
@@ -220,6 +221,7 @@ export interface PreparedApplication {
     readonly sourceKind: SuiteArchiveManifestDraftInput['applications'][number]['sourceKind']
     readonly sourceCompositionLock: SuiteArchiveManifestDraftInput['applications'][number]['sourceCompositionLock']
     readonly releaseBundle: ApplicationReleaseBundle
+    readonly archiveReleaseBundle: ApplicationReleaseBundle
     readonly releaseBytes: Uint8Array
     readonly graphFingerprint: string
     readonly sourceNodes: LoadedMetahubSourceNode[]
@@ -305,6 +307,8 @@ export const projectPublicationReleaseForArchive = (bundle: ApplicationReleaseBu
     const projected = createApplicationReleaseBundle({
         applicationId: bundle.manifest.applicationId,
         applicationKey: bundle.applicationKey,
+        applicationDisplayName: bundle.applicationDisplayName,
+        applicationSurface: bundle.applicationSurface,
         releaseVersion: bundle.releaseVersion,
         sourceKind: 'publication',
         snapshot,
@@ -758,9 +762,16 @@ export const buildReleaseBundle = async (
 
         if (application.schemaName) {
             const applicationLayoutState = await buildApplicationLayoutArchiveState(executor, application.schemaName)
-            if (applicationLayoutState) bundle = { ...bundle, applicationLayoutState }
+            bundle = {
+                ...bundle,
+                applicationSurface: resolveApplicationReleaseSurface(applicationLayoutState),
+                ...(applicationLayoutState ? { applicationLayoutState } : {})
+            }
+        } else {
+            bundle = { ...bundle, applicationSurface: 'configuration' }
         }
 
+        bundle = { ...bundle, applicationDisplayName: application.name }
         const parsedBundle = applicationReleaseBundleSchema.safeParse(bundle)
         if (!parsedBundle.success) return failSourceGraph()
         const validatedBundle = bundle

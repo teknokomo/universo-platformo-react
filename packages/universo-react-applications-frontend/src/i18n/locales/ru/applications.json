@@ -1908,11 +1908,56 @@
                 "other": "Файл архива"
             }
         },
+        "dataTransfer": {
+            "title": "Пакет данных",
+            "inventorySummary": "{{applications}} · {{datasets}} · {{files}} · {{records}}",
+            "previewSummary": "Пакет содержит {{applications}}, {{datasets}}, {{files}} и {{records}}.",
+            "categorySummary": "{{category}}: {{datasets}}, {{records}}",
+            "targetScopesSummary": "Области назначения: {{scopes}}",
+            "ownerRolesSummary": "Назначение владельца: {{roles}}",
+            "ownerRoleSummary": "{{role}} для {{datasets}}",
+            "countLabels": {
+                "applicationManifests_one": "{{count}} манифест приложения",
+                "applicationManifests_few": "{{count}} манифеста приложения",
+                "applicationManifests_many": "{{count}} манифестов приложений",
+                "applicationManifests_other": "{{count}} манифеста приложения",
+                "datasets_one": "{{count}} набор данных",
+                "datasets_few": "{{count}} набора данных",
+                "datasets_many": "{{count}} наборов данных",
+                "datasets_other": "{{count}} набора данных",
+                "dataFiles_one": "{{count}} файл данных",
+                "dataFiles_few": "{{count}} файла данных",
+                "dataFiles_many": "{{count}} файлов данных",
+                "dataFiles_other": "{{count}} файла данных",
+                "records_one": "{{count}} запись",
+                "records_few": "{{count}} записи",
+                "records_many": "{{count}} записей",
+                "records_other": "{{count}} записи"
+            },
+            "applyUnavailable": "Состав записей показан для проверки, но этот узел пока не поддерживает безопасный импорт записей.",
+            "categories": {
+                "seed": "Начальные данные",
+                "selected-runtime": "Выбранные данные приложения",
+                "other": "Другие данные"
+            },
+            "targetScopes": {
+                "import-workspace": "Рабочее пространство импорта",
+                "mapped-application": "Сопоставленное приложение",
+                "mapped-metahub": "Сопоставленный метахаб",
+                "other": "Другая область назначения"
+            },
+            "ownerRoles": {
+                "importing-principal": "Пользователь, выполняющий импорт",
+                "target-scope-owner": "Владелец целевой области",
+                "other": "Другая роль владельца"
+            }
+        },
         "preview": {
             "action": "Предпросмотр импорта комплекса",
             "title": "Предварительный просмотр импорта",
             "allTogether": "В предварительный просмотр входят все приложения ({{applications}}) и метахабы ({{metahubs}}) из архива. Они будут импортированы как единый комплекс.",
             "summary": "Будут включены приложения: {{applications}}, метахабы: {{metahubs}}, файлы: {{files}}, связи Ringo: {{ringoProviderLinks}}.",
+            "selectedApplication": "Выбранное приложение: {{name}}",
             "destructiveChanges": "Импорт включает изменения, требующие отдельного подтверждения: {{count}}.",
             "ready": "Комплекс готов к импорту.",
             "already-installed": "Эта версия уже установлена. Изменения не требуются.",
@@ -1928,7 +1973,8 @@
             "applying": "Импортируем…"
         },
         "result": {
-            "success": "Импортировано приложений: {{applications}}; восстановлено метахабов: {{metahubs}}."
+            "success": "Импортировано приложений: {{applications}}; восстановлено метахабов: {{metahubs}}.",
+            "alreadyImported": "Этот комплекс уже импортирован. Изменения не вносились."
         },
         "blockers": {
             "generic": "В архиве есть данные, которые нельзя безопасно импортировать.",

@@ -18,6 +18,10 @@ import {
     createRingoPolicyAndRetentionMigrationDefinition,
     createRingoPrivateSystemEventsMigrationDefinition,
     createRuntimeMmoommExplorationJournalMigrationDefinition,
+    createRuntimeMarketOrdersMigrationDefinition,
+    createRuntimeOrganizationTreasuryMigrationDefinition,
+    createRuntimeMarketBookStateMigrationDefinition,
+    createSuiteArchiveDataTransferReceiptsMigrationDefinition,
     deferRuntimeCommandOutboxWithoutRoomMigrationDefinition,
     createThemePresetsMigrationDefinition,
     finalizeApplicationsSchemaSupportMigrationDefinition,
@@ -812,6 +816,26 @@ export const applicationsSystemAppDefinition: SystemAppDefinition = {
         {
             kind: 'sql',
             definition: createRingoPrivateSystemEventsMigrationDefinition,
+            bootstrapPhase: 'post_schema_generation'
+        },
+        {
+            kind: 'sql',
+            definition: createRuntimeMarketOrdersMigrationDefinition,
+            bootstrapPhase: 'post_schema_generation'
+        },
+        {
+            kind: 'sql',
+            definition: createRuntimeOrganizationTreasuryMigrationDefinition,
+            bootstrapPhase: 'post_schema_generation'
+        },
+        {
+            kind: 'sql',
+            definition: createRuntimeMarketBookStateMigrationDefinition,
+            bootstrapPhase: 'post_schema_generation'
+        },
+        {
+            kind: 'sql',
+            definition: createSuiteArchiveDataTransferReceiptsMigrationDefinition,
             bootstrapPhase: 'post_schema_generation'
         }
     ],

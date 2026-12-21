@@ -68,10 +68,7 @@ export async function removeRunManifest() {
 }
 
 export async function recordCreatedMetahub(resource) {
-    return updateRunManifest((manifest) => ({
-        ...manifest,
-        createdMetahubs: appendUniqueResource(manifest, 'createdMetahubs', resource, ['id'])
-    }))
+    return updateRunManifest((manifest) => appendCreatedMetahub(manifest, resource))
 }
 
 export const appendUniqueResource = (manifest, key, resource, identityKeys = ['id']) => {
@@ -91,6 +88,8 @@ export const appendUniqueResource = (manifest, key, resource, identityKeys = ['i
         [key]: hasExisting ? existingResources : [...existingResources, resource]
     }
 }
+
+export const appendCreatedMetahub = (manifest, resource) => appendUniqueResource(manifest, 'createdMetahubs', resource, ['id'])
 
 export async function recordCreatedGlobalUser(resource) {
     return updateRunManifest((manifest) => appendUniqueResource(manifest, 'createdGlobalUsers', resource, ['userId', 'email']))

@@ -182,7 +182,7 @@ jobs:
             - name: Build workspace
               run: pnpm build
             - name: Test workspace packages
-              run: pnpm exec turbo run test
+              run: pnpm exec turbo run test --concurrency=2
             - name: Check MMOOMM fixture contract
               run: pnpm check:mmoomm-app-fixture-contract
             - name: Test extraction tooling

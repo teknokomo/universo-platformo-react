@@ -1,4 +1,5 @@
 import { createHash } from 'crypto'
+import { suiteDataTransferAllowlistSchema } from '@teknokomo/platformo-react-contracts/archive'
 import type { PlayCanvasRuntimeRoomPolicy, PlayCanvasRuntimeSceneConfig } from '@teknokomo/platformo-react-contracts/playcanvas/host'
 import type {
     ProductRuntimeAdapter,
@@ -6,6 +7,9 @@ import type {
     ProductRuntimeBrowserUiArtifact,
     ProductRuntimeBrowserUiArtifactDescriptor,
     ProductRuntimeEconomyPolicy,
+    ProductRuntimeAdapterSuiteDataTransferAllowlistEntry,
+    ProductRuntimeSuiteDataTransferStorageBinding,
+    ProductRuntimeSuiteDataTransferCodec,
     ResolvedProductRuntimeEconomyPolicy,
     ResolvedProductRuntimeScene
 } from './productRuntimeAdapterTypes'
@@ -13,6 +17,7 @@ import {
     MAX_PRODUCT_RUNTIME_BROWSER_UI_ARTIFACT_BYTES,
     productRuntimeBrowserUiArtifactDescriptorSchema
 } from './productRuntimeAdapterTypes'
+import { productRuntimeSuiteDataTransferStorageBindingSchema } from './productRuntimeAdapterTypes'
 import { consumeVerifiedProductRuntimeAdapterAttestation } from './productRuntimeArtifactAttestation'
 import type { ProductRuntimeAdapterProvenanceAttestation } from './productRuntimeArtifactAttestation'
 
@@ -25,6 +30,8 @@ export type {
     ProductRuntimeEconomyPolicy,
     ProductRuntimeMetahubArchiveSnapshotPreparation,
     ProductRuntimeSceneMetadataProjectionInput,
+    ProductRuntimeSuiteDataTransferCodec,
+    ProductRuntimeSuiteDataTransferResult,
     ResolvedProductRuntimeEconomyPolicy,
     ResolvedProductRuntimeScene
 } from './productRuntimeAdapterTypes'
@@ -94,6 +101,78 @@ const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return false
     const prototype = Object.getPrototypeOf(value)
     return prototype === Object.prototype || prototype === null
+}
+
+const cloneAndFreezeSuiteDataTransferAllowlist = (
+    value: unknown
+): readonly ProductRuntimeAdapterSuiteDataTransferAllowlistEntry[] | undefined => {
+    if (value === undefined) return undefined
+    if (typeof suiteDataTransferAllowlistSchema?.safeParse !== 'function') {
+        throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_POLICY_MISMATCH')
+    }
+    const parsed = suiteDataTransferAllowlistSchema.safeParse(value)
+    if (!parsed.success) throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_POLICY_MISMATCH')
+
+    return Object.freeze(
+        parsed.data.map((entry) => {
+            return Object.freeze({
+                ...entry,
+                schema: Object.freeze({ ...entry.schema }),
+                recordSchema: Object.freeze({
+                    ...entry.recordSchema,
+                    fields: Object.freeze(entry.recordSchema.fields.map((field) => Object.freeze({ ...field })))
+                }),
+                allowedSourceScopeKinds: Object.freeze([...entry.allowedSourceScopeKinds]),
+                allowedTargetScopes: Object.freeze([...entry.allowedTargetScopes]),
+                allowedTargetOwnerRoles: Object.freeze([...entry.allowedTargetOwnerRoles])
+            })
+        })
+    )
+}
+
+const cloneAndFreezeSuiteDataTransferCodecs = (
+    value: unknown,
+    allowlist: readonly ProductRuntimeAdapterSuiteDataTransferAllowlistEntry[] | undefined
+): Readonly<Record<string, ProductRuntimeSuiteDataTransferCodec>> | undefined => {
+    if (value === undefined) return undefined
+    if (!isPlainRecord(value) || !allowlist) throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_POLICY_MISMATCH')
+
+    const allowedDatasetKeys = new Set(allowlist.map(({ datasetKey }) => datasetKey))
+    const registered: Record<string, ProductRuntimeSuiteDataTransferCodec> = Object.create(null)
+    for (const datasetKey of Object.keys(value)) {
+        const codecDescriptor = Object.getOwnPropertyDescriptor(value, datasetKey)
+        if (!allowedDatasetKeys.has(datasetKey) || !codecDescriptor || !codecDescriptor.enumerable || !('value' in codecDescriptor)) {
+            throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_POLICY_MISMATCH')
+        }
+        const candidate = codecDescriptor.value
+        if (!isPlainRecord(candidate) || !exactDataTransferCodecKeys(candidate)) {
+            throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_POLICY_MISMATCH')
+        }
+        const storageBindingDescriptor = Object.getOwnPropertyDescriptor(candidate, 'storageBinding')
+        const storageBinding =
+            storageBindingDescriptor && 'value' in storageBindingDescriptor
+                ? productRuntimeSuiteDataTransferStorageBindingSchema.safeParse(storageBindingDescriptor.value)
+                : null
+        const projectSourceRecord = Object.getOwnPropertyDescriptor(candidate, 'projectSourceRecord')?.value
+        const mergeTargetRecord = Object.getOwnPropertyDescriptor(candidate, 'mergeTargetRecord')?.value
+        if (!storageBinding?.success || typeof projectSourceRecord !== 'function' || typeof mergeTargetRecord !== 'function') {
+            throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_POLICY_MISMATCH')
+        }
+        const immutableStorageBinding: ProductRuntimeSuiteDataTransferStorageBinding = Object.freeze({ ...storageBinding.data })
+        registered[datasetKey] = Object.freeze({
+            storageBinding: immutableStorageBinding,
+            projectSourceRecord,
+            mergeTargetRecord
+        })
+    }
+    return Object.freeze(registered)
+}
+
+const exactDataTransferCodecKeys = (value: Record<string, unknown>): boolean => {
+    const keys = Object.keys(value)
+    return (
+        keys.length === 3 && keys.includes('storageBinding') && keys.includes('projectSourceRecord') && keys.includes('mergeTargetRecord')
+    )
 }
 
 const REQUIRED_ECONOMY_POLICY_METHODS = [
@@ -243,10 +322,14 @@ export class ProductRuntimeAdapterRegistry {
             throw new ProductRuntimeAdapterError('PRODUCT_ADAPTER_SCHEMA_MISMATCH')
         }
 
+        const suiteDataTransferAllowlist = cloneAndFreezeSuiteDataTransferAllowlist(adapter.manifest.suiteDataTransferAllowlist)
+        const suiteDataTransferCodecs = cloneAndFreezeSuiteDataTransferCodecs(adapter.suiteDataTransferCodecs, suiteDataTransferAllowlist)
         const registeredAdapter = Object.freeze({
             ...adapter,
+            ...(suiteDataTransferCodecs ? { suiteDataTransferCodecs } : {}),
             manifest: Object.freeze({
                 ...adapter.manifest,
+                ...(suiteDataTransferAllowlist ? { suiteDataTransferAllowlist } : {}),
                 ...(adapter.manifest.browserAdapter ? { browserAdapter: Object.freeze({ ...adapter.manifest.browserAdapter }) } : {}),
                 ...(adapter.manifest.browserUi
                     ? {

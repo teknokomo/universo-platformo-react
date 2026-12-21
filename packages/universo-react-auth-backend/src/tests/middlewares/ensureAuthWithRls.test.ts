@@ -235,12 +235,16 @@ describe('createEnsureAuthWithRls', () => {
     it('reuses an existing active request db context', async () => {
         const next = jest.fn()
         const getKnex = jest.fn()
-        const middleware = createEnsureAuthWithRls({ getKnex: getKnex as never })
+        const middleware = createEnsureAuthWithRls({
+            getKnex: getKnex as never,
+            resolveTransactionIsolation: (request) =>
+                (request.originalUrl || '').split('?')[0]?.endsWith('/applications/suite-archive/export') ? 'repeatable-read' : undefined
+        })
         const req = {
-            originalUrl: '/api/private',
-            url: '/api/private',
-            path: '/api/private',
-            method: 'GET',
+            originalUrl: '/api/v1/applications/suite-archive/export?download=1',
+            url: '/api/v1/applications/suite-archive/export?download=1',
+            path: '/api/v1/applications/suite-archive/export',
+            method: 'POST',
             session: { tokens: { access: 'token' } },
             user: { id: 'user-1' },
             dbContext: {
@@ -312,12 +316,16 @@ describe('createEnsureAuthWithRls', () => {
         mockedCreateRlsExecutor.mockReturnValue(executor as never)
         mockedApplyRlsContext.mockResolvedValue(undefined)
 
-        const middleware = createEnsureAuthWithRls({ getKnex: getKnex as never })
+        const middleware = createEnsureAuthWithRls({
+            getKnex: getKnex as never,
+            resolveTransactionIsolation: (request) =>
+                (request.originalUrl || '').split('?')[0]?.endsWith('/applications/suite-archive/export') ? 'repeatable-read' : undefined
+        })
         const req = {
-            originalUrl: '/api/private',
-            url: '/api/private',
-            path: '/api/private',
-            method: 'GET',
+            originalUrl: '/api/v1/applications/suite-archive/export?download=1',
+            url: '/api/v1/applications/suite-archive/export?download=1',
+            path: '/api/v1/applications/suite-archive/export',
+            method: 'POST',
             session: { tokens: { access: 'token' } },
             user: { id: 'user-1' }
         } as unknown as Request & { dbContext?: unknown }
@@ -341,6 +349,11 @@ describe('createEnsureAuthWithRls', () => {
 
         // Verify BEGIN and SET LOCAL were called during setup
         expect(rawCalls).toContain('BEGIN')
+        expect(rawCalls).toContain('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+        expect(rawCalls.indexOf('BEGIN')).toBeLessThan(rawCalls.indexOf('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'))
+        expect(rawCalls.indexOf('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')).toBeLessThan(
+            rawCalls.indexOf("SET LOCAL statement_timeout TO '30000ms'")
+        )
         expect(rawCalls).toContain("SET LOCAL statement_timeout TO '30000ms'")
 
         await res.emit('finish')

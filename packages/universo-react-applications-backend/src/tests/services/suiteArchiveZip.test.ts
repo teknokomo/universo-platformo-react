@@ -7,7 +7,13 @@ import {
     type SuiteArchiveManifest
 } from '@teknokomo/platformo-react-contracts/archive'
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriter } from '@zip.js/zip.js'
-import { createBoundedSuiteArchiveEntryWriter, readSuiteArchiveZip, writeSuiteArchiveZip } from '../../services/suiteArchiveZip'
+import {
+    createBoundedSuiteArchiveEntryWriter,
+    readBoundedZipArchive,
+    readSuiteArchiveZip,
+    writeSuiteArchiveZip,
+    type BoundedZipArchiveInventory
+} from '../../services/suiteArchiveZip'
 
 const encode = (value: string): Uint8Array => new TextEncoder().encode(value)
 const digest = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
@@ -68,6 +74,31 @@ const createRawArchive = async (entries: readonly { readonly path: string; reado
         await zipWriter.add(entry.path, new Uint8ArrayReader(entry.bytes), { level: 0 })
     }
     return zipWriter.close()
+}
+
+const createBoundedInventoryArchive = async (
+    path: string,
+    bytes: Uint8Array,
+    undeclaredEntries: readonly { readonly path: string; readonly bytes: Uint8Array }[] = []
+): Promise<Uint8Array> => {
+    const zipWriter = new ZipWriter(new Uint8ArrayWriter())
+    const fileMetadata = await zipWriter.add(path, new Uint8ArrayReader(bytes), { level: 0 })
+    for (const entry of undeclaredEntries) {
+        await zipWriter.add(entry.path, new Uint8ArrayReader(entry.bytes), { level: 0 })
+    }
+
+    const inventory: BoundedZipArchiveInventory = {
+        files: [{ path, size: bytes.byteLength, compressedSize: fileMetadata.compressedSize, sha256: digest(bytes) }],
+        totalCompressedBytes: fileMetadata.compressedSize,
+        totalUncompressedBytes: bytes.byteLength
+    }
+    await zipWriter.add(MANIFEST_PATH_FOR_TEST, new Uint8ArrayReader(encode(JSON.stringify(inventory))), { level: 0 })
+    return zipWriter.close()
+}
+
+const parseBoundedInventory = (value: unknown): BoundedZipArchiveInventory => {
+    if (!value || typeof value !== 'object') throw new Error('Expected an inventory object')
+    return value as BoundedZipArchiveInventory
 }
 
 const createArchiveWithDeclaredDigest = async (bytes: Uint8Array, declaredDigest: string): Promise<Uint8Array> => {
@@ -151,6 +182,31 @@ describe('suiteArchiveZip', () => {
             ['assets/a-first.txt', firstBytes],
             ['assets/z-last.txt', secondBytes]
         ])
+    })
+
+    it('applies bounded-reader limits to declared payload files', async () => {
+        const payload = encode('payload')
+        const archive = await createBoundedInventoryArchive('configuration/suite-export.zip', payload)
+
+        const result = await readBoundedZipArchive(archive, parseBoundedInventory, (manifest) => manifest, {
+            fileBytes: payload.byteLength
+        })
+        expect(result.files.get('configuration/suite-export.zip')).toEqual(payload)
+
+        await expect(
+            readBoundedZipArchive(archive, parseBoundedInventory, (manifest) => manifest, { fileBytes: payload.byteLength - 1 })
+        ).rejects.toMatchObject({ code: 'ARCHIVE_TOO_LARGE' })
+    })
+
+    it('rejects undeclared entries in a bounded outer archive', async () => {
+        const payload = encode('configuration')
+        const archive = await createBoundedInventoryArchive('configuration/suite-export.zip', payload, [
+            { path: 'unexpected.bin', bytes: encode('extra') }
+        ])
+
+        await expect(readBoundedZipArchive(archive, parseBoundedInventory, (manifest) => manifest)).rejects.toMatchObject({
+            code: 'INVALID_MANIFEST'
+        })
     })
 
     it('rejects invalid path declarations and case-fold collisions when writing', async () => {

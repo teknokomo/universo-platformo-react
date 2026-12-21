@@ -6,6 +6,7 @@ import {
     completeSuiteArchiveMetahubRestore,
     prepareSuiteArchiveMetahubRestore,
     stageSuiteArchiveImportTargets,
+    resolveSuiteArchiveTargetApplicationName,
     verifySuiteArchiveImportActivation
 } from '../../persistence/suiteArchiveImportStore'
 import type { ApplicationCopySourceRecord } from '../../persistence/applicationsStore'
@@ -143,6 +144,41 @@ const createExecutor = (query: jest.Mock) => {
 }
 
 describe('suite archive import persistence', () => {
+    it('uses localized application display names while retaining the stable application key for identity', () => {
+        const name = resolveSuiteArchiveTargetApplicationName('019ccefc-2f7b-7b36-82f4-85cdb1312268', {
+            _schema: '1',
+            _primary: 'ru',
+            locales: {
+                en: {
+                    content: 'MMOOMM Space',
+                    version: 1,
+                    isActive: true,
+                    createdAt: '2026-12-18T00:00:00.000Z',
+                    updatedAt: '2026-12-18T00:00:00.000Z'
+                },
+                ru: {
+                    content: 'Пространство MMOOMM',
+                    version: 1,
+                    isActive: true,
+                    createdAt: '2026-12-18T00:00:00.000Z',
+                    updatedAt: '2026-12-18T00:00:00.000Z'
+                }
+            }
+        })
+
+        expect(name._primary).toBe('ru')
+        expect(name.locales.en?.content).toBe('MMOOMM Space')
+        expect(name.locales.ru?.content).toBe('Пространство MMOOMM')
+        expect(name.locales.en?.content).not.toMatch(/^[0-9a-f-]{36}$/u)
+    })
+
+    it('keeps older archives importable by falling back to their application key', () => {
+        const name = resolveSuiteArchiveTargetApplicationName('portable-mmoomm-app')
+
+        expect(name._primary).toBe('en')
+        expect(name.locales.en?.content).toBe('portable-mmoomm-app')
+    })
+
     it('checks runtime schema existence through the persistence boundary', async () => {
         const query = jest.fn().mockResolvedValueOnce([{ schemaExists: true }])
         const executor = { query } as unknown as DbExecutor
