@@ -253,6 +253,48 @@ const findAsteroidScreenCandidates = async (page: Page, code: string): Promise<A
     )
 }
 
+/** Proves that one product-owned asteroid is pickable in the current view without rotating the camera. */
+export const expectMiningAsteroidVisibleInCurrentView = async (
+    page: Page,
+    code: string,
+    label = 'MMOOMM initial asteroid visibility'
+): Promise<{ x: number; y: number }> => {
+    const canvas = getMiningCanvas(page)
+    await expectMmoommCanvasPainted(page, canvas)
+    const candidates = await findAsteroidScreenCandidates(page, code)
+    for (const candidate of candidates) {
+        const exposedToPointer = await page.evaluate(({ x, y }) => {
+            const canvas = document.querySelector(
+                '[data-testid="playcanvas-canvas"], [data-playcanvas-runtime] canvas'
+            ) as HTMLCanvasElement | null
+            const target = document.elementFromPoint(x, y)
+            return Boolean(canvas && (target === canvas || (target && canvas.contains(target))))
+        }, candidate)
+        if (exposedToPointer) return candidate
+    }
+    throw new Error(`${label}: ${code} has no unobstructed pickable pixels in the current camera view`)
+}
+
+/** Selects an asteroid with the first visible user click and proves it did not submit a flight intent. */
+export const selectAsteroidAtVisiblePoint = async (
+    page: Page,
+    code: string,
+    point: Readonly<{ x: number; y: number }>,
+    label = 'MMOOMM first asteroid selection'
+): Promise<void> => {
+    const canvas = getMiningCanvas(page)
+    await expect(canvas, `${label}: asteroid must not already be selected`).not.toHaveAttribute('data-mining-target-code', code)
+    const inputSequenceBefore = Number((await canvas.getAttribute('data-last-processed-input-seq')) ?? 0)
+    const intentKindBefore = await canvas.getAttribute('data-last-intent-kind')
+
+    await page.mouse.click(point.x, point.y)
+    await expect(canvas, `${label}: the clicked asteroid must become the fire target`).toHaveAttribute('data-mining-target-code', code, {
+        timeout: 3_000
+    })
+    expect(Number((await canvas.getAttribute('data-last-processed-input-seq')) ?? 0)).toBe(inputSequenceBefore)
+    expect(await canvas.getAttribute('data-last-intent-kind')).toBe(intentKindBefore)
+}
+
 const waitForMiningFrame = (page: Page) =>
     page.evaluate(
         () =>
@@ -410,6 +452,133 @@ const readMiningShipPosition = async (page: Page): Promise<MiningWorldPoint | nu
         return read('authoritativeShip') ?? read('ship')
     })
 
+/**
+ * Proves the first ordinary canvas double-click can move the controlled ship.
+ * A single unobstructed ground point is selected from the current camera view;
+ * unlike `flyMiningShipToPoint`, this helper never retries a click or rotates
+ * the camera, so an initial interaction failure cannot be hidden by recovery.
+ */
+export const flyMiningShipBySingleCanvasDoubleClick = async (page: Page, label = 'MMOOMM first canvas flight'): Promise<void> => {
+    const canvas = getMiningCanvas(page)
+    const controls = getMiningRuntimeControls(page)
+    await ensureMmoommShipControlLease(page, controls, label)
+    const stopButton = controls.getByRole('button', { name: MMOOMM_STOP_BUTTON_NAME })
+    const sequenceBeforeInitialStop = Number((await canvas.getAttribute('data-last-processed-input-seq')) ?? 0)
+    await stopButton.click()
+    await expect(canvas, `${label}: initial Stop intent`).toHaveAttribute('data-last-intent-kind', 'stop')
+    await expect
+        .poll(async () => Number((await canvas.getAttribute('data-last-processed-input-seq')) ?? 0), {
+            timeout: 15_000,
+            message: `${label}: the room must acknowledge the initial Stop intent`
+        })
+        .toBeGreaterThan(sequenceBeforeInitialStop)
+    await waitUntilMiningShipStopped(page, label)
+
+    const origin = await readMiningShipPosition(page)
+    if (!origin) throw new Error(`${label}: authoritative ship position is unavailable before the first click`)
+    const clickTarget = await page.evaluate((shipPosition) => {
+        const canvas = document.querySelector(
+            '[data-testid="playcanvas-canvas"], [data-playcanvas-runtime] canvas'
+        ) as MiningControlCanvas | null
+        const diagnostics = {
+            samples: 0,
+            blocked: 0,
+            asteroid: 0,
+            noPoint: 0,
+            selectableObject: 0,
+            invalidDistance: 0,
+            accepted: 0
+        }
+        if (!canvas || typeof canvas.__playcanvasPickAt !== 'function') return { target: null, diagnostics }
+        const rect = canvas.getBoundingClientRect()
+        if (rect.width <= 96 || rect.height <= 96) return { target: null, diagnostics }
+
+        const step = 18
+        for (let y = rect.top + 48; y < rect.bottom - 48; y += step) {
+            for (let x = rect.left + 48; x < rect.right - 48; x += step) {
+                diagnostics.samples += 1
+                const pointerTarget = document.elementFromPoint(x, y)
+                if (pointerTarget !== canvas && (!pointerTarget || !canvas.contains(pointerTarget))) {
+                    diagnostics.blocked += 1
+                    continue
+                }
+                if (canvas.__playcanvasPickAsteroid?.(x, y)) {
+                    diagnostics.asteroid += 1
+                    continue
+                }
+                const picked = canvas.__playcanvasPickAt?.(x, y, true)
+                if (!picked?.point) {
+                    diagnostics.noPoint += 1
+                    continue
+                }
+                if (picked.objectId) {
+                    diagnostics.selectableObject += 1
+                    continue
+                }
+                const distance = Math.hypot(
+                    picked.point.x - shipPosition.x,
+                    picked.point.y - shipPosition.y,
+                    picked.point.z - shipPosition.z
+                )
+                if (!Number.isFinite(distance) || distance < 1) {
+                    diagnostics.invalidDistance += 1
+                    continue
+                }
+                diagnostics.accepted += 1
+                return { target: { x, y, distance }, diagnostics }
+            }
+        }
+        return { target: null, diagnostics }
+    }, origin)
+    if (!clickTarget.target) {
+        throw new Error(
+            `${label}: no unobstructed visible canvas point is available for the first double-click (${JSON.stringify(
+                clickTarget.diagnostics
+            )})`
+        )
+    }
+
+    const sequenceBeforeMove = Number((await canvas.getAttribute('data-last-processed-input-seq')) ?? 0)
+    await page.mouse.dblclick(clickTarget.target.x, clickTarget.target.y)
+    await expect(canvas, `${label}: one normal canvas double-click must issue a point-flight intent`).toHaveAttribute(
+        'data-last-intent-kind',
+        'move_to_point',
+        { timeout: 5_000 }
+    )
+    await expect
+        .poll(async () => Number((await canvas.getAttribute('data-last-processed-input-seq')) ?? 0), {
+            timeout: 15_000,
+            message: `${label}: the room must acknowledge the first double-click flight intent`
+        })
+        .toBeGreaterThan(sequenceBeforeMove)
+    await expect
+        .poll(
+            async () => {
+                const current = await readMiningShipPosition(page)
+                return current ? distanceBetweenMiningPoints(origin, current) : 0
+            },
+            { timeout: 30_000, intervals: [250], message: `${label}: the authoritative ship must move after the first double-click` }
+        )
+        .toBeGreaterThan(1)
+    await expect
+        .poll(async () => Number((await canvas.getAttribute('data-last-processed-input-seq')) ?? 0), {
+            timeout: 5_000,
+            message: `${label}: one canvas double-click must produce exactly one acknowledged movement intent`
+        })
+        .toBe(sequenceBeforeMove + 1)
+
+    const sequenceBeforeFinalStop = Number((await canvas.getAttribute('data-last-processed-input-seq')) ?? 0)
+    await stopButton.click()
+    await expect(canvas, `${label}: Stop must replace the first flight intent`).toHaveAttribute('data-last-intent-kind', 'stop')
+    await expect
+        .poll(async () => Number((await canvas.getAttribute('data-last-processed-input-seq')) ?? 0), {
+            timeout: 15_000,
+            message: `${label}: the room must acknowledge Stop after the first double-click`
+        })
+        .toBeGreaterThan(sequenceBeforeFinalStop)
+    await waitUntilMiningShipStopped(page, label)
+}
+
 const waitUntilMiningShipStopped = async (page: Page, label: string): Promise<void> => {
     let previous: MiningWorldPoint | null = null
     let stableSamples = 0
@@ -426,7 +595,7 @@ const waitUntilMiningShipStopped = async (page: Page, label: string): Promise<vo
                 previous = current
                 return stableSamples >= 3
             },
-            { timeout: 30_000, intervalMs: 200, message: `${label}: authoritative ship position must settle after Stop` }
+            { timeout: 30_000, intervals: [200], message: `${label}: authoritative ship position must settle after Stop` }
         )
         .toBe(true)
 }
@@ -446,7 +615,7 @@ export const waitUntilMiningShipNear = async (
                 if (!ship) return Number.POSITIVE_INFINITY
                 return distanceBetweenMiningPoints(ship, point)
             },
-            { timeout: 180_000, intervalMs: 500, message: `${label}: ship must arrive within ${maxMeters}m of the target` }
+            { timeout: 180_000, intervals: [500], message: `${label}: ship must arrive within ${maxMeters}m of the target` }
         )
         .toBeLessThan(maxMeters)
 }
@@ -557,7 +726,7 @@ const waitForMiningShipArrival = async (page: Page, target: MiningWorldPoint, la
             },
             {
                 timeout: 180_000,
-                intervalMs: MINING_FLIGHT_STOP_TRIGGER_POLL_MS,
+                intervals: [MINING_FLIGHT_STOP_TRIGGER_POLL_MS],
                 message: `${label}: ship must enter the braking envelope around the target`
             }
         )

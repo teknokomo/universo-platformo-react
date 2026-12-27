@@ -49,6 +49,7 @@ describe('Application showInAppList persistence', () => {
 
         const sql = executor.query.mock.calls[0]?.[0] as string
         expect(sql).toContain('a.show_in_app_list = true')
+        expect(sql).toContain("a.settings->'suiteArchiveImportStaging' IS NULL")
         expect(sql).toContain('$2::boolean = true OR membership.user_id IS NOT NULL')
         expect(sql).toContain("a.installed_release_metadata->'suiteArchiveImport'->>'applicationSurface' IS DISTINCT FROM 'configuration'")
         expect(sql).toContain('COUNT(*) OVER() AS "windowTotal"')
@@ -57,6 +58,71 @@ describe('Application showInAppList persistence', () => {
         )
         expect(sql).toContain('LIMIT $3')
         expect(result.items[0]?.showInAppList).toBe(false)
+    })
+
+    it('keeps staged suite-import applications out of privileged application lists', async () => {
+        const { executor } = createMockDbExecutor()
+        executor.query.mockResolvedValueOnce([])
+
+        await listApplications(executor, {
+            userId: 'actor-1',
+            showAll: true,
+            limit: 10,
+            offset: 0,
+            sortBy: 'name',
+            sortOrder: 'asc'
+        })
+
+        const sql = executor.query.mock.calls[0]?.[0] as string
+        expect(sql).toMatch(
+            /a\.settings->'suiteArchiveImportStaging' IS NULL\s+AND \(\$2::boolean = true OR membership\.user_id IS NOT NULL/u
+        )
+    })
+
+    it('keeps configuration-only suite records out of privileged application lists', async () => {
+        const { executor } = createMockDbExecutor()
+        executor.query.mockResolvedValueOnce([])
+
+        await listApplications(executor, {
+            userId: 'actor-1',
+            showAll: true,
+            limit: 10,
+            offset: 0,
+            sortBy: 'name',
+            sortOrder: 'asc'
+        })
+
+        const sql = executor.query.mock.calls[0]?.[0] as string
+        expect(sql).toContain("a.installed_release_metadata->'suiteArchiveImport'->>'applicationSurface' IS DISTINCT FROM 'configuration'")
+        expect(sql).not.toContain(
+            "($2::boolean = true OR a.installed_release_metadata->'suiteArchiveImport'->>'applicationSurface' IS DISTINCT FROM 'configuration')"
+        )
+    })
+
+    it('counts visible configuration-only suite components separately from launchable applications', async () => {
+        const { executor } = createMockDbExecutor()
+        executor.query
+            .mockResolvedValueOnce([
+                { ...buildApplication(true), connectorsCount: 0, membersCount: 1, membershipRole: 'owner', windowTotal: '2' }
+            ])
+            .mockResolvedValueOnce([{ configurationOnlyTotal: 22 }])
+
+        const result = await listApplications(executor, {
+            userId: 'actor-1',
+            showAll: false,
+            limit: 20,
+            offset: 0,
+            sortBy: 'name',
+            sortOrder: 'asc'
+        })
+
+        expect(result.total).toBe(2)
+        expect(result.configurationOnlyTotal).toBe(22)
+        const countSql = executor.query.mock.calls[1]?.[0] as string
+        expect(countSql).toContain("a.installed_release_metadata->'suiteArchiveImport'->>'applicationSurface' = 'configuration'")
+        expect(countSql).toContain("a.settings->'suiteArchiveImportStaging' IS NULL")
+        expect(countSql).toContain('$2::boolean = true OR membership.user_id IS NOT NULL')
+        expect(executor.query.mock.calls[1]?.[1]).toEqual(['actor-1', false])
     })
 
     it('defaults new Applications to listed and audits the initialized preference in the create transaction', async () => {

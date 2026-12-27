@@ -1866,7 +1866,8 @@
         },
         "inventory": {
             "title": "Archive inventory",
-            "summary": "{{applications}} applications · {{metahubs}} metahubs · {{files}} files",
+            "summary": "Archived applications: {{applications}} ({{runtimeApplications}} launchable, {{configurationApplications}} configuration-only) · {{metahubs}} metahubs · {{files}} files",
+            "applicationSurfaceHelp": "Configuration-only applications are imported as supporting records and do not appear as standalone launch cards.",
             "sourceApplication": "Application used for preview",
             "sourceApplicationHelp": "This selection identifies the preview source. Import applies every archived application together.",
             "applicationNumber": "Archived application {{number}}",
@@ -1929,7 +1930,7 @@
         "preview": {
             "action": "Preview clean suite import",
             "title": "Import preview",
-            "allTogether": "The preview covers all {{applications}} archived applications and {{metahubs}} metahubs. They will be applied together as one suite.",
+            "allTogether": "The preview covers {{applications}} archived applications ({{runtimeApplications}} launchable, {{configurationApplications}} configuration-only) and {{metahubs}} metahubs. They will be applied together as one suite.",
             "summary": "{{applications}} applications, {{metahubs}} metahubs, {{files}} files, and Ringo provider links: {{ringoProviderLinks}}.",
             "selectedApplication": "Selected application: {{name}}",
             "destructiveChanges": "The import includes {{count}} changes that require explicit confirmation.",
@@ -1947,7 +1948,7 @@
             "applying": "Importing…"
         },
         "result": {
-            "success": "Imported {{applications}} applications and restored {{metahubs}} metahubs as a suite.",
+            "success": "Imported {{applications}} archived applications ({{runtimeApplications}} launchable, {{configurationApplications}} configuration-only) and restored {{metahubs}} metahubs as a suite.",
             "alreadyImported": "This exact suite was already imported. No changes were made."
         },
         "blockers": {

@@ -1054,21 +1054,29 @@ export const createObjectComponentsThroughBrowser = async (
         }
         const requiredSwitch = dialog.getByRole('switch', { name: isRussian ? 'Обязательный' : 'Required' })
         const desiredRequired = component.required === true
-        const currentRequired = await requiredSwitch.isChecked().catch(() => false)
-        if (await requiredSwitch.isEnabled().catch(() => false)) {
-            if (currentRequired !== desiredRequired) {
-                if (desiredRequired) {
-                    await requiredSwitch.check()
-                } else {
-                    await requiredSwitch.uncheck()
+        const requiredSwitchEnabled = await requiredSwitch.isEnabled()
+        if (requiredSwitchEnabled) {
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+                if ((await requiredSwitch.isChecked()) === desiredRequired) break
+                try {
+                    if (desiredRequired) {
+                        await requiredSwitch.check({ timeout: 10_000 })
+                    } else {
+                        await requiredSwitch.uncheck({ timeout: 10_000 })
+                    }
+                } catch (error) {
+                    const currentRequired = await requiredSwitch.isChecked().catch(() => null)
+                    if (currentRequired === desiredRequired) break
+                    if (attempt === 1) throw error
                 }
             }
+            expect(await requiredSwitch.isChecked(), `Component ${component.codename} required state`).toBe(desiredRequired)
         } else {
             // The first component on a fresh object is forced into the display
             // component slot (which implies required) — the switch is locked and
             // already checked, so the only acceptable spec there is required.
             expect(desiredRequired, `Component ${component.codename} is forced required as the first component`).toBe(true)
-            expect(currentRequired).toBe(true)
+            expect(await requiredSwitch.isChecked()).toBe(true)
         }
         await dialog
             .getByLabel(isRussian ? 'Кодовое имя' : 'Codename')

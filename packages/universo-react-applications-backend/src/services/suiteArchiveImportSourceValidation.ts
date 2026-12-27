@@ -593,6 +593,7 @@ export const validateMetahubSnapshotFiles = (
 
         let snapshot: JsonRecord
         let archivedRestoreSnapshot: JsonRecord | null = null
+        let sourceDisplayName: SuiteArchiveImportMetahubSnapshot['sourceDisplayName']
         try {
             const snapshotText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
             assertNoDuplicateJsonObjectKeys(
@@ -606,6 +607,7 @@ export const validateMetahubSnapshotFiles = (
             if (!snapshotFile) throw new SuiteArchiveImportValidationError(422, 'INVALID_METAHUB_SNAPSHOT_JSON')
             snapshot = { ...snapshotFile.publicationSnapshot }
             archivedRestoreSnapshot = snapshotFile.restoreSnapshot ? { ...snapshotFile.restoreSnapshot } : null
+            sourceDisplayName = snapshotFile.sourceDisplayName
         } catch (error) {
             if (error instanceof SuiteArchiveImportValidationError) throw error
             throw new SuiteArchiveImportValidationError(422, 'INVALID_METAHUB_SNAPSHOT_JSON')
@@ -775,7 +777,8 @@ export const validateMetahubSnapshotFiles = (
         validatedSnapshots.push({
             sourceLock: metahub,
             snapshot,
-            ...(restoreSnapshotPublicationContentMatches && restoreSnapshot ? { restoreSnapshot } : {})
+            ...(restoreSnapshotPublicationContentMatches && restoreSnapshot ? { restoreSnapshot } : {}),
+            ...(sourceDisplayName ? { sourceDisplayName } : {})
         })
     }
 

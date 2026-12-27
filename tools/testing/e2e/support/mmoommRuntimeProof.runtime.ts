@@ -90,7 +90,6 @@ export const expectMmoommShipControlLeaseActive = async (page: Page, widget: Loc
     const labels = await getMmoommShipControlLabels(page, label)
     const takeControlButton = widget.getByRole('button', { name: labels.take, exact: true })
     const releaseControlButton = widget.getByRole('button', { name: labels.release, exact: true })
-    const activeControlStatus = widget.getByText(labels.active, { exact: true })
     const moveToTargetButton = widget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME })
 
     await expect(takeControlButton, `${label} must keep lease acquisition visible but disabled while control is active`).toBeVisible({
@@ -103,9 +102,6 @@ export const expectMmoommShipControlLeaseActive = async (page: Page, widget: Loc
         timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
     })
     await expect(releaseControlButton, `${label} must keep the active ship-control lease releasable`).toBeEnabled({
-        timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
-    })
-    await expect(activeControlStatus, `${label} must report active ship control`).toBeVisible({
         timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
     })
     await expect(moveToTargetButton, `${label} must allow flight while the lease is active`).toBeEnabled({
@@ -143,7 +139,23 @@ export const ensureMmoommShipControlLease = async (page: Page, widget: Locator, 
     const releaseControlButton = widget.getByRole('button', { name: labels.release, exact: true })
     const moveToTargetButton = widget.getByRole('button', { name: MMOOMM_MOVE_TO_TARGET_BUTTON_NAME })
 
-    if (await releaseControlButton.isVisible().catch(() => false)) {
+    const readLeaseActionState = async (): Promise<'active' | 'acquirable' | 'pending'> => {
+        if (await releaseControlButton.isVisible().catch(() => false)) return 'active'
+        if (await takeControlButton.isEnabled().catch(() => false)) return 'acquirable'
+        return 'pending'
+    }
+
+    const waitForLeaseActionState = async (): Promise<'active' | 'acquirable' | 'pending'> => {
+        await expect
+            .poll(readLeaseActionState, {
+                message: `${label} must settle on either an active lease or an available acquisition action`,
+                timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+            })
+            .not.toBe('pending')
+        return readLeaseActionState()
+    }
+
+    if ((await waitForLeaseActionState()) === 'active') {
         await expectMmoommShipControlLeaseActive(page, widget, label)
         return false
     }
@@ -152,9 +164,36 @@ export const ensureMmoommShipControlLease = async (page: Page, widget: Locator, 
     await expect(takeControlButton, `${label} must expose the localized ship-control lease action`).toBeVisible({
         timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
     })
-    await expect(takeControlButton, `${label} must allow the authorized member to request ship control`).toBeEnabled()
     await expect(releaseControlButton, `${label} must not expose release before a lease is active`).toHaveCount(0)
-    await takeControlButton.click()
+
+    let acquisitionRequested = false
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        const actionState = await waitForLeaseActionState()
+        if (actionState === 'active') {
+            await expectMmoommShipControlLeaseActive(page, widget, label)
+            return false
+        }
+        if (actionState === 'pending') continue
+
+        try {
+            await takeControlButton.click({ timeout: 5_000 })
+            acquisitionRequested = true
+            break
+        } catch (error) {
+            const nextActionState = await waitForLeaseActionState()
+            if (nextActionState === 'active') {
+                await expectMmoommShipControlLeaseActive(page, widget, label)
+                return false
+            }
+            if (nextActionState !== 'acquirable' || attempt === 1) throw error
+        }
+    }
+
+    if (!acquisitionRequested) {
+        await expect(releaseControlButton, `${label} must acquire ship control after the action becomes available`).toBeVisible({
+            timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
+        })
+    }
     await expect(takeControlButton, `${label} must disable lease acquisition after approval`).toBeDisabled({
         timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT
     })

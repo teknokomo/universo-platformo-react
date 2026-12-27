@@ -26,6 +26,14 @@ const parsePositiveIntegerWithMinimum = (value, fallback, minimum) => {
     return Math.max(parsed, minimum)
 }
 
+export const resolveE2eDatabasePoolMax = (configuredValue, explicitOverride) => {
+    if (explicitOverride !== undefined && String(explicitOverride).trim() !== '') {
+        return parsePositiveIntegerWithMinimum(explicitOverride, 15, 5)
+    }
+
+    return parsePositiveIntegerWithMinimum(configuredValue, 15, 15)
+}
+
 const normalizeFullResetMode = (value) => {
     const normalized = String(value || 'strict')
         .trim()
@@ -319,7 +327,7 @@ export function loadE2eEnvironment() {
     process.env.E2E_SERVER_POLL_INTERVAL_MS = String(parsePositiveInteger(process.env.E2E_SERVER_POLL_INTERVAL_MS, 1000))
 
     if (envTarget === 'e2e') {
-        process.env.DATABASE_POOL_MAX = String(parsePositiveIntegerWithMinimum(process.env.DATABASE_POOL_MAX, 15, 15))
+        process.env.DATABASE_POOL_MAX = String(resolveE2eDatabasePoolMax(process.env.DATABASE_POOL_MAX, process.env.E2E_DATABASE_POOL_MAX))
         process.env.DATABASE_KNEX_ACQUIRE_TIMEOUT_MS = String(
             parsePositiveIntegerWithMinimum(process.env.DATABASE_KNEX_ACQUIRE_TIMEOUT_MS, 60000, 60000)
         )

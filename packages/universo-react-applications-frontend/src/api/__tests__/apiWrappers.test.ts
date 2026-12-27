@@ -249,7 +249,8 @@ describe('applications-frontend api wrappers', () => {
                         items: [{ id: 'm1' }, { id: 'm2' }],
                         total: 2,
                         limit: 10,
-                        offset: 0
+                        offset: 0,
+                        meta: { configurationOnlyTotal: 22 }
                     }
                 })
             }
@@ -297,7 +298,8 @@ describe('applications-frontend api wrappers', () => {
         })
         expect(list).toEqual({
             items: [{ id: 'm1' }, { id: 'm2' }],
-            pagination: { limit: 10, offset: 0, count: 2, total: 2, hasMore: false }
+            pagination: { limit: 10, offset: 0, count: 2, total: 2, hasMore: false },
+            meta: { configurationOnlyTotal: 22 }
         })
 
         api.getApplication('m1')

@@ -128,18 +128,13 @@ export const slugForRun = (runId: string, key: string): string => {
     return value
 }
 
-const applicationDisplayName = (runId: string, name: { en: string; ru: string }) => ({
-    en: `E2E ${runId} ${name.en}`,
-    ru: `E2E ${runId} ${name.ru}`
-})
-
 const createSourceRuntime = async (
     api: ApiContext,
     runId: string,
     source: ProductSuiteCatalog['sources'][number]
 ): Promise<SourceRuntime> => {
-    const name = applicationDisplayName(runId, source.name)
-    const description = applicationDisplayName(runId, source.purpose)
+    const name = source.name
+    const description = source.purpose
     const codename = slugForRun(runId, source.key)
     const metahub = (await createMetahub(api, {
         name,
@@ -353,7 +348,6 @@ const readConnectorPublicationGraph = async (api: ApiContext, applicationId: str
 
 const attachMetahubSources = async (
     api: ApiContext,
-    runId: string,
     role: ProductSuiteCatalog['applications'][number],
     compositionSourceKeys: readonly string[],
     application: CreatedApplication,
@@ -392,12 +386,10 @@ const attachMetahubSources = async (
             if (!sourceCatalogEntry) throw new Error(`Catalog metadata for source ${sourceKey} is unavailable`)
             const primaryLink = currentGraph.links.find(({ publicationId }) => publicationId === primarySource.publicationId)
             if (!primaryLink) throw new Error(`Primary publication link for application ${role.key} is unavailable`)
-            const localizedName = applicationDisplayName(runId, sourceCatalogEntry.name)
-            const localizedDescription = applicationDisplayName(runId, sourceCatalogEntry.purpose)
             const response = await apiSend(api, 'POST', `/api/v1/applications/${application.applicationId}/connectors`, {
-                name: localizedName,
+                name: sourceCatalogEntry.name,
                 namePrimaryLocale: 'en',
-                description: localizedDescription,
+                description: sourceCatalogEntry.purpose,
                 descriptionPrimaryLocale: 'en',
                 sortOrder: sourceIndex,
                 publicationId: source.publicationId,
@@ -581,7 +573,6 @@ const getComposedSourceKeys = (
 
 const createApplicationForRole = async (
     api: ApiContext,
-    runId: string,
     role: ProductSuiteCatalog['applications'][number],
     sources: Map<string, SourceRuntime>,
     sourceMetahubs: Map<string, SuiteRunEvidence['sourceMetahubs'][number]>
@@ -590,7 +581,7 @@ const createApplicationForRole = async (
     if (!primarySourceKey) throw new Error(`Application ${role.key} has no declared primary source`)
     const primarySource = sources.get(primarySourceKey)
     if (!primarySource) throw new Error(`Source ${primarySourceKey} was not authored before application ${role.key}`)
-    const name = applicationDisplayName(runId, role.name)
+    const name = role.name
     const linked = (await createPublicationLinkedApplication(api, primarySource.metahubId, primarySource.publicationId, {
         name,
         namePrimaryLocale: 'en',
@@ -758,7 +749,7 @@ export const generateMmoommMvpPlusSuite = async ({
 
     for (const role of catalog.applications) {
         if (role.key === mmoommRole.key) continue
-        const created = await createApplicationForRole(api, runId, role, sources, sourceMetahubs)
+        const created = await createApplicationForRole(api, role, sources, sourceMetahubs)
         applications.set(role.key, created)
         evidence.applications.push({
             key: created.key,
@@ -784,7 +775,6 @@ export const generateMmoommMvpPlusSuite = async ({
         }
         const persistedSources = await attachMetahubSources(
             api,
-            runId,
             role,
             composedSourceKeysByRole.get(role.key) ?? [...role.sourceKeys],
             consumerApplication,

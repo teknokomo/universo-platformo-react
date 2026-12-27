@@ -35,6 +35,10 @@ health_timeout = "2m"
 # server_version;` on the remote database to check.
 major_version = 17
 
+[db.settings]
+# Keep headroom for a single relation-heavy metahub schema drop; the reset commits each schema separately.
+max_locks_per_transaction = 4096
+
 [db.pooler]
 enabled = false
 # Port to use for the local connection pooler.

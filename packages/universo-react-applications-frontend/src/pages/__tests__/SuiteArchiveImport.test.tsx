@@ -60,8 +60,18 @@ describe('SuiteArchiveImport', () => {
         vi.clearAllMocks()
         vi.mocked(inspectSuiteArchive).mockResolvedValue({
             applications: [
-                { sourceApplicationId: applicationIds[0], applicationKey: 'first-app', sourceKind: 'application' },
-                { sourceApplicationId: applicationIds[1], applicationKey: 'second-app', sourceKind: 'application' }
+                {
+                    sourceApplicationId: applicationIds[0],
+                    applicationKey: 'first-app',
+                    applicationSurface: 'runtime',
+                    sourceKind: 'application'
+                },
+                {
+                    sourceApplicationId: applicationIds[1],
+                    applicationKey: 'second-app',
+                    applicationSurface: 'configuration',
+                    sourceKind: 'application'
+                }
             ],
             metahubCount: 2,
             files: [],
@@ -71,6 +81,8 @@ describe('SuiteArchiveImport', () => {
             status: 'ready',
             previewFingerprint: 'a'.repeat(64),
             applications: 2,
+            runtimeApplications: 1,
+            configurationApplications: 1,
             metahubs: 2,
             files: 0,
             ringoProviderLinks: 0,
@@ -98,14 +110,20 @@ describe('SuiteArchiveImport', () => {
         await user.click(screen.getByRole('button', { name: 'Preview clean suite import' }))
         await user.click(screen.getByRole('button', { name: 'Import all applications' }))
         await user.click(screen.getByRole('button', { name: 'Confirm and import' }))
-        expect(await screen.findByText('Imported 2 applications and restored 2 metahubs as a suite.')).toBeInTheDocument()
+        expect(
+            await screen.findByText(
+                'Imported 2 archived applications (1 launchable, 1 configuration-only) and restored 2 metahubs as a suite.'
+            )
+        ).toBeInTheDocument()
 
         fireEvent.mouseDown(applicationSelect)
         await user.click(await screen.findByRole('option', { name: 'second-app · application' }))
         await user.click(screen.getByRole('button', { name: 'Preview clean suite import' }))
 
         expect(await screen.findByRole('heading', { name: 'Import preview' })).toBeInTheDocument()
-        expect(screen.queryByText('Imported 2 applications and restored 2 metahubs as a suite.')).not.toBeInTheDocument()
+        expect(
+            screen.queryByText('Imported 2 archived applications (1 launchable, 1 configuration-only) and restored 2 metahubs as a suite.')
+        ).not.toBeInTheDocument()
         expect(screen.getByRole('button', { name: 'Import all applications' })).toBeEnabled()
         expect(previewSuiteArchive).toHaveBeenCalledWith(expect.any(File), applicationIds[1])
     })

@@ -13,16 +13,70 @@ describe('suite archive metahub snapshot file', () => {
             ...publicationSnapshot,
             playcanvasProjects: { projects: [{ id: 'project-a' }] }
         }
+        const sourceDisplayName = {
+            _schema: '1',
+            _primary: 'en',
+            locales: {
+                en: {
+                    content: 'MMOOMM',
+                    version: 1,
+                    isActive: true,
+                    createdAt: '2026-12-01T00:00:00.000Z',
+                    updatedAt: '2026-12-01T00:00:00.000Z'
+                },
+                ru: {
+                    content: 'Universo MMOOMM',
+                    version: 1,
+                    isActive: true,
+                    createdAt: '2026-12-01T00:00:00.000Z',
+                    updatedAt: '2026-12-01T00:00:00.000Z'
+                }
+            }
+        } as const
 
-        const payload = createSuiteArchiveMetahubSnapshotFile(publicationSnapshot, restoreSnapshot)
+        const payload = createSuiteArchiveMetahubSnapshotFile(publicationSnapshot, restoreSnapshot, sourceDisplayName)
 
         expect(payload).toEqual({
             archiveFormat: SUITE_ARCHIVE_METAHUB_SNAPSHOT_FILE_FORMAT,
             archiveFormatVersion: SUITE_ARCHIVE_METAHUB_SNAPSHOT_FILE_VERSION,
             publicationSnapshot,
-            restoreSnapshot
+            restoreSnapshot,
+            sourceDisplayName
         })
-        expect(parseSuiteArchiveMetahubSnapshotFile(payload)).toEqual({ publicationSnapshot, restoreSnapshot })
+        expect(parseSuiteArchiveMetahubSnapshotFile(payload)).toMatchObject({ publicationSnapshot, restoreSnapshot })
+        expect(parseSuiteArchiveMetahubSnapshotFile(payload)?.sourceDisplayName).toEqual(sourceDisplayName)
+    })
+
+    it('transports a localized metahub name even when there is no additional restore snapshot', () => {
+        const publicationSnapshot = { metahubId: 'metahub-a', sourceGraph: { sourceId: 'source-a' } }
+        const sourceDisplayName = {
+            _schema: '1',
+            _primary: 'en',
+            locales: {
+                en: {
+                    content: 'Flight Operations',
+                    version: 1,
+                    isActive: true,
+                    createdAt: '2026-12-01T00:00:00.000Z',
+                    updatedAt: '2026-12-01T00:00:00.000Z'
+                },
+                ru: {
+                    content: 'Управление полётом',
+                    version: 1,
+                    isActive: true,
+                    createdAt: '2026-12-01T00:00:00.000Z',
+                    updatedAt: '2026-12-01T00:00:00.000Z'
+                }
+            }
+        } as const
+
+        const payload = createSuiteArchiveMetahubSnapshotFile(publicationSnapshot, undefined, sourceDisplayName)
+
+        expect(parseSuiteArchiveMetahubSnapshotFile(payload)).toEqual({
+            publicationSnapshot,
+            restoreSnapshot: null,
+            sourceDisplayName
+        })
     })
 
     it('leaves ordinary publication snapshots unwrapped', () => {
@@ -72,6 +126,13 @@ describe('suite archive metahub snapshot file', () => {
             archiveFormatVersion: SUITE_ARCHIVE_METAHUB_SNAPSHOT_FILE_VERSION,
             publicationSnapshot: {},
             restoreSnapshot: null
+        },
+        {
+            archiveFormat: SUITE_ARCHIVE_METAHUB_SNAPSHOT_FILE_FORMAT,
+            archiveFormatVersion: SUITE_ARCHIVE_METAHUB_SNAPSHOT_FILE_VERSION,
+            publicationSnapshot: {},
+            restoreSnapshot: null,
+            sourceDisplayName: { en: 'Not a versioned localized string' }
         }
     ])('rejects malformed snapshot envelopes %#', (value) => {
         expect(parseSuiteArchiveMetahubSnapshotFile(value)).toBeNull()

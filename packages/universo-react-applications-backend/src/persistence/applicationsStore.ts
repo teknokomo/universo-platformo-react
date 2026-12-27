@@ -177,11 +177,12 @@ export async function listApplications(
         sortOrder: 'asc' | 'desc'
         search?: string
     }
-): Promise<{ items: ApplicationListItemRecord[]; total: number }> {
+): Promise<{ items: ApplicationListItemRecord[]; total: number; configurationOnlyTotal: number }> {
     const parameters: unknown[] = [input.userId, input.showAll]
     let whereSql = `WHERE ${activeRowPredicate('a')}
+        AND a.settings->'suiteArchiveImportStaging' IS NULL
         AND ($2::boolean = true OR membership.user_id IS NOT NULL OR (a.is_public = true AND a.show_in_app_list = true))
-        AND ($2::boolean = true OR a.installed_release_metadata->'suiteArchiveImport'->>'applicationSurface' IS DISTINCT FROM 'configuration')`
+        AND a.installed_release_metadata->'suiteArchiveImport'->>'applicationSurface' IS DISTINCT FROM 'configuration'`
 
     if (input.search) {
         parameters.push(`%${input.search}%`)
@@ -214,7 +215,23 @@ export async function listApplications(
 
     const total = rows.length > 0 ? parseInt(String(rows[0].windowTotal), 10) : 0
     const items = rows.map(({ windowTotal: _windowTotal, ...row }) => row)
-    return { items, total }
+    const configurationRows = await executor.query<{ configurationOnlyTotal: number | string }>(
+        `
+        SELECT COUNT(*)::int AS "configurationOnlyTotal"
+        FROM applications.obj_applications a
+        LEFT JOIN applications.rel_application_users membership
+            ON membership.application_id = a.id
+           AND membership.user_id = $1
+              AND ${activeRowPredicate('membership')}
+        WHERE ${activeRowPredicate('a')}
+          AND a.settings->'suiteArchiveImportStaging' IS NULL
+          AND ($2::boolean = true OR membership.user_id IS NOT NULL OR (a.is_public = true AND a.show_in_app_list = true))
+          AND a.installed_release_metadata->'suiteArchiveImport'->>'applicationSurface' = 'configuration'
+        `,
+        [input.userId, input.showAll]
+    )
+    const configurationOnlyTotal = Number(configurationRows[0]?.configurationOnlyTotal ?? 0)
+    return { items, total, configurationOnlyTotal }
 }
 
 export async function findApplicationDetails(executor: SqlQueryable, applicationId: string): Promise<ApplicationDetailRecord | null> {

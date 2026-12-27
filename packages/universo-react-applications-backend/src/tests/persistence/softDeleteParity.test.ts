@@ -59,7 +59,7 @@ describe('Applications backend soft-delete parity', () => {
             sortOrder: 'desc'
         })
 
-        expect(result).toEqual({ items: [], total: 0 })
+        expect(result).toEqual({ items: [], total: 0, configurationOnlyTotal: 0 })
     })
 
     it('deleteApplicationWithSchema rejects invalid schema names before executing SQL', async () => {

@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 import { expect } from '../fixtures/test'
 
-export const completeMmoommFirstFlight = async (page: Page, label: string): Promise<void> => {
+export const completeMmoommFirstFlight = async (page: Page, label: string, briefingExpectation: 'required' | 'optional'): Promise<void> => {
     const canvas = page.locator('[data-playcanvas-runtime] canvas')
     const shipAlreadyAssigned = (await canvas.getAttribute('data-local-ship-id-assigned')) === 'true'
     const expectAuthoritativeShip = async (): Promise<void> => {
@@ -23,12 +23,69 @@ export const completeMmoommFirstFlight = async (page: Page, label: string): Prom
     const locale = htmlLocale.startsWith('ru') ? 'ru' : 'en'
     const fieldLabels =
         locale === 'ru' ? ['Аватар робота', 'Стартовый корабль', 'Начальный мир'] : ['Robot avatar', 'Starter ship', 'Starting world']
-    const takeControlLabel = locale === 'ru' ? 'Взять управление кораблём' : 'Take ship control'
+    const briefing = page.locator('[data-mmoomm-first-flight-briefing]')
+    const briefingDialog = briefing.getByRole('dialog')
+    const workspace = page.locator('[data-product-ui="mmoomm"] .mmoomm-browser-ui__workspace')
+    const flightActions = page.locator('[data-product-ui="mmoomm"] .mmoomm-browser-ui__flight-actions')
+    if (briefingExpectation === 'required') {
+        await expect(briefing, `${label}: a new pilot must see the blocking first-entry guide`).toBeVisible({ timeout: 120_000 })
+        await expect(briefingDialog, `${label}: the guide snapshot resolves before the pilot can continue`).toHaveAttribute(
+            'data-briefing-state',
+            'required',
+            { timeout: 120_000 }
+        )
+    } else {
+        await expect(briefingDialog, `${label}: the guide snapshot resolves before deciding whether to acknowledge it`).toHaveAttribute(
+            'data-briefing-state',
+            /^(required|acknowledged|unavailable)$/,
+            { timeout: 120_000 }
+        )
+    }
+    const briefingState = await briefingDialog.getAttribute('data-briefing-state')
+    expect(briefingState, `${label}: the first-flight guide snapshot is available`).not.toBe('unavailable')
+    if (briefingState === 'required') {
+        const briefingTitle = locale === 'ru' ? 'Первый полёт' : 'Your first flight'
+        const startLabel = locale === 'ru' ? 'Начать игру' : 'Start playing'
+        await expect(briefing, `${label}: the first-entry guide blocks the game until acknowledged`).toBeVisible()
+        await expect(briefing).toContainText(briefingTitle)
+        await expect(briefing).toContainText(
+            locale === 'ru' ? 'Дважды щёлкните по свободному месту' : 'Double-click open space to set a destination'
+        )
+        await expect(briefing).toContainText(locale === 'ru' ? 'Значки слева' : 'The icons on the left')
+        await expect(workspace, `${label}: game windows are inert while the guide is open`).toHaveAttribute('inert', '')
+        await expect(flightActions, `${label}: flight actions are inert while the guide is open`).toHaveAttribute('inert', '')
+        const acknowledgementResponse = page.waitForResponse((response) => {
+            const request = response.request()
+            return (
+                request.method() === 'POST' &&
+                new URL(response.url()).pathname.endsWith('/runtime/mmoomm/commands') &&
+                request.postData()?.includes('"commandName":"mmoomm.onboarding.update"') === true &&
+                request.postData()?.includes('"type":"training-resume"') === true
+            )
+        })
+        await briefing.getByRole('button', { name: startLabel, exact: true }).click()
+        const acknowledgement = await acknowledgementResponse
+        expect(acknowledgement.ok(), `${label}: the first-flight guide acknowledgement is saved`).toBe(true)
+        await expect(briefing, `${label}: the blocking guide closes only after acknowledgement`).toBeHidden()
+        await expect(workspace).not.toHaveAttribute('inert')
+        await expect(flightActions).not.toHaveAttribute('inert')
+    } else {
+        await expect(briefing, `${label}: an acknowledged guide does not reopen on a returning visit`).toBeHidden()
+    }
     const fields = fieldLabels.map((fieldLabel) => onboarding.getByRole('combobox', { name: fieldLabel, exact: true }))
     const overviewWindow = page.locator('[data-mmoomm-window="overview"]')
     const maximizeButton = overviewWindow.locator('[data-mmoomm-window-action="maximize"]')
-    const runtimeControls = page.locator('[data-product-ui="mmoomm"] .mmoomm-browser-ui').first()
+    const automaticControlAction = page.locator('[data-mmoomm-flight-action="acquire-control"]')
     let restoreOverviewWindow = false
+    const restoreOverviewWindowWithKeyboard = async (): Promise<void> => {
+        if (!restoreOverviewWindow) return
+
+        await maximizeButton.press('Enter')
+        await expect(overviewWindow, `${label}: restore the first-flight window size`).not.toHaveClass(
+            /mmoomm-browser-ui__window--maximized/
+        )
+        restoreOverviewWindow = false
+    }
 
     if (!(await fields[0].isVisible())) {
         await expect(maximizeButton, `${label}: maximize the first-flight window`).toBeVisible()
@@ -111,7 +168,14 @@ export const completeMmoommFirstFlight = async (page: Page, label: string): Prom
             await expect(select, `${label}: saved ${fieldLabels[index]} is selected`).not.toHaveValue('')
         }
         await expectAuthoritativeShip()
-        if (restoreOverviewWindow) await maximizeButton.click()
+        await restoreOverviewWindowWithKeyboard()
+        await expect(automaticControlAction, `${label}: the flight toolbar is visible`).toBeVisible({ timeout: 120_000 })
+        await expect(automaticControlAction, `${label}: returning pilots regain ship control automatically`).toBeDisabled({
+            timeout: 180_000
+        })
+        await expect(page.locator('[data-mmoomm-flight-action="release-control"]'), `${label}: automatic control is active`).toBeVisible({
+            timeout: 30_000
+        })
         return
     }
 
@@ -150,18 +214,18 @@ export const completeMmoommFirstFlight = async (page: Page, label: string): Prom
         await expect(select, `${label}: saved ${fieldLabels[index]} survives reconnect`).toHaveValue(selectedValues[index])
     }
 
-    if (restoreOverviewWindow) {
-        await maximizeButton.click()
-        restoreOverviewWindow = false
-    }
-    if ((await canvas.getAttribute('data-local-ship-id-assigned')) !== 'true') {
-        const takeControl = runtimeControls.getByRole('button', { name: takeControlLabel, exact: true })
-        await expect(takeControl, `${label}: bootstrap ship control action`).toBeVisible({ timeout: 120_000 })
-        await expect(takeControl, `${label}: bootstrap ship control action is enabled after realtime connects`).toBeEnabled({
-            timeout: 120_000
-        })
-        await takeControl.click()
-    }
+    await restoreOverviewWindowWithKeyboard()
     await expectAuthoritativeShip()
-    if (restoreOverviewWindow) await maximizeButton.click()
+    await expect(automaticControlAction, `${label}: the flight toolbar is visible`).toBeVisible({ timeout: 120_000 })
+    await expect(automaticControlAction, `${label}: ship control is acquired automatically`).toBeDisabled({ timeout: 120_000 })
+    await expect(page.locator('[data-mmoomm-flight-action="release-control"]'), `${label}: automatic control is active`).toBeVisible({
+        timeout: 120_000
+    })
+    const showGuideLabel = locale === 'ru' ? 'Показать инструкцию первого полёта' : 'Show the first-flight guide'
+    const returnToGameLabel = locale === 'ru' ? 'Вернуться в игру' : 'Back to the game'
+    await onboarding.getByRole('button', { name: showGuideLabel, exact: true }).click()
+    await expect(briefing, `${label}: the overview can reopen the guide`).toBeVisible()
+    await briefing.getByRole('button', { name: returnToGameLabel, exact: true }).click()
+    await expect(briefing, `${label}: returning to the game closes the replay`).toBeHidden()
+    await restoreOverviewWindowWithKeyboard()
 }

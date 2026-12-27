@@ -2,10 +2,17 @@ import { describe, expect, it } from 'vitest'
 import {
     assertE2eSupabasePolicyIsSafe,
     buildE2eBackendCandidates,
-    loadE2eSupabasePolicy
+    loadE2eSupabasePolicy,
+    resolveE2eDatabasePoolMax
 } from '../../testing/e2e/support/env/load-e2e-env.mjs'
 
 describe('E2E Supabase source policy', () => {
+    it('keeps the normal E2E database pool floor unless an explicit test override is set', () => {
+        expect(resolveE2eDatabasePoolMax('5', undefined)).toBe(15)
+        expect(resolveE2eDatabasePoolMax('15', '5')).toBe(5)
+        expect(resolveE2eDatabasePoolMax('15', '3')).toBe(5)
+    })
+
     it('uses dedicated hosted E2E env files without falling back to the main .env', () => {
         expect(
             buildE2eBackendCandidates({

@@ -131,6 +131,9 @@ shadow_port = ${ports.shadow}
 health_timeout = "2m"
 major_version = 17
 
+[db.settings]
+max_locks_per_transaction = 4096
+
 [db.pooler]
 enabled = false
 port = ${ports.pooler}

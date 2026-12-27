@@ -5,8 +5,20 @@ const mockLogger = {
 }
 
 const mockTx = { query: jest.fn() }
+const mockTransaction = { commit: jest.fn(), rollback: jest.fn() }
 
-const mockWithAdvisoryLock = jest.fn((_executor, _lockKey, work) => work(mockTx))
+const runInMockTransaction = async (work) => {
+    try {
+        const result = await work(mockTx)
+        mockTransaction.commit()
+        return result
+    } catch (error) {
+        mockTransaction.rollback(error)
+        throw error
+    }
+}
+
+const mockWithAdvisoryLock = jest.fn((_executor, _lockKey, work) => runInMockTransaction(work))
 const mockGetPoolExecutor = jest.fn(() => mockPoolExec)
 
 const mockPoolExec = { query: jest.fn() }
@@ -57,10 +69,11 @@ describe('startupReset', () => {
         delete process.env.FULL_DATABASE_RESET
         delete process.env.NODE_ENV
 
-        mockWithAdvisoryLock.mockImplementation((_executor, _lockKey, work) => work(mockTx))
+        mockWithAdvisoryLock.mockImplementation((_executor, _lockKey, work) => runInMockTransaction(work))
 
         // Default: all SQL queries return empty arrays (no schemas, no users)
         mockTx.query.mockResolvedValue([])
+        mockPoolExec.query = mockTx.query
     })
 
     afterAll(() => {
@@ -157,6 +170,41 @@ describe('startupReset', () => {
             }
         })
 
+        it('keeps DDL outside the transaction that holds the reset advisory lock', async () => {
+            const advisoryTransactionQuery = jest.fn()
+            const metahubSchemas = Array.from({ length: 24 }, (_, index) => `mhb_suite_${String(index + 1).padStart(2, '0')}`)
+            let afterReset = false
+            let publicSchemaChecks = 0
+            const autocommitQuery = jest.fn((sql) => {
+                if (sql === 'CREATE SCHEMA IF NOT EXISTS public') {
+                    publicSchemaChecks += 1
+                    if (publicSchemaChecks === 2) afterReset = true
+                    return Promise.resolve([])
+                }
+                if (sql.includes('ANY($1')) {
+                    return Promise.resolve(afterReset ? [] : [{ schema_name: 'start' }, { schema_name: 'upl_migrations' }])
+                }
+                if (sql.includes("LIKE 'app") || sql.includes("LIKE 'mhb")) {
+                    return Promise.resolve(afterReset ? [] : metahubSchemas.map((schema_name) => ({ schema_name })))
+                }
+                return Promise.resolve([])
+            })
+            mockTx.query = advisoryTransactionQuery
+            mockPoolExec.query = autocommitQuery
+
+            const result = await executeStartupFullReset()
+
+            expect(result).toHaveProperty('enabled', true)
+            expect(advisoryTransactionQuery).not.toHaveBeenCalled()
+            const dropCalls = autocommitQuery.mock.calls.filter(([sql]) => sql.includes('DROP SCHEMA'))
+            expect(dropCalls).toHaveLength(26)
+            expect(dropCalls.map(([sql]) => sql)).toEqual(
+                expect.arrayContaining(metahubSchemas.map((name) => expect.stringContaining(name)))
+            )
+            expect(mockTransaction.commit).toHaveBeenCalledTimes(1)
+            expect(mockTransaction.rollback).not.toHaveBeenCalled()
+        })
+
         it('deletes auth users via direct SQL', async () => {
             let authUsersQueryCount = 0
 
@@ -192,30 +240,56 @@ describe('startupReset', () => {
             }
         })
 
-        it('handles partial schema drop failures gracefully', async () => {
-            let dropStarted = false
+        it('stops and rejects when a schema drop fails', async () => {
+            const dropError = new Error('permission denied while dropping schema')
+            let successfulDropCount = 0
             mockTx.query.mockImplementation((sql) => {
                 if (sql === 'CREATE SCHEMA IF NOT EXISTS public') return Promise.resolve([])
                 if (sql.includes('DROP SCHEMA')) {
-                    dropStarted = true
-                    if (sql.includes('app_test')) return Promise.reject(new Error('drop failed'))
+                    if (sql.includes('"upl_migrations"')) return Promise.reject(dropError)
+                    successfulDropCount += 1
                     return Promise.resolve([])
                 }
-                if (dropStarted) return Promise.resolve([])
-                if (sql.includes('ANY($1')) return Promise.resolve([{ schema_name: 'upl_migrations' }])
-                if (sql.includes("LIKE 'app")) return Promise.resolve([{ schema_name: 'app_test' }])
-                if (sql.includes("LIKE 'mhb")) return Promise.resolve([])
+                if (sql.includes('ANY($1')) return Promise.resolve([{ schema_name: 'start' }, { schema_name: 'upl_migrations' }])
+                if (sql.includes("LIKE 'app") || sql.includes("LIKE 'mhb")) return Promise.resolve([])
                 if (sql.includes('auth.users')) return Promise.resolve([])
                 return Promise.resolve([])
             })
 
-            const result = await executeStartupFullReset()
+            await expect(executeStartupFullReset()).rejects.toBe(dropError)
 
-            expect(result).toHaveProperty('enabled', true)
-            if ('enabled' in result && result.enabled) {
-                expect(result.droppedSchemas[0].status).toBe('failed')
-                expect(result.droppedSchemas[0].schemaName).toBe('app_test')
-            }
+            const dropCalls = mockTx.query.mock.calls.filter((call) => typeof call[0] === 'string' && call[0].includes('DROP SCHEMA'))
+            expect(dropCalls).toHaveLength(2)
+            expect(dropCalls[0][0]).toContain('"start"')
+            expect(successfulDropCount).toBe(1)
+            expect(mockTransaction.rollback).toHaveBeenCalledWith(dropError)
+            expect(mockTransaction.commit).not.toHaveBeenCalled()
+            expect(mockLogger.error).toHaveBeenCalledWith('[startup-reset]: Failed to drop schema upl_migrations', {
+                error: dropError.message
+            })
+        })
+
+        it('stops and rejects when auth user deletion fails', async () => {
+            const deleteError = new Error('auth deletion failed')
+            mockTx.query.mockImplementation((sql) => {
+                if (sql === 'CREATE SCHEMA IF NOT EXISTS public') return Promise.resolve([])
+                if (sql.includes('DELETE FROM auth.users')) return Promise.reject(deleteError)
+                if (sql.includes('ANY($1')) return Promise.resolve([])
+                if (sql.includes("LIKE 'app") || sql.includes("LIKE 'mhb")) return Promise.resolve([])
+                if (sql.includes('SELECT') && sql.includes('auth.users')) {
+                    return Promise.resolve([{ id: 'user-1', email: 'a@test.com' }])
+                }
+                return Promise.resolve([])
+            })
+
+            await expect(executeStartupFullReset()).rejects.toBe(deleteError)
+
+            expect(mockTx.query).toHaveBeenCalledWith('DELETE FROM auth.users WHERE id = ANY($1::uuid[])', [['user-1']])
+            expect(mockTransaction.rollback).toHaveBeenCalledWith(deleteError)
+            expect(mockTransaction.commit).not.toHaveBeenCalled()
+            expect(mockLogger.error).toHaveBeenCalledWith('[startup-reset]: Failed to delete auth users via SQL', {
+                error: deleteError.message
+            })
         })
 
         it('throws when residue remains after reset', async () => {

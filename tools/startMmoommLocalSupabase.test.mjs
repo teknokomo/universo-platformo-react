@@ -95,7 +95,52 @@ test('MMOOMM clean startup uses frozen installs and enables database reset at fi
             ['/mmoomm', 'install', '--frozen-lockfile']
         ]
     )
+    assert.deepEqual(
+        commands.slice(5, 6).map(({ cwd, args }) => [cwd, ...args]),
+        [['/platformo', 'run', 'supabase:local:stop']]
+    )
+    assert.deepEqual(
+        commands.slice(6, 8).map(({ cwd, args }) => [cwd, ...args]),
+        [
+            ['/platformo', 'run', 'supabase:local:start:minimal'],
+            ['/platformo', 'run', 'doctor:local-supabase']
+        ]
+    )
     assert.equal(commands.at(-1).environment._FORCE_DATABASE_RESET, 'true')
     assert.equal(commands.at(-2).environment._FORCE_DATABASE_RESET, undefined)
     assert.deepEqual(adapterLoads, [{ repoRoot: '/platformo', productRoot: '/mmoomm', requireGitProvenance: true }])
+})
+
+test('MMOOMM clean startup fails before Platformo when the restarted PostgreSQL profile is misconfigured', async () => {
+    const commands = []
+    const doctorError = new Error('PostgreSQL max_locks_per_transaction is 64; expected at least 4096.')
+
+    await assert.rejects(
+        runMmoommLocalSupabase({
+            args: ['--clean', '--reset-database'],
+            repoRoot: '/platformo',
+            productRoot: '/mmoomm',
+            environment: {},
+            runCommand: async (command, args, options) => {
+                commands.push({ command, args, ...options })
+                if (args.includes('doctor:local-supabase')) throw doctorError
+            },
+            loadAdapterEnvironment: async () => ({}),
+            onStep: () => {}
+        }),
+        doctorError
+    )
+
+    assert.deepEqual(
+        commands.slice(-3).map(({ cwd, args }) => [cwd, ...args]),
+        [
+            ['/platformo', 'run', 'supabase:local:stop'],
+            ['/platformo', 'run', 'supabase:local:start:minimal'],
+            ['/platformo', 'run', 'doctor:local-supabase']
+        ]
+    )
+    assert.equal(
+        commands.some(({ args }) => args[0] === 'start'),
+        false
+    )
 })

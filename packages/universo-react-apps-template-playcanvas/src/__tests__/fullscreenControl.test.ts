@@ -28,6 +28,9 @@ describe('fullscreen control', () => {
         const button = host.querySelector('button')
         expect(button).not.toBeNull()
         expect(button).toHaveAccessibleName('Toggle fullscreen')
+        expect(button).toHaveAttribute('title', 'Toggle fullscreen')
+        expect(button).toHaveAttribute('data-tooltip', 'Toggle fullscreen')
+        expect(button?.textContent).toBe('⛶')
         button?.click()
         await vi.waitFor(() => expect(root.dataset.fullscreenFallback).toBe('true'))
         expect(button).toHaveAttribute('aria-pressed', 'true')
@@ -58,6 +61,8 @@ describe('fullscreen control', () => {
         expect(dom).toHaveAttribute('role', 'button')
         expect(dom).toHaveAttribute('tabindex', '0')
         expect(dom).toHaveAccessibleName('Toggle fullscreen')
+        expect(dom).toHaveAttribute('title', 'Toggle fullscreen')
+        expect(dom).toHaveAttribute('data-tooltip', 'Toggle fullscreen')
         dom.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
         expect(onActivate).toHaveBeenCalledTimes(1)
 

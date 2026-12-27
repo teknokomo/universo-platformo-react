@@ -50,6 +50,9 @@ describe('PlayCanvasApplicationRuntime', () => {
             viewport: getByRole('region', { name: labels.viewport }),
             canvas: getByRole('img', { name: labels.canvas })
         })
+        expect(
+            getByRole('navigation', { name: labels.navigation }).querySelector('[data-playcanvas-runtime-utilities]')
+        ).toBeInTheDocument()
     }, 10_000)
 
     it('runs the caller disposer once when the application surface unmounts', () => {
@@ -63,12 +66,30 @@ describe('PlayCanvasApplicationRuntime', () => {
     it('constrains the viewport and stacks navigation and panel on narrow screens', () => {
         const styles = readFileSync(path.resolve(process.cwd(), 'src/styles.css'), 'utf8')
 
-        expect(styles).toMatch(/max-inline-size:\s*100vw/)
+        expect(styles).toMatch(/\.playcanvasApplicationRuntime\s*\{[^}]*position:\s*fixed;[^}]*inset:\s*0;/s)
+        expect(styles).toMatch(/\.playcanvasApplicationRuntime\[data-fullscreen-fallback='true'\]\s*\{[^}]*z-index:\s*2147483000;/s)
+        expect(styles).toMatch(/\.playcanvasApplicationRuntime__workspace\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*0;/s)
+        expect(styles).toMatch(/\.playcanvasApplicationRuntime__viewport\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*0;/s)
+        expect(styles).toMatch(/\.playcanvasApplicationRuntime__canvas\s*\{[^}]*inline-size:\s*100%;[^}]*block-size:\s*100%;/s)
+        expect(styles).toMatch(/\.playcanvasApplicationRuntime__toolbar\s*\{[^}]*display:\s*none;/s)
+        expect(styles).toMatch(/\.playcanvasApplicationRuntime__status\s*\{[^}]*display:\s*none;/s)
+        expect(styles).toMatch(
+            /\.playcanvasApplicationRuntime__productUi\[data-product-ui='mmoomm'\]\s*\{[^}]*inset:\s*0;[^}]*pointer-events:\s*none;/s
+        )
+        expect(styles).toMatch(/\.playcanvasApplicationRuntime__navigation\s*\{[^}]*inline-size:\s*4\.5rem;[^}]*pointer-events:\s*none;/s)
+        expect(styles).toMatch(/\.playcanvasApplicationRuntime__navigationUtilities\s*\{[^}]*inset-block-end:/s)
+        expect(styles).toMatch(
+            /\.playcanvasApplicationRuntime__return\s*\{[^}]*background:\s*var\(--playcanvas-runtime-return-background\);/s
+        )
+        expect(styles).toMatch(/--playcanvas-runtime-return-background:\s*rgb\(244 246 248 \/ 96%\)/)
+        expect(styles).toMatch(
+            /\.playcanvasApplicationRuntime__productUi\[data-product-ui='mmoomm'\]\s*>\s*\.mmoomm-browser-ui\s*\{[^}]*min-block-size:\s*0;/s
+        )
         expect(styles).toMatch(/overflow:\s*hidden/)
         expect(styles).toMatch(/@media\s*\(max-width:\s*48rem\)/)
-        expect(styles).toMatch(/display:\s*flex/)
-        expect(styles).toMatch(/flex:\s*1 1 0/)
-        expect(styles).toMatch(/flex-direction:\s*column/)
+        expect(styles).toMatch(
+            /\.playcanvasApplicationRuntime__navigation,\s*\.playcanvasApplicationRuntime__panel\s*\{[^}]*position:\s*absolute;/s
+        )
         expect(styles).toMatch(/max-block-size:\s*min\(38dvh, 24rem\)/)
     })
 })

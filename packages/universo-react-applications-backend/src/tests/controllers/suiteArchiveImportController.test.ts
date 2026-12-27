@@ -22,12 +22,9 @@ const mockPrepareSuiteArchiveMetahubRestore = jest.fn()
 const mockCheckpointSuiteArchiveMetahubRestore = jest.fn()
 const mockCompleteSuiteArchiveMetahubRestore = jest.fn()
 const mockSyncApplicationSchemaFromSource = jest.fn()
-const mockAcquireApplicationSyncAdvisoryLock = jest.fn()
-const mockAcquireApplicationSyncAdvisoryLocks = jest.fn()
-const mockReleaseApplicationSyncAdvisoryLock = jest.fn()
-const mockReleaseApplicationSyncAdvisoryLocks = jest.fn()
 const mockApplyRlsContext = jest.fn()
 const mockRestoreApplicationLayoutArchiveState = jest.fn()
+const mockRequestExecutorQuery = jest.fn(async (_sql?: string, _parameters?: unknown[]) => [{ acquired: true }])
 
 jest.mock('../../shared/runtimeHelpers', () => ({ resolveUserId: (...args: unknown[]) => mockResolveUserId(...args) }))
 jest.mock('@universo-react/auth-backend', () => ({
@@ -49,12 +46,6 @@ jest.mock('../../persistence/suiteArchiveImportStore', () => ({
 jest.mock('../../routes/sync/syncEngine', () => ({
     syncApplicationSchemaFromSource: (...args: unknown[]) => mockSyncApplicationSchemaFromSource(...args)
 }))
-jest.mock('../../ddl', () => ({
-    acquireApplicationSyncAdvisoryLock: (...args: unknown[]) => mockAcquireApplicationSyncAdvisoryLock(...args),
-    acquireApplicationSyncAdvisoryLocks: (...args: unknown[]) => mockAcquireApplicationSyncAdvisoryLocks(...args),
-    releaseApplicationSyncAdvisoryLock: (...args: unknown[]) => mockReleaseApplicationSyncAdvisoryLock(...args),
-    releaseApplicationSyncAdvisoryLocks: (...args: unknown[]) => mockReleaseApplicationSyncAdvisoryLocks(...args)
-}))
 jest.mock('../../persistence/applicationLayoutArchiveStateStore', () => ({
     restoreApplicationLayoutArchiveState: (...args: unknown[]) => mockRestoreApplicationLayoutArchiveState(...args)
 }))
@@ -71,7 +62,11 @@ const secondSourceApplicationId = '019ccefc-2f7b-7b36-82f4-85cdb1312291'
 const targetApplicationId = '019ccefc-2f7b-7b36-82f4-85cdb1312272'
 const newSuiteTargetId = '00000000-0000-7000-8000-000000000000'
 const userId = '019ccefc-2f7b-7b36-82f4-85cdb1312283'
-const executor = {} as DbExecutor
+const executor = {
+    query: mockRequestExecutorQuery,
+    transaction: jest.fn(),
+    isReleased: jest.fn(() => false)
+} as unknown as DbExecutor
 const stagedTransactionExecutor = {
     query: jest.fn(),
     transaction: jest.fn(),
@@ -171,7 +166,6 @@ const createArchive = async (
         const secondBundle = createApplicationReleaseBundle({
             applicationId: secondSourceApplicationId,
             applicationKey: 'second-schema-app',
-            applicationSurface: 'configuration',
             releaseVersion: 'release-2',
             sourceKind: 'application',
             snapshot: {
@@ -326,12 +320,11 @@ describe('suite archive import controller', () => {
         mockActivateSuiteArchiveImportTargets.mockReset()
         mockVerifySuiteArchiveImportActivation.mockReset()
         mockSyncApplicationSchemaFromSource.mockReset()
+        mockRequestExecutorQuery.mockReset().mockResolvedValue([{ acquired: true }])
         mockResolveUserId.mockReturnValue(userId)
         mockEnsureApplicationAccess.mockResolvedValue(undefined)
         mockFindApplicationCopySource.mockResolvedValue(application)
         mockUpdateApplicationSyncFields.mockResolvedValue(application)
-        mockAcquireApplicationSyncAdvisoryLock.mockResolvedValue(true)
-        mockAcquireApplicationSyncAdvisoryLocks.mockResolvedValue(true)
         mockPrepareSuiteArchiveMetahubRestore.mockResolvedValue({ state: 'restore' })
         mockCheckpointSuiteArchiveMetahubRestore.mockResolvedValue(undefined)
         mockCompleteSuiteArchiveMetahubRestore.mockResolvedValue(undefined)
@@ -366,7 +359,7 @@ describe('suite archive import controller', () => {
             })
         )
         expect(mockSyncApplicationSchemaFromSource).not.toHaveBeenCalled()
-        expect(mockAcquireApplicationSyncAdvisoryLock).not.toHaveBeenCalled()
+        expect(mockRequestExecutorQuery).not.toHaveBeenCalled()
     })
 
     it('previews a clean multi-application suite without requiring an existing target application', async () => {
@@ -374,14 +367,18 @@ describe('suite archive import controller', () => {
             () => executor,
             () => rootExecutor
         )
-        const archive = await createArchive(true, [
-            {
-                consumerApplicationKey: 'schema-only-app',
-                providerApplicationKey: 'second-schema-app',
-                capability: 'messaging.conversations',
-                contractVersion: '2'
-            }
-        ])
+        const archive = await createArchive(
+            true,
+            [
+                {
+                    consumerApplicationKey: 'schema-only-app',
+                    providerApplicationKey: 'second-schema-app',
+                    capability: 'messaging.conversations',
+                    contractVersion: '2'
+                }
+            ],
+            applicationLayoutState
+        )
         const res = createResponse()
         const req = {
             params: { targetApplicationId: newSuiteTargetId },
@@ -401,6 +398,8 @@ describe('suite archive import controller', () => {
                 targetApplicationId: null,
                 summary: expect.objectContaining({
                     applications: 2,
+                    runtimeApplications: 1,
+                    configurationApplications: 1,
                     targetApplications: 2,
                     files: 2,
                     selectedFiles: 1,
@@ -418,7 +417,7 @@ describe('suite archive import controller', () => {
         expect(mockFindApplicationCopySource).not.toHaveBeenCalled()
         expect(mockUpdateApplicationSyncFields).not.toHaveBeenCalled()
         expect(mockSyncApplicationSchemaFromSource).not.toHaveBeenCalled()
-        expect(mockAcquireApplicationSyncAdvisoryLock).not.toHaveBeenCalled()
+        expect(mockRequestExecutorQuery).not.toHaveBeenCalled()
     })
 
     it('inspects and previews the outer data-transfer package while preserving its nested configuration archive', async () => {
@@ -671,10 +670,22 @@ describe('suite archive import controller', () => {
                 ]
             })
         )
-        expect(mockAcquireApplicationSyncAdvisoryLock).toHaveBeenCalledTimes(1)
-        expect(mockAcquireApplicationSyncAdvisoryLocks).toHaveBeenCalledTimes(1)
-        expect(mockAcquireApplicationSyncAdvisoryLocks).toHaveBeenCalledWith([`app-sync:${firstTargetId}`, `app-sync:${secondTargetId}`])
-        expect(mockReleaseApplicationSyncAdvisoryLocks).toHaveBeenCalledWith([`app-sync:${firstTargetId}`, `app-sync:${secondTargetId}`])
+        expect(mockRequestExecutorQuery).toHaveBeenCalledTimes(3)
+        expect(mockRequestExecutorQuery).toHaveBeenNthCalledWith(
+            1,
+            'SELECT pg_try_advisory_xact_lock(hashtextextended($1::text, 0)) AS acquired',
+            [`suite-archive-import:${preview.operationId}`]
+        )
+        expect(mockRequestExecutorQuery).toHaveBeenNthCalledWith(
+            2,
+            'SELECT pg_try_advisory_xact_lock(hashtextextended($1::text, 0)) AS acquired',
+            [`app-sync:${firstTargetId}`]
+        )
+        expect(mockRequestExecutorQuery).toHaveBeenNthCalledWith(
+            3,
+            'SELECT pg_try_advisory_xact_lock(hashtextextended($1::text, 0)) AS acquired',
+            [`app-sync:${secondTargetId}`]
+        )
         expect(applyResponse.status).toHaveBeenCalledWith(200)
         expect(applyResponse.json).toHaveBeenCalledWith(
             expect.objectContaining({
@@ -878,6 +889,7 @@ describe('suite archive import controller', () => {
                         expect.objectContaining({
                             sourceApplicationId,
                             applicationKey: 'schema-only-app',
+                            applicationSurface: 'configuration',
                             applicationDisplayName: expect.objectContaining({
                                 locales: expect.objectContaining({
                                     en: expect.objectContaining({ content: 'Schema-only application' }),
@@ -892,7 +904,7 @@ describe('suite archive import controller', () => {
         expect(mockFindApplicationCopySource).not.toHaveBeenCalled()
         expect(mockUpdateApplicationSyncFields).not.toHaveBeenCalled()
         expect(mockSyncApplicationSchemaFromSource).not.toHaveBeenCalled()
-        expect(mockAcquireApplicationSyncAdvisoryLock).not.toHaveBeenCalled()
+        expect(mockRequestExecutorQuery).not.toHaveBeenCalled()
     })
 
     it('treats dry-run as a target-aware preview and performs no writes', async () => {
@@ -915,7 +927,7 @@ describe('suite archive import controller', () => {
         expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ mode: 'dry-run', targetApplicationId }))
         expect(mockUpdateApplicationSyncFields).not.toHaveBeenCalled()
         expect(mockSyncApplicationSchemaFromSource).not.toHaveBeenCalled()
-        expect(mockAcquireApplicationSyncAdvisoryLock).not.toHaveBeenCalled()
+        expect(mockRequestExecutorQuery).not.toHaveBeenCalled()
     })
 
     it('blocks preview when the target carries an unfinished import marker from another operation', async () => {
@@ -980,7 +992,7 @@ describe('suite archive import controller', () => {
 
         expect(res.status).toHaveBeenCalledWith(409)
         expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ error: 'SUITE_ARCHIVE_PREVIEW_STALE' }))
-        expect(mockAcquireApplicationSyncAdvisoryLock).toHaveBeenCalledTimes(1)
+        expect(mockRequestExecutorQuery).toHaveBeenCalledTimes(1)
         expect(mockSyncApplicationSchemaFromSource).not.toHaveBeenCalled()
     })
 })

@@ -42,6 +42,7 @@ import {
     type LoadedMetahubSourceNode,
     type PreparedApplication
 } from '../services/suiteArchiveExportPlanning'
+import { createSuiteArchiveMetahubSnapshotFile, parseSuiteArchiveMetahubSnapshotFile } from '../services/suiteArchiveMetahubSnapshotFile'
 export { SuiteArchiveExportError }
 
 export function createSuiteArchiveController(
@@ -147,11 +148,18 @@ export function createSuiteArchiveController(
                                 previous.publicationVersionId !== node.publicationVersionId ||
                                 previous.snapshotHash !== node.snapshotHash ||
                                 previous.sourceSnapshotSha256 !== node.sourceSnapshotSha256 ||
-                                !bytesEqual(previous.snapshotBytes, node.snapshotBytes))
+                                !bytesEqual(previous.snapshotBytes, node.snapshotBytes) ||
+                                (previous.sourceDisplayName &&
+                                    node.sourceDisplayName &&
+                                    stringifyJson(previous.sourceDisplayName) !== stringifyJson(node.sourceDisplayName)))
                         ) {
                             failSourceGraph()
                         }
-                        if (!previous) archiveMetahubNodes.set(node.sourceLock.sourceId, node)
+                        if (!previous) {
+                            archiveMetahubNodes.set(node.sourceLock.sourceId, node)
+                        } else if (!previous.sourceDisplayName && node.sourceDisplayName) {
+                            archiveMetahubNodes.set(node.sourceLock.sourceId, { ...previous, sourceDisplayName: node.sourceDisplayName })
+                        }
                     }
                     for (const source of prepared.sourceCompositionLock.sources) {
                         if (source.origin.kind === 'connector') metahubRootSourceIds.add(source.sourceId)
@@ -218,7 +226,18 @@ export function createSuiteArchiveController(
                 for (const [index, node] of [...archiveMetahubNodes.values()]
                     .sort((left, right) => compareIdentifiers(left.sourceLock.sourceId, right.sourceLock.sourceId))
                     .entries()) {
-                    const { sourceLock, snapshotBytes } = node
+                    const { sourceLock } = node
+                    const parsedSnapshot = parseSuiteArchiveMetahubSnapshotFile(JSON.parse(new TextDecoder().decode(node.snapshotBytes)))
+                    const snapshotFile = parsedSnapshot ?? failSourceGraph()
+                    const snapshotBytes = encodeJson(
+                        stringifyJson(
+                            createSuiteArchiveMetahubSnapshotFile(
+                                snapshotFile.publicationSnapshot,
+                                snapshotFile.restoreSnapshot ?? undefined,
+                                node.sourceDisplayName
+                            )
+                        )
+                    )
                     payloadBudget.totalBytes += snapshotBytes.byteLength
                     if (payloadBudget.totalBytes > SUITE_ARCHIVE_ZIP_LIMITS.uncompressedBytes) {
                         throw new SuiteArchiveExportError(413, 'SUITE_ARCHIVE_SIZE_LIMIT_EXCEEDED')

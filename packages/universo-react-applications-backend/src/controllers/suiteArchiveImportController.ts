@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import stableStringify from 'json-stable-stringify'
 import { isValidSchemaName, uuidToLockKey } from '@universo-react/schema-ddl'
 import type { DbExecutor } from '@universo-react/utils'
+import { tryAcquireAdvisoryXactLock } from '@universo-react/utils/database'
 import { applyRlsContext } from '@universo-react/auth-backend'
 import type { ProductRuntimeAdapterRegistry } from '../realtime/productRuntimeAdapterRegistry'
 import type { ApplicationCopySourceRecord } from '../persistence/applicationsStore'
@@ -22,12 +23,11 @@ import { ensureApplicationAccess, type ApplicationRole } from '../routes/guards'
 import { syncApplicationSchemaFromSource } from '../routes/sync/syncEngine'
 import { TARGET_APP_STRUCTURE_VERSION } from '../constants'
 import {
-    acquireApplicationSyncAdvisoryLock,
-    acquireApplicationSyncAdvisoryLocks,
-    releaseApplicationSyncAdvisoryLock,
-    releaseApplicationSyncAdvisoryLocks
-} from '../ddl'
-import { extractInstalledReleaseVersion, resolveApplicationReleaseSnapshotHash } from '../services/applicationReleaseBundle'
+    extractInstalledReleaseVersion,
+    resolveApplicationReleaseSnapshotHash,
+    resolveApplicationReleaseSurface,
+    type ApplicationReleaseSurface
+} from '../services/applicationReleaseBundle'
 import {
     calculateSuiteArchiveImportPreviewFingerprint,
     createSuiteArchiveImportOperationId,
@@ -191,6 +191,17 @@ const lockSummaryStatus = (count: number, blockers: readonly SuiteArchiveImportB
     return blockers.some(({ code }) => code.startsWith(prefix)) ? 'declared-blocked' : 'declared-verified'
 }
 
+const resolveSourceApplicationSurface = (application: SuiteArchiveImportAnalysis['applications'][number]): ApplicationReleaseSurface =>
+    application.bundle.applicationSurface ?? resolveApplicationReleaseSurface(application.bundle.applicationLayoutState)
+
+const summarizeApplicationSurfaces = (applications: SuiteArchiveImportAnalysis['applications']) => {
+    const runtimeApplications = applications.filter((application) => resolveSourceApplicationSurface(application) === 'runtime').length
+    return {
+        runtimeApplications,
+        configurationApplications: applications.length - runtimeApplications
+    }
+}
+
 const buildPlan = async (
     targetApplicationId: string,
     application: ApplicationCopySourceRecord | null,
@@ -335,11 +346,7 @@ const writeImportReceipt = async (
             operationId: plan.operationId,
             archiveSha256: plan.analysis.archiveSha256,
             sourceApplicationId: sourceApplication.sourceApplicationId,
-            ...(sourceApplication.bundle.applicationSurface
-                ? { applicationSurface: sourceApplication.bundle.applicationSurface }
-                : existingReceipt?.applicationSurface
-                ? { applicationSurface: existingReceipt.applicationSurface }
-                : {}),
+            applicationSurface: resolveSourceApplicationSurface(sourceApplication),
             createdTarget:
                 stagingMarker?.operationId === plan.operationId
                     ? stagingMarker.createdTarget === true
@@ -384,6 +391,7 @@ const previewBody = (targetApplicationId: string, plan: ImportPlan, mode: 'previ
     archiveManifest: plan.analysis.manifest,
     summary: {
         applications: plan.analysis.applicationCount,
+        ...summarizeApplicationSurfaces(plan.analysis.applications),
         selectedApplication: plan.analysis.selectedApplication.applicationKey,
         ...(plan.analysis.selectedApplication.bundle.applicationDisplayName
             ? { selectedApplicationDisplayName: plan.analysis.selectedApplication.bundle.applicationDisplayName }
@@ -442,6 +450,9 @@ const inspectBody = (analysis: SuiteArchiveImportAnalysis, dataTransferPackage: 
     const applicationDisplayNames = new Map(
         analysis.applications.map(({ sourceApplicationId, bundle }) => [sourceApplicationId, bundle.applicationDisplayName] as const)
     )
+    const applicationBySourceId = new Map(
+        analysis.applications.map((application) => [application.sourceApplicationId, application] as const)
+    )
     return {
         status: analysis.blockers.length > 0 ? 'blocked' : 'inspectable',
         mode: 'inspect',
@@ -455,6 +466,9 @@ const inspectBody = (analysis: SuiteArchiveImportAnalysis, dataTransferPackage: 
                     sourceApplicationId: application.sourceApplicationId,
                     applicationKey: application.applicationKey,
                     sourceKind: application.sourceKind,
+                    applicationSurface: applicationBySourceId.has(application.sourceApplicationId)
+                        ? resolveSourceApplicationSurface(applicationBySourceId.get(application.sourceApplicationId)!)
+                        : 'configuration',
                     ...(applicationDisplayName ? { applicationDisplayName } : {})
                 }
             }),
@@ -636,12 +650,13 @@ export const createSuiteArchiveImportController = (
             }
 
             const operationLockKey = uuidToLockKey(`suite-archive-import:${plan.operationId}`)
-            if (!(await acquireApplicationSyncAdvisoryLock(operationLockKey))) {
+            // ensureAuthWithRls keeps this request executor inside its pinned transaction until the response is finalized.
+            // Transaction-scoped locks therefore remain held across the complete import and release on commit or rollback.
+            if (!(await tryAcquireAdvisoryXactLock(executor, operationLockKey))) {
                 return res.status(409).json({ error: 'SUITE_ARCHIVE_IMPORT_ALREADY_IN_PROGRESS' })
             }
 
-            const heldSyncLocks = new Map<string, string>()
-            let heldSyncLockBatch: string[] = []
+            const heldSyncLocks = new Set<string>()
             let stagingStarted = false
             let restoredMetahubs: SuiteArchiveMetahubRestoreResult | null = null
             let metahubRestoreMappingDurable = false
@@ -696,8 +711,8 @@ export const createSuiteArchiveImportController = (
                 const acquireSyncLock = async (applicationId: string): Promise<boolean> => {
                     const key = uuidToLockKey(`app-sync:${applicationId}`)
                     if (heldSyncLocks.has(key)) return true
-                    if (!(await acquireApplicationSyncAdvisoryLock(key))) return false
-                    heldSyncLocks.set(key, applicationId)
+                    if (!(await tryAcquireAdvisoryXactLock(executor, key))) return false
+                    heldSyncLocks.add(key)
                     return true
                 }
 
@@ -790,14 +805,16 @@ export const createSuiteArchiveImportController = (
                 const syncLockBatch = [...new Set(staged.targets.map(({ application }) => uuidToLockKey(`app-sync:${application.id}`)))]
                     .filter((lockKey) => !heldSyncLocks.has(lockKey))
                     .sort()
-                if (!(await acquireApplicationSyncAdvisoryLocks(syncLockBatch))) {
-                    return res.status(409).json({
-                        error: 'APPLICATION_SYNC_ALREADY_IN_PROGRESS',
-                        status: 'recovery-required',
-                        operationId: currentPlan.operationId
-                    })
+                for (const lockKey of syncLockBatch) {
+                    if (!(await tryAcquireAdvisoryXactLock(executor, lockKey))) {
+                        return res.status(409).json({
+                            error: 'APPLICATION_SYNC_ALREADY_IN_PROGRESS',
+                            status: 'recovery-required',
+                            operationId: currentPlan.operationId
+                        })
+                    }
+                    heldSyncLocks.add(lockKey)
                 }
-                heldSyncLockBatch = syncLockBatch
 
                 if (analysis.metahubs.length > 0) {
                     if (!restoreMetahubs) throw new Error('METAHUB_IMPORT_HOST_SERVICE_UNAVAILABLE')
@@ -1275,12 +1292,6 @@ export const createSuiteArchiveImportController = (
                     })
                 }
                 throw error
-            } finally {
-                await releaseApplicationSyncAdvisoryLocks(heldSyncLockBatch)
-                for (const [lockKey] of [...heldSyncLocks.entries()].reverse()) {
-                    await releaseApplicationSyncAdvisoryLock(lockKey)
-                }
-                await releaseApplicationSyncAdvisoryLock(operationLockKey)
             }
         }
     }

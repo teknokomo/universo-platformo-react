@@ -1884,7 +1884,8 @@
         },
         "inventory": {
             "title": "Состав архива",
-            "summary": "Приложений: {{applications}} · метахабов: {{metahubs}} · файлов: {{files}}",
+            "summary": "Приложений в архиве: {{applications}} (запускаемых: {{runtimeApplications}}, конфигурационных: {{configurationApplications}}) · метахабов: {{metahubs}} · файлов: {{files}}",
+            "applicationSurfaceHelp": "Конфигурационные приложения импортируются как вспомогательные записи и не показываются отдельными карточками запуска.",
             "sourceApplication": "Приложение для предварительной проверки",
             "sourceApplicationHelp": "Выбор задаёт источник предварительной проверки. При импорте вместе загружаются все приложения из архива.",
             "applicationNumber": "Приложение из архива {{number}}",
@@ -1955,7 +1956,7 @@
         "preview": {
             "action": "Предпросмотр импорта комплекса",
             "title": "Предварительный просмотр импорта",
-            "allTogether": "В предварительный просмотр входят все приложения ({{applications}}) и метахабы ({{metahubs}}) из архива. Они будут импортированы как единый комплекс.",
+            "allTogether": "В архиве всего приложений: {{applications}} — запускаемых: {{runtimeApplications}}, конфигурационных: {{configurationApplications}}; метахабов: {{metahubs}}. Всё будет импортировано как единый комплекс.",
             "summary": "Будут включены приложения: {{applications}}, метахабы: {{metahubs}}, файлы: {{files}}, связи Ringo: {{ringoProviderLinks}}.",
             "selectedApplication": "Выбранное приложение: {{name}}",
             "destructiveChanges": "Импорт включает изменения, требующие отдельного подтверждения: {{count}}.",
@@ -1973,7 +1974,7 @@
             "applying": "Импортируем…"
         },
         "result": {
-            "success": "Импортировано приложений: {{applications}}; восстановлено метахабов: {{metahubs}}.",
+            "success": "Импортировано приложений из архива: {{applications}} (запускаемых: {{runtimeApplications}}, конфигурационных: {{configurationApplications}}); восстановлено метахабов: {{metahubs}}.",
             "alreadyImported": "Этот комплекс уже импортирован. Изменения не вносились."
         },
         "blockers": {

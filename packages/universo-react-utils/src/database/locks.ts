@@ -41,6 +41,19 @@ export async function acquireTwoKeyAdvisoryXactLock(executor: Pick<DbExecutor, '
 }
 
 /**
+ * Try to acquire a transaction-scoped advisory lock on the current connection.
+ * The caller must already be inside a transaction; a successful lock remains
+ * held until that transaction commits or rolls back.
+ */
+export async function tryAcquireAdvisoryXactLock(executor: Pick<DbExecutor, 'query'>, lockKey: string): Promise<boolean> {
+    const [result] = await executor.query<{ acquired: boolean }>(
+        'SELECT pg_try_advisory_xact_lock(hashtextextended($1::text, 0)) AS acquired',
+        [lockKey]
+    )
+    return result?.acquired === true
+}
+
+/**
  * Acquire a transaction-scoped advisory lock inside an executor transaction.
  * The lock is automatically released when the transaction commits or rolls back.
  * Uses blocking pg_advisory_xact_lock — if timeout is specified, PostgreSQL will

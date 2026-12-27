@@ -28,6 +28,8 @@ const createPreview = (status: SuiteArchivePreview['status']): SuiteArchivePrevi
     status,
     previewFingerprint: 'a'.repeat(64),
     applications: 1,
+    runtimeApplications: 1,
+    configurationApplications: 0,
     metahubs: 1,
     files: 1,
     ringoProviderLinks: 0,
@@ -75,6 +77,7 @@ describe('suite archive data-transfer preview', () => {
                         {
                             sourceApplicationId,
                             applicationKey: 'mmoomm',
+                            applicationSurface: 'runtime',
                             sourceKind: 'application'
                         }
                     ],
@@ -88,6 +91,8 @@ describe('suite archive data-transfer preview', () => {
 
         const inspection = await inspectSuiteArchive(new File([], 'suite.zip'))
 
+        expect(inspection.runtimeApplicationCount).toBe(1)
+        expect(inspection.configurationApplicationCount).toBe(0)
         expect(inspection.dataTransferSummary).toEqual(dataTransferSummary)
         expect(inspection.blockerCodes).toEqual(['DATA_TRANSFER_APPLY_UNAVAILABLE'])
     })
@@ -99,6 +104,8 @@ describe('suite archive data-transfer preview', () => {
                 previewFingerprint: 'b'.repeat(64),
                 summary: {
                     applications: 1,
+                    runtimeApplications: 1,
+                    configurationApplications: 0,
                     metahubs: 1,
                     files: 4,
                     ringoProviderLinks: 0,
@@ -112,6 +119,8 @@ describe('suite archive data-transfer preview', () => {
 
         const preview = await previewSuiteArchive(new File([], 'suite.zip'), sourceApplicationId)
 
+        expect(preview.runtimeApplications).toBe(1)
+        expect(preview.configurationApplications).toBe(0)
         expect(preview.dataTransferSummary).toEqual(dataTransferSummary)
         expect(preview.blockerCodes).toEqual(['DATA_TRANSFER_APPLY_UNAVAILABLE'])
     })

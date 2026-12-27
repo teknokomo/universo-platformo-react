@@ -107,10 +107,31 @@ describe('suite archive metahub restore host', () => {
         const sourceLock = { ...archived.sourceLock, snapshotHash: computeSnapshotHash(snapshot) }
         const sourceNode = { ...archived, sourceLock, snapshot }
         const restoreSnapshot = { ...snapshot, modules: [{ sourceCode: 'export const value = 1' }] }
-        const ordered = orderSuiteArchiveMetahubSources([{ ...sourceNode, restoreSnapshot }])
+        const sourceDisplayName = {
+            _schema: '1',
+            _primary: 'en',
+            locales: {
+                en: {
+                    content: 'Flight Operations',
+                    version: 1,
+                    isActive: true,
+                    createdAt: '2026-12-01T00:00:00.000Z',
+                    updatedAt: '2026-12-01T00:00:00.000Z'
+                },
+                ru: {
+                    content: 'Управление полётом',
+                    version: 1,
+                    isActive: true,
+                    createdAt: '2026-12-01T00:00:00.000Z',
+                    updatedAt: '2026-12-01T00:00:00.000Z'
+                }
+            }
+        }
+        const ordered = orderSuiteArchiveMetahubSources([{ ...sourceNode, restoreSnapshot, sourceDisplayName }])
 
         expect(ordered[0]?.snapshot).toBe(snapshot)
         expect(ordered[0]?.restoreSnapshot).toEqual(restoreSnapshot)
+        expect(ordered[0]?.sourceDisplayName).toEqual(sourceDisplayName)
         expect(computeSnapshotHash(ordered[0]!.snapshot)).toBe(sourceLock.snapshotHash)
         expect(() =>
             orderSuiteArchiveMetahubSources([{ ...sourceNode, restoreSnapshot: { ...restoreSnapshot, metahubId: sourceB } }])

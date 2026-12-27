@@ -153,8 +153,7 @@ function buildSchemaDropOrder(
 
 interface SchemaDropResult {
     schemaName: string
-    status: 'dropped' | 'failed'
-    message?: string
+    status: 'dropped'
 }
 
 async function dropProjectSchemas(db: DbExecutor, ownedSchemas: string[], fixedProjectSchemas: string[]): Promise<SchemaDropResult[]> {
@@ -171,12 +170,13 @@ async function dropProjectSchemas(db: DbExecutor, ownedSchemas: string[], fixedP
 
         try {
             await db.query(`DROP SCHEMA IF EXISTS ${quoteIdentifier(schemaName)} CASCADE`)
-            results.push({ schemaName, status: 'dropped' })
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error)
-            results.push({ schemaName, status: 'failed', message })
             logger.error(`[startup-reset]: Failed to drop schema ${schemaName}`, { error: message })
+            throw error
         }
+
+        results.push({ schemaName, status: 'dropped' })
     }
 
     return results
@@ -187,8 +187,7 @@ async function dropProjectSchemas(db: DbExecutor, ownedSchemas: string[], fixedP
 interface AuthUserDeleteResult {
     userId: string
     email: string
-    status: 'deleted' | 'failed'
-    message?: string
+    status: 'deleted'
 }
 
 async function deleteAllAuthUsers(db: DbExecutor, authUsers: { id: string; email: string }[]): Promise<AuthUserDeleteResult[]> {
@@ -205,8 +204,7 @@ async function deleteAllAuthUsers(db: DbExecutor, authUsers: { id: string; email
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         logger.error('[startup-reset]: Failed to delete auth users via SQL', { error: message })
-
-        return authUsers.map((user) => ({ userId: user.id, email: user.email, status: 'failed' as const, message }))
+        throw error
     }
 }
 
@@ -256,21 +254,27 @@ export async function executeStartupFullReset(
 
     const fixedProjectSchemas = loadFixedProjectSchemaNames()
 
+    const poolExecutor = getPoolExecutor()
+
     return withAdvisoryLock(
-        getPoolExecutor(),
+        poolExecutor,
         STARTUP_RESET_LOCK_KEY,
-        async (tx) => {
-            await tx.query('CREATE SCHEMA IF NOT EXISTS public')
+        async () => {
+            // Keep the advisory-lock transaction pinned while every reset query uses the pool executor.
+            // PostgreSQL retains relation locks until transaction end; issuing all schema drops through
+            // the lock transaction would accumulate locks across the entire suite and exhaust the lock table.
+            // Each pool query autocommits independently, releasing its DDL locks before the next schema.
+            await poolExecutor.query('CREATE SCHEMA IF NOT EXISTS public')
 
-            const beforeState = await inspectDatabaseState(tx, fixedProjectSchemas)
+            const beforeState = await inspectDatabaseState(poolExecutor, fixedProjectSchemas)
 
-            const dropResults = await dropProjectSchemas(tx, beforeState.ownedSchemas, fixedProjectSchemas)
+            const dropResults = await dropProjectSchemas(poolExecutor, beforeState.ownedSchemas, fixedProjectSchemas)
 
-            const deleteResults = await deleteAllAuthUsers(tx, beforeState.authUsers)
+            const deleteResults = await deleteAllAuthUsers(poolExecutor, beforeState.authUsers)
 
-            await tx.query('CREATE SCHEMA IF NOT EXISTS public')
+            await poolExecutor.query('CREATE SCHEMA IF NOT EXISTS public')
 
-            const afterState = await inspectDatabaseState(tx, fixedProjectSchemas)
+            const afterState = await inspectDatabaseState(poolExecutor, fixedProjectSchemas)
 
             if (hasProjectOwnedResidue(afterState)) {
                 throw new Error(

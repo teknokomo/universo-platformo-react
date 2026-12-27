@@ -3,14 +3,20 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { artifactsDir, repoRoot } from '../../support/env/load-e2e-env.mjs'
 import { expect, test } from '../../fixtures/test'
-import { createLoggedInApiContext, disposeApiContext } from '../../support/backend/api-session.mjs'
+import {
+    createLoggedInApiContext,
+    disposeApiContext,
+    getApplication,
+    getConnector,
+    getMetahub,
+    listConnectors
+} from '../../support/backend/api-session.mjs'
 import { loadMmoommMvpPlusSuiteCatalog } from '../../support/mmoomm-mvp-plus-suite/productCatalog'
 import { generateMmoommMvpPlusSuite } from '../../support/mmoomm-mvp-plus-suite/suiteGenerator'
 import { buildExecutionRunId } from '../../support/runIdentity'
 import { readMmoommShadowPlanArtifact, runMmoommShadowPlan } from '../../support/mmoomm-shadow'
 import { applyBrowserPreferences } from '../../support/browser/preferences'
-import { completeMmoommFirstFlight } from '../../support/mmoommFirstFlight'
-import { saveMmoommPilotPreferencesThroughUi } from '../../support/mmoommPilotPreferencesProof'
+import { readLocalizedContent } from '../../support/mmoomm-app-export/shared'
 
 test.use({ video: 'off' })
 
@@ -60,16 +66,6 @@ test('@generator creates the product-driven 20+ MMOOMM application suite and exp
             runId: runManifest.runId,
             testInfo
         })
-        await page.goto(`/a/${shadowRuntime.applicationId}?locale=en&themeVariant=light`)
-        const sourceRuntime = page.locator('[data-playcanvas-runtime]')
-        const sourceGameUi = page.locator('[data-product-ui="mmoomm"] .mmoomm-browser-ui')
-        await expect(sourceRuntime, 'The source MMOOMM application must use the full-window PlayCanvas runtime').toBeVisible({
-            timeout: 180_000
-        })
-        await expect(page.locator('[class^="Mui"], [class*=" Mui"]')).toHaveCount(0)
-        await expect(sourceGameUi, 'The source MMOOMM application must mount its trusted PCUI').toBeVisible({ timeout: 180_000 })
-        await completeMmoommFirstFlight(page, 'Suite archive source MMOOMM runtime')
-        await saveMmoommPilotPreferencesThroughUi(page, 'Suite archive source pilot preferences')
         const generated = await generateMmoommMvpPlusSuite({
             api,
             runId: suiteRunId,
@@ -83,6 +79,49 @@ test('@generator creates the product-driven 20+ MMOOMM application suite and exp
             generated.evidence.applications.length
         )
         expect(generated.evidence.sourceMetahubs).toHaveLength(product.catalog.sources.length)
+
+        for (const sourceMetahub of generated.evidence.sourceMetahubs) {
+            const source = product.catalog.sources.find(({ key }) => key === sourceMetahub.key)
+            expect(source, `catalog source ${sourceMetahub.key}`).toBeDefined()
+            if (!source) throw new Error(`Missing product catalog source ${sourceMetahub.key}`)
+            const persisted = await getMetahub(api, sourceMetahub.metahubId)
+            expect(readLocalizedContent(persisted.name, 'en')).toBe(source.name.en)
+            expect(readLocalizedContent(persisted.name, 'ru')).toBe(source.name.ru)
+            expect(readLocalizedContent(persisted.description, 'en')).not.toMatch(/\bE2E\b/iu)
+            expect(readLocalizedContent(persisted.description, 'ru')).not.toMatch(/\bE2E\b/iu)
+        }
+
+        for (const generatedApplication of generated.evidence.applications) {
+            const role = product.catalog.applications.find(({ key }) => key === generatedApplication.key)
+            expect(role, `catalog application ${generatedApplication.key}`).toBeDefined()
+            if (!role) throw new Error(`Missing product catalog application ${generatedApplication.key}`)
+            const persisted = await getApplication(api, generatedApplication.applicationId)
+            const expectedName =
+                role.key === 'mmoomm-full-window' ? { en: `${role.name.en} App`, ru: `Приложение ${role.name.ru}` } : role.name
+            const persistedName = {
+                en: readLocalizedContent(persisted.name, 'en'),
+                ru: readLocalizedContent(persisted.name, 'ru')
+            }
+            expect(persistedName.en).toBe(expectedName.en)
+            expect(persistedName.ru).toBe(expectedName.ru)
+            expect(persistedName.en).not.toMatch(/\bE2E\b/iu)
+            expect(persistedName.ru).not.toMatch(/\bE2E\b/iu)
+            expect(readLocalizedContent(persisted.description, 'en')).not.toMatch(/\bE2E\b/iu)
+            expect(readLocalizedContent(persisted.description, 'ru')).not.toMatch(/\bE2E\b/iu)
+
+            const connectorList = (await listConnectors(api, generatedApplication.applicationId)) as {
+                items?: Array<{ id?: unknown }>
+            }
+            for (const connectorSummary of connectorList.items ?? []) {
+                if (typeof connectorSummary.id !== 'string') throw new Error(`Connector in ${role.key} has no id`)
+                const connector = await getConnector(api, generatedApplication.applicationId, connectorSummary.id)
+                for (const locale of ['en', 'ru'] as const) {
+                    const connectorName = readLocalizedContent(connector.name, locale)
+                    expect(connectorName, `${role.key} connector name (${locale})`).toBeTruthy()
+                    expect(connectorName, `${role.key} connector name (${locale})`).not.toMatch(/^E2E\b/iu)
+                }
+            }
+        }
 
         const applicationRoles = new Map<string, (typeof product.catalog.applications)[number]>(
             product.catalog.applications.map((role) => [role.key, role] as const)

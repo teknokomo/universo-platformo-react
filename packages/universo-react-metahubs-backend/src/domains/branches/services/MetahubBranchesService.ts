@@ -28,6 +28,7 @@ import { MetahubSchemaService } from '../../metahubs/services/MetahubSchemaServi
 import { CURRENT_STRUCTURE_VERSION, structureVersionToSemver } from '../../metahubs/services/structureVersions'
 import { escapeLikeWildcards } from '../../../utils'
 import { OptimisticLockError } from '@universo-react/utils'
+import { tryWithAdvisoryLock } from '@universo-react/utils/database'
 import { EntityTypeService } from '../../entities/services/EntityTypeService'
 import {
     buildManagedDynamicSchemaName as buildDynamicSchemaName,
@@ -503,17 +504,32 @@ export class MetahubBranchesService {
         createdBy?: string | null
         createOptions?: MetahubCreateOptions
     }): Promise<MetahubBranchRow> {
-        const { metahubId, name, description, codename, createdBy, createOptions } = params
-        const schemaService = new MetahubSchemaService(this.exec)
-        const lockKey = uuidToLockKey(`${metahubId}:initial-branch`)
-        const acquired = await acquireAdvisoryLock(this.knex, lockKey)
-        if (!acquired) {
+        const lockKey = uuidToLockKey(`${params.metahubId}:initial-branch`)
+        const branch = await tryWithAdvisoryLock(this.exec, lockKey, (tx) =>
+            new MetahubBranchesService(tx).createInitialBranchWhileLocked(params)
+        )
+
+        if (!branch) {
             throw new MetahubDomainError({
                 message: 'Initial branch creation in progress',
                 statusCode: 409,
                 code: 'BRANCH_CREATION_IN_PROGRESS'
             })
         }
+
+        return branch
+    }
+
+    private async createInitialBranchWhileLocked(params: {
+        metahubId: string
+        name: VersionedLocalizedContent<string>
+        description?: VersionedLocalizedContent<string> | null
+        codename?: VersionedLocalizedContent<string>
+        createdBy?: string | null
+        createOptions?: MetahubCreateOptions
+    }): Promise<MetahubBranchRow> {
+        const { metahubId, name, description, codename, createdBy, createOptions } = params
+        const schemaService = new MetahubSchemaService(this.exec)
 
         const branchNumber = 1
         const schemaName = this.buildSchemaName(metahubId, branchNumber)
@@ -582,8 +598,6 @@ export class MetahubBranchesService {
                 }
             }
             throw error
-        } finally {
-            await releaseAdvisoryLock(this.knex, lockKey)
         }
     }
 

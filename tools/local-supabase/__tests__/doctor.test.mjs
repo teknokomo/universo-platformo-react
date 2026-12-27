@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatDoctorReport, validateDoctorEnv } from '../doctor.mjs'
+import { formatDoctorReport, validateDoctorEnv, validateMaxLocksPerTransaction } from '../doctor.mjs'
 import { redactLocalSupabaseOutput } from '../output.mjs'
 
 const validEnv = {
@@ -49,6 +49,20 @@ describe('local Supabase doctor env validation', () => {
     })
 })
 
+describe('local PostgreSQL lock capacity', () => {
+    it('accepts the configured minimum and larger lock tables', () => {
+        expect(validateMaxLocksPerTransaction('4096')).toBe(4096)
+        expect(validateMaxLocksPerTransaction(8192)).toBe(8192)
+    })
+
+    it('rejects a running server that did not load the lock-table setting', () => {
+        expect(() => validateMaxLocksPerTransaction('64')).toThrow(
+            'PostgreSQL max_locks_per_transaction is 64; expected at least 4096. Restart local Supabase so supabase/config.toml is applied.'
+        )
+        expect(() => validateMaxLocksPerTransaction('invalid')).toThrow('max_locks_per_transaction is invalid')
+    })
+})
+
 describe('local Supabase doctor report', () => {
     it('reports only secret presence and redacts provider error details', () => {
         const report = {
@@ -59,13 +73,17 @@ describe('local Supabase doctor report', () => {
                 SERVICE_ROLE_KEY: validEnv.SERVICE_ROLE_KEY,
                 SUPABASE_JWT_SECRET: validEnv.SUPABASE_JWT_SECRET
             },
-            results: [{ name: 'auth-admin', ok: false, error: 'service_role_key=service-role-local-key' }]
+            results: [
+                { name: 'postgres', ok: true, value: { max_locks_per_transaction: 4096 } },
+                { name: 'auth-admin', ok: false, error: 'service_role_key=service-role-local-key' }
+            ]
         }
         const output = formatDoctorReport(report)
-        const sanitizedError = redactLocalSupabaseOutput(report.results[0].error)
+        const sanitizedError = redactLocalSupabaseOutput(report.results[1].error)
 
         expect(output).toContain('SERVICE_ROLE_KEY: present')
         expect(output).toContain('SUPABASE_JWT_SECRET: present')
+        expect(output).toContain('OK postgres: max_locks_per_transaction=4096')
         expect(output).not.toContain(validEnv.SERVICE_ROLE_KEY)
         expect(output).not.toContain(validEnv.SUPABASE_JWT_SECRET)
         expect(sanitizedError).not.toContain('service-role-local-key')

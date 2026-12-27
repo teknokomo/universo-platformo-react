@@ -15,17 +15,19 @@ export interface FullscreenControlHandle {
     refresh: () => void
 }
 
-async function loadPcuiButton(label: string): Promise<PcuiButtonInstance> {
+async function loadPcuiButton(_label: string): Promise<PcuiButtonInstance> {
     const [{ Button }] = await Promise.all([import('@playcanvas/pcui'), import('@playcanvas/pcui/styles')])
-    return new Button({ text: label })
+    return new Button({ text: '⛶' })
 }
 
 export function mountFullscreenControl(host: HTMLElement, options: FullscreenControlOptions): FullscreenControlHandle {
     const fallbackButton = host.ownerDocument.createElement('button')
     fallbackButton.type = 'button'
     fallbackButton.className = 'playcanvasApplicationRuntime__fullscreenFallback'
-    fallbackButton.textContent = options.label
+    fallbackButton.textContent = '⛶'
     fallbackButton.setAttribute('aria-label', options.label)
+    fallbackButton.setAttribute('title', options.label)
+    fallbackButton.setAttribute('data-tooltip', options.label)
     fallbackButton.setAttribute('data-playcanvas-fullscreen-control', '')
     host.replaceChildren(fallbackButton)
 
@@ -61,6 +63,8 @@ export function mountFullscreenControl(host: HTMLElement, options: FullscreenCon
                 if (!view || !(dom instanceof view.HTMLElement)) throw new TypeError('PCUI returned an invalid button element')
 
                 dom.setAttribute('aria-label', options.label)
+                dom.setAttribute('title', options.label)
+                dom.setAttribute('data-tooltip', options.label)
                 dom.setAttribute('aria-pressed', String(options.isPressed()))
                 dom.setAttribute('data-playcanvas-fullscreen-control', '')
                 if (dom instanceof view.HTMLButtonElement) {

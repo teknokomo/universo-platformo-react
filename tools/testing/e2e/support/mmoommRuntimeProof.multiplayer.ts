@@ -88,13 +88,14 @@ export const expectMmoommSecondClientAndReconnect = async (
     primaryWidget: Locator,
     applicationId: string
 ): Promise<MmoommRuntimeParityTrace> => {
+    const originalPrimaryViewport = primaryPage.viewportSize()
     const secondSession = await createLoggedInBrowserContext(browser, credentials)
     let secondSessionClosed = false
     try {
         const secondPage = secondSession.page
         await secondPage.goto(`/a/${applicationId}`)
         await openMmoommSpaceSection(secondPage)
-        await completeMmoommFirstFlight(secondPage, 'MMOOMM second client onboarding')
+        await completeMmoommFirstFlight(secondPage, 'MMOOMM second client onboarding', 'required')
         const secondWidget = getMiningRuntimeControls(secondPage)
         const secondCanvas = getMiningCanvas(secondPage)
         await expect(secondCanvas).toHaveAttribute('data-realtime-status', 'connected', { timeout: MMOOMM_RUNTIME_EXPECT_TIMEOUT })
@@ -337,6 +338,8 @@ export const expectMmoommSecondClientAndReconnect = async (
             .setOffline(false)
             .catch(() => undefined)
         if (!secondSessionClosed) await secondSession.context.close().catch(() => undefined)
+        // The responsive reconnect checks temporarily resize the caller's page.
+        if (originalPrimaryViewport) await primaryPage.setViewportSize(originalPrimaryViewport).catch(() => undefined)
     }
 }
 

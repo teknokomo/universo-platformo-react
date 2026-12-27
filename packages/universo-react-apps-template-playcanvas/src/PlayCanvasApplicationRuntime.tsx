@@ -75,16 +75,18 @@ export function PlayCanvasApplicationRuntime({ labels, onMount }: PlayCanvasAppl
                 role='toolbar'
                 aria-label={labels.toolbar}
                 data-slot='toolbar'
-            >
-                <div ref={fullscreenControlRef} className='playcanvasApplicationRuntime__fullscreenControl' />
-            </div>
+            ></div>
             <div className='playcanvasApplicationRuntime__workspace'>
                 <nav
                     ref={navigationRef}
                     className='playcanvasApplicationRuntime__navigation'
                     aria-label={labels.navigation}
                     data-slot='navigation'
-                />
+                >
+                    <div className='playcanvasApplicationRuntime__navigationUtilities' data-playcanvas-runtime-utilities>
+                        <div ref={fullscreenControlRef} className='playcanvasApplicationRuntime__fullscreenControl' />
+                    </div>
+                </nav>
                 <div
                     ref={viewportRef}
                     className='playcanvasApplicationRuntime__viewport'

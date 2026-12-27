@@ -292,9 +292,14 @@ const SuiteArchiveImport = () => {
                                 <Typography variant='body2' sx={{ color: 'text.secondary' }}>
                                     {t('suiteArchiveImport.inventory.summary', {
                                         applications: inspection.applications.length,
+                                        runtimeApplications: inspection.runtimeApplicationCount,
+                                        configurationApplications: inspection.configurationApplicationCount,
                                         metahubs: inspection.metahubCount,
                                         files: inspection.files.length
                                     })}
+                                </Typography>
+                                <Typography variant='caption' sx={{ color: 'text.secondary' }}>
+                                    {t('suiteArchiveImport.inventory.applicationSurfaceHelp')}
                                 </Typography>
                             </Box>
 
@@ -451,6 +456,8 @@ const SuiteArchiveImport = () => {
                             <Alert severity='info'>
                                 {t('suiteArchiveImport.preview.allTogether', {
                                     applications: preview.applications,
+                                    runtimeApplications: preview.runtimeApplications,
+                                    configurationApplications: preview.configurationApplications,
                                     metahubs: preview.metahubs
                                 })}
                             </Alert>
@@ -530,6 +537,8 @@ const SuiteArchiveImport = () => {
                                         ? t('suiteArchiveImport.result.alreadyImported')
                                         : t('suiteArchiveImport.result.success', {
                                               applications: importResult.applicationsImported,
+                                              runtimeApplications: preview.runtimeApplications,
+                                              configurationApplications: preview.configurationApplications,
                                               metahubs: preview.metahubs
                                           })}
                                 </Alert>

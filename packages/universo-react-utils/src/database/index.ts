@@ -9,6 +9,7 @@ export {
     acquireAdvisoryXactLock,
     acquireAdvisoryXactSharedLock,
     acquireTwoKeyAdvisoryXactLock,
+    tryAcquireAdvisoryXactLock,
     tryWithAdvisoryLock,
     withAdvisoryLock,
     withTransactionSavepoint
