@@ -454,13 +454,25 @@ describe('ApplicationList', () => {
             vi.mocked(applicationsApi.listApplications).mockResolvedValue(makePaginatedResponse(mockApplications, { total: 2 }))
         })
 
-        it('should render application cards with names', async () => {
+        it('should render application cards with names without showing the suite configuration hint when no components exist', async () => {
             renderWithProviders(<ApplicationList />)
 
             await waitFor(() => {
                 expect(screen.getByText('Test Application 1')).toBeInTheDocument()
                 expect(screen.getByText('Test Application 2')).toBeInTheDocument()
             })
+            expect(screen.queryByTestId('suite-configuration-applications-hint')).not.toBeInTheDocument()
+        })
+
+        it('does not show the suite configuration hint when configuration-only components exist', async () => {
+            vi.mocked(applicationsApi.listApplications).mockResolvedValue({
+                ...makePaginatedResponse(mockApplications, { total: 2 }),
+                meta: { configurationOnlyTotal: 22 }
+            })
+            renderWithProviders(<ApplicationList />)
+
+            await waitFor(() => expect(screen.getByText('Test Application 1')).toBeInTheDocument())
+            expect(screen.queryByTestId('suite-configuration-applications-hint')).not.toBeInTheDocument()
         })
 
         it('should display application descriptions', async () => {

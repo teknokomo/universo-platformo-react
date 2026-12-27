@@ -4,7 +4,7 @@ import stableStringify from 'json-stable-stringify'
 import { applyRlsContext } from '@universo-react/auth-backend'
 import { buildSnapshotEnvelope, computeSnapshotHash, generateUuidV7, getRequestDbExecutor, isValidUuid } from '@universo-react/utils'
 import { buildLocalizedContent } from '@universo-react/utils/vlc'
-import { uuidV7Schema } from '@universo-react/types'
+import { NonBlankLocalizedStringSchema, uuidV7Schema, type VersionedLocalizedContent } from '@universo-react/types'
 import type { DbExecutor } from '@universo-react/utils'
 import type { MetahubSnapshotTransportEnvelope } from '@universo-react/types'
 import { createMetahubSourceDependency, insertMetahubSourceDependencyAudit, listMetahubSourceDependencies } from '../../../persistence'
@@ -97,6 +97,7 @@ export interface SuiteArchiveMetahubSnapshotInput {
     readonly sourceLock: Readonly<Record<string, unknown>>
     readonly snapshot: Readonly<Record<string, unknown>>
     readonly restoreSnapshot?: Readonly<Record<string, unknown>>
+    readonly sourceDisplayName?: VersionedLocalizedContent<string>
 }
 
 export interface SuiteArchiveMetahubSourceTarget {
@@ -292,6 +293,8 @@ const validateNodes = (nodes: readonly SuiteArchiveMetahubSnapshotInput[]): Vali
         if (!snapshot) throw new Error('METAHUB_ARCHIVE_SNAPSHOT_INVALID')
         const restoreSnapshot = entry.restoreSnapshot === undefined ? undefined : asRecord(entry.restoreSnapshot)
         if (entry.restoreSnapshot !== undefined && !restoreSnapshot) throw new Error('METAHUB_ARCHIVE_RESTORE_SNAPSHOT_INVALID')
+        const sourceDisplayName =
+            entry.sourceDisplayName === undefined ? undefined : NonBlankLocalizedStringSchema.parse(entry.sourceDisplayName)
         if (
             restoreSnapshot &&
             (restoreSnapshot.metahubId !== snapshot.metahubId ||
@@ -299,7 +302,12 @@ const validateNodes = (nodes: readonly SuiteArchiveMetahubSnapshotInput[]): Vali
         ) {
             throw new Error('METAHUB_ARCHIVE_RESTORE_SNAPSHOT_IDENTITY_MISMATCH')
         }
-        const node: ValidatedNode = { sourceLock, snapshot, ...(restoreSnapshot ? { restoreSnapshot } : {}) }
+        const node: ValidatedNode = {
+            sourceLock,
+            snapshot,
+            ...(restoreSnapshot ? { restoreSnapshot } : {}),
+            ...(sourceDisplayName ? { sourceDisplayName } : {})
+        }
         assertSourceGraphMatchesLock(node)
         return node
     })
@@ -727,12 +735,16 @@ export const createSuiteArchiveMetahubRestoreHost = (
                 createdMetahubIds.add(targetMetahubId)
                 await persistJournal()
 
-                const sourceName = `Imported source ${node.sourceLock.namespace}`
-                const localizedName = buildLocalizedContent(
-                    { en: sourceName, ru: `Импортированный источник ${node.sourceLock.namespace}` },
-                    'en',
-                    'en'
-                )!
+                const localizedName =
+                    node.sourceDisplayName ??
+                    buildLocalizedContent(
+                        {
+                            en: `Imported source ${node.sourceLock.namespace}`,
+                            ru: `Импортированный источник ${node.sourceLock.namespace}`
+                        },
+                        'en',
+                        'en'
+                    )!
                 const localizedCodename = buildLocalizedContent({ en: `ImportedSource${sourceId.slice(0, 8)}` }, 'en', 'en')!
                 const importSnapshot = { ...(node.restoreSnapshot ?? node.snapshot) }
                 delete importSnapshot.sourceGraph

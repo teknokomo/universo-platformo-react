@@ -97,13 +97,18 @@ export const runMmoommLocalSupabase = async ({
     const adapterEnvironment = await loadAdapterEnvironment({ repoRoot, productRoot, requireGitProvenance: true })
     const startEnvironment = createMmoommStartEnvironment({ environment, adapterEnvironment, resetDatabase })
 
+    if (resetDatabase) {
+        onStep('Restarting local Supabase to apply PostgreSQL lock-table settings')
+        await runCommand(packageManager, ['run', 'supabase:local:stop'], { cwd: repoRoot, environment })
+    }
+
     onStep('Starting the minimal local Supabase stack')
     await runCommand(packageManager, ['run', 'supabase:local:start:minimal'], { cwd: repoRoot, environment })
     onStep('Checking the local Supabase connection')
     await runCommand(packageManager, ['run', 'doctor:local-supabase'], { cwd: repoRoot, environment })
 
     if (resetDatabase) {
-        onStep('Starting Platformo with a fresh local database')
+        onStep('Starting Platformo after a full platform-data reset')
     } else {
         onStep('Starting Platformo with the local database preserved')
     }

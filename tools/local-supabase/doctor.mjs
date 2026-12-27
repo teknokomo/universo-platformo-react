@@ -14,6 +14,7 @@ import { redactLocalSupabaseOutput } from './output.mjs'
 import { getLocalSupabaseProfile } from './profiles.mjs'
 
 const DEFAULT_TIMEOUT_MS = 10_000
+const REQUIRED_MAX_LOCKS_PER_TRANSACTION = 4096
 const { Client } = pg
 
 export function validateDoctorEnv(env) {
@@ -72,6 +73,17 @@ export async function checkHttp({ name, url, headers, acceptedStatuses = [200] }
     return response.status
 }
 
+export function validateMaxLocksPerTransaction(value) {
+    const actual = Number(value)
+    if (!Number.isSafeInteger(actual) || actual < REQUIRED_MAX_LOCKS_PER_TRANSACTION) {
+        throw new Error(
+            `PostgreSQL max_locks_per_transaction is ${String(value)}; ` +
+                `expected at least ${REQUIRED_MAX_LOCKS_PER_TRANSACTION}. Restart local Supabase so supabase/config.toml is applied.`
+        )
+    }
+    return actual
+}
+
 export async function checkPostgres(env) {
     const client = new Client({
         host: env.DATABASE_HOST,
@@ -85,8 +97,13 @@ export async function checkPostgres(env) {
 
     await client.connect()
     try {
-        const result = await client.query('select current_database() as database, current_user as username')
-        return result.rows[0]
+        const result = await client.query(`
+            select current_database() as database,
+                   current_user as username,
+                   current_setting('max_locks_per_transaction')::integer as max_locks_per_transaction
+        `)
+        const row = result.rows[0]
+        return { ...row, max_locks_per_transaction: validateMaxLocksPerTransaction(row.max_locks_per_transaction) }
     } finally {
         await client.end()
     }
@@ -152,7 +169,11 @@ export function formatDoctorReport(report) {
     ]
 
     for (const result of report.results) {
-        lines.push(result.ok ? `OK ${result.name}` : `FAIL ${result.name}: ${redactLocalSupabaseOutput(result.error)}`)
+        if (result.ok && result.name === 'postgres' && Number.isSafeInteger(result.value?.max_locks_per_transaction)) {
+            lines.push(`OK ${result.name}: max_locks_per_transaction=${result.value.max_locks_per_transaction}`)
+        } else {
+            lines.push(result.ok ? `OK ${result.name}` : `FAIL ${result.name}: ${redactLocalSupabaseOutput(result.error)}`)
+        }
     }
 
     return lines.join('\n')

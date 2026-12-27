@@ -25,6 +25,7 @@ const inspectResponseSchema = z.object({
                 sourceApplicationId: uuidV7Schema,
                 applicationKey: z.string().min(1),
                 applicationDisplayName: LocalizedStringSchema.optional(),
+                applicationSurface: z.enum(['runtime', 'configuration']),
                 sourceKind: z.enum(['application', 'publication'])
             })
         ),
@@ -47,6 +48,8 @@ const previewResponseSchema = z.object({
     previewFingerprint: z.string().regex(SHA256_PATTERN),
     summary: z.object({
         applications: nonNegativeCountSchema,
+        runtimeApplications: nonNegativeCountSchema,
+        configurationApplications: nonNegativeCountSchema,
         metahubs: nonNegativeCountSchema,
         files: nonNegativeCountSchema,
         ringoProviderLinks: nonNegativeCountSchema,
@@ -78,6 +81,7 @@ export interface SuiteArchiveApplicationOption {
     sourceApplicationId: string
     applicationKey: string
     applicationDisplayName?: VersionedLocalizedContent<string>
+    applicationSurface: 'runtime' | 'configuration'
     sourceKind: 'application' | 'publication'
 }
 
@@ -90,6 +94,8 @@ export interface SuiteArchiveFileEntry {
 
 export interface SuiteArchiveInspection {
     applications: SuiteArchiveApplicationOption[]
+    runtimeApplicationCount: number
+    configurationApplicationCount: number
     metahubCount: number
     files: SuiteArchiveFileEntry[]
     dataTransferSummary?: SuiteArchiveDataTransferSummary
@@ -110,6 +116,8 @@ export interface SuiteArchivePreview {
     status: 'ready' | 'blocked' | 'already-installed'
     previewFingerprint: string
     applications: number
+    runtimeApplications: number
+    configurationApplications: number
     metahubs: number
     files: number
     ringoProviderLinks: number
@@ -239,8 +247,13 @@ function parseResponse<T>(schema: z.ZodType<T>, value: unknown): T {
 
 export const inspectSuiteArchive = async (file: File): Promise<SuiteArchiveInspection> => {
     const response = parseResponse(inspectResponseSchema, await requestArchive(file, { mode: 'inspect' }))
+    const runtimeApplicationCount = response.inventory.applications.filter(
+        ({ applicationSurface }) => applicationSurface === 'runtime'
+    ).length
     return {
         applications: response.inventory.applications,
+        runtimeApplicationCount,
+        configurationApplicationCount: response.inventory.applications.length - runtimeApplicationCount,
         metahubCount: response.inventory.metahubs,
         files: response.inventory.files,
         ...(response.inventory.dataTransfer ? { dataTransferSummary: response.inventory.dataTransfer } : {}),
@@ -260,6 +273,8 @@ export const previewSuiteArchive = async (file: File, sourceApplicationId: strin
         status: response.status,
         previewFingerprint: response.previewFingerprint,
         applications: response.summary.applications,
+        runtimeApplications: response.summary.runtimeApplications,
+        configurationApplications: response.summary.configurationApplications,
         metahubs: response.summary.metahubs,
         files: response.summary.files,
         ringoProviderLinks: response.summary.ringoProviderLinks,

@@ -51,6 +51,16 @@ export const LocalizedStringSchema = VersionedLocalizedContentSchema.extend({
     )
 })
 
+export const NonBlankLocalizedStringSchema = LocalizedStringSchema.superRefine((value, context) => {
+    if (Object.values(value.locales).some(({ content }) => content.trim().length > 0)) return
+
+    context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['locales'],
+        message: 'At least one localized value must contain non-whitespace text'
+    })
+})
+
 export const CodenameVLCSchema = LocalizedStringSchema.superRefine((value, ctx) => {
     const primaryEntry = value.locales[value._primary]
     if (!primaryEntry || typeof primaryEntry.content !== 'string' || primaryEntry.content.trim().length === 0) {

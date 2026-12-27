@@ -1,4 +1,5 @@
 import type { SuiteArchiveManifest } from '@teknokomo/platformo-react-contracts/archive'
+import type { VersionedLocalizedContent } from '@universo-react/types'
 import type { ApplicationSchemaSyncSource } from '../routes/sync/syncTypes'
 import type { ApplicationReleaseBundle } from './applicationReleaseBundle'
 import type { SuiteArchiveImportBlocker } from './suiteArchiveImportSchema'
@@ -24,6 +25,7 @@ export interface SuiteArchiveImportMetahubSnapshot {
     readonly sourceLock: Readonly<Record<string, unknown>>
     readonly snapshot: Readonly<Record<string, unknown>>
     readonly restoreSnapshot?: Readonly<Record<string, unknown>>
+    readonly sourceDisplayName?: VersionedLocalizedContent<string>
 }
 
 export interface SuiteArchiveMetahubRestoreIdMappings {

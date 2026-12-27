@@ -120,7 +120,7 @@ describeIntegration('Application public catalog visibility PostgreSQL behavior',
                 showAll: false,
                 search: `${marker} unlisted public`
             })
-            expect(hiddenSearch).toEqual({ items: [], total: 0 })
+            expect(hiddenSearch).toEqual({ items: [], total: 0, configurationOnlyTotal: 1 })
 
             const hiddenConfigurationSearch = await listApplications(executor, {
                 ...baseInput,
@@ -128,10 +128,11 @@ describeIntegration('Application public catalog visibility PostgreSQL behavior',
                 showAll: false,
                 search: `${marker} source configuration`
             })
-            expect(hiddenConfigurationSearch).toEqual({ items: [], total: 0 })
+            expect(hiddenConfigurationSearch).toEqual({ items: [], total: 0, configurationOnlyTotal: 1 })
 
             const ownerRows = await listApplications(executor, { ...baseInput, userId: ownerId, showAll: false })
             expect(ownerRows.total).toBe(2)
+            expect(ownerRows.configurationOnlyTotal).toBe(1)
             expect(ownerRows.items.map(({ id }) => id).sort()).toEqual([listedPublicId, memberUnlistedId].sort())
 
             const privilegedPage = await listApplications(executor, {
@@ -141,14 +142,15 @@ describeIntegration('Application public catalog visibility PostgreSQL behavior',
                 limit: 2,
                 offset: 1
             })
-            expect(privilegedPage.total).toBe(5)
+            expect(privilegedPage.total).toBe(4)
             expect(privilegedPage.items).toHaveLength(2)
             expect(privilegedPage.items.map(({ id }) => id)).toEqual([listedPublicId, memberUnlistedId])
 
             const privilegedAll = await listApplications(executor, { ...baseInput, userId: nonMemberId, showAll: true })
-            expect(privilegedAll.total).toBe(5)
+            expect(privilegedAll.total).toBe(4)
+            expect(privilegedAll.configurationOnlyTotal).toBe(1)
             expect(privilegedAll.items.map(({ id }) => id).sort()).toEqual(
-                [listedPublicId, unlistedPublicId, closedListedId, memberUnlistedId, memberConfigurationId].sort()
+                [listedPublicId, unlistedPublicId, closedListedId, memberUnlistedId].sort()
             )
         })
     })

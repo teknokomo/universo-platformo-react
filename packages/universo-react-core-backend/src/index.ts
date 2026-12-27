@@ -261,104 +261,104 @@ export class App {
     async initDatabase() {
         try {
             const forceReset = process.env._FORCE_DATABASE_RESET === 'true'
-            await executeStartupFullReset(forceReset ? { force: true } : undefined)
+            await executeStartupFullReset(forceReset ? { force: true } : undefined, async () => {
+                logger.info('📦 [server]: Knex is initializing...')
+                await assertIsolatedVmRuntimeAvailable()
+                logger.info('[server]: Modules runtime compatibility verified')
+                const globalMigrationObjectEnabled = isGlobalMigrationObjectEnabled()
 
-            logger.info('📦 [server]: Knex is initializing...')
-            await assertIsolatedVmRuntimeAvailable()
-            logger.info('[server]: Modules runtime compatibility verified')
-            const globalMigrationObjectEnabled = isGlobalMigrationObjectEnabled()
-
-            const validation = validateRegisteredPlatformMigrations()
-            if (!validation.ok) {
-                throw new Error(validation.issues.map((issue: { message: string }) => issue.message).join('; '))
-            }
-
-            const systemAppDefinitionsValidation = validateRegisteredSystemAppDefinitions()
-            if (!systemAppDefinitionsValidation.ok) {
-                throw new Error(systemAppDefinitionsValidation.issues.map((issue: { message: string }) => issue.message).join('; '))
-            }
-
-            const systemAppSchemaGenerationPlansValidation = validateRegisteredSystemAppSchemaGenerationPlans()
-            if (!systemAppSchemaGenerationPlansValidation.ok) {
-                throw new Error(systemAppSchemaGenerationPlansValidation.issues.join('; '))
-            }
-
-            const systemAppCompiledDefinitionsValidation = validateRegisteredSystemAppCompiledDefinitions()
-            if (!systemAppCompiledDefinitionsValidation.ok) {
-                throw new Error(systemAppCompiledDefinitionsValidation.issues.join('; '))
-            }
-
-            const preludeMigrationResult = await runRegisteredPlatformPreludeMigrations(getKnex(), {
-                info(message: string, meta?: Record<string, unknown>) {
-                    logger.info(message, meta)
-                },
-                warn(message: string, meta?: Record<string, unknown>) {
-                    logger.warn(message, meta)
-                },
-                error(message: string, meta?: Record<string, unknown>) {
-                    logger.error(message, meta)
+                const validation = validateRegisteredPlatformMigrations()
+                if (!validation.ok) {
+                    throw new Error(validation.issues.map((issue: { message: string }) => issue.message).join('; '))
                 }
-            })
-            logger.info('[server]: Platform prelude migrations completed', preludeMigrationResult)
 
-            const ensuredSystemAppSchemasResult = await ensureRegisteredSystemAppSchemaGenerationPlans(getKnex(), {
-                stage: 'target'
-            })
-            logger.info('[server]: Fixed system app schema generation ensured', ensuredSystemAppSchemasResult)
-
-            const postSchemaMigrationResult = await runRegisteredPlatformPostSchemaMigrations(getKnex(), {
-                info(message: string, meta?: Record<string, unknown>) {
-                    logger.info(message, meta)
-                },
-                warn(message: string, meta?: Record<string, unknown>) {
-                    logger.warn(message, meta)
-                },
-                error(message: string, meta?: Record<string, unknown>) {
-                    logger.error(message, meta)
+                const systemAppDefinitionsValidation = validateRegisteredSystemAppDefinitions()
+                if (!systemAppDefinitionsValidation.ok) {
+                    throw new Error(systemAppDefinitionsValidation.issues.map((issue: { message: string }) => issue.message).join('; '))
                 }
-            })
-            logger.info('[server]: Platform post-schema migrations completed', postSchemaMigrationResult)
 
-            const systemAppStructureBootstrapResult = await bootstrapRegisteredSystemAppStructureMetadata(getKnex(), {
-                stage: 'target'
-            })
-            logger.info('[server]: Fixed system app structure metadata synchronized', systemAppStructureBootstrapResult)
+                const systemAppSchemaGenerationPlansValidation = validateRegisteredSystemAppSchemaGenerationPlans()
+                if (!systemAppSchemaGenerationPlansValidation.ok) {
+                    throw new Error(systemAppSchemaGenerationPlansValidation.issues.join('; '))
+                }
 
-            const legacyFixedSchemaTables = await inspectLegacyFixedSchemaTables(getKnex())
-            if (!legacyFixedSchemaTables.ok) {
-                throw new Error(`Legacy fixed schema tables remain after bootstrap: ${legacyFixedSchemaTables.issues.join('; ')}`)
-            }
+                const systemAppCompiledDefinitionsValidation = validateRegisteredSystemAppCompiledDefinitions()
+                if (!systemAppCompiledDefinitionsValidation.ok) {
+                    throw new Error(systemAppCompiledDefinitionsValidation.issues.join('; '))
+                }
 
-            const systemAppStructureMetadataInspection = await inspectRegisteredSystemAppStructureMetadata(getKnex())
-            if (!systemAppStructureMetadataInspection.ok) {
-                throw new Error(
-                    `Fixed system app structure metadata inspection failed: ${systemAppStructureMetadataInspection.issues.join('; ')}`
-                )
-            }
-
-            if (globalMigrationObjectEnabled) {
-                const definitionSyncResult = await syncRegisteredPlatformDefinitionsToObject(getKnex(), {
-                    source: 'core-backend-initDatabase'
-                })
-                logger.info('[server]: Registered platform definitions synchronized to object', definitionSyncResult)
-            } else {
-                logger.info('[server]: Global migration object is disabled; skipping object definition sync')
-            }
-
-            await seedTemplates(getPoolExecutor(), {
-                logger: {
-                    info(message: string, ...meta: unknown[]) {
-                        logger.info(message, meta.length > 0 ? { meta } : undefined)
+                const preludeMigrationResult = await runRegisteredPlatformPreludeMigrations(getKnex(), {
+                    info(message: string, meta?: Record<string, unknown>) {
+                        logger.info(message, meta)
                     },
-                    error(message: string, ...meta: unknown[]) {
-                        logger.error(message, meta.length > 0 ? { meta } : undefined)
+                    warn(message: string, meta?: Record<string, unknown>) {
+                        logger.warn(message, meta)
+                    },
+                    error(message: string, meta?: Record<string, unknown>) {
+                        logger.error(message, meta)
                     }
+                })
+                logger.info('[server]: Platform prelude migrations completed', preludeMigrationResult)
+
+                const ensuredSystemAppSchemasResult = await ensureRegisteredSystemAppSchemaGenerationPlans(getKnex(), {
+                    stage: 'target'
+                })
+                logger.info('[server]: Fixed system app schema generation ensured', ensuredSystemAppSchemasResult)
+
+                const postSchemaMigrationResult = await runRegisteredPlatformPostSchemaMigrations(getKnex(), {
+                    info(message: string, meta?: Record<string, unknown>) {
+                        logger.info(message, meta)
+                    },
+                    warn(message: string, meta?: Record<string, unknown>) {
+                        logger.warn(message, meta)
+                    },
+                    error(message: string, meta?: Record<string, unknown>) {
+                        logger.error(message, meta)
+                    }
+                })
+                logger.info('[server]: Platform post-schema migrations completed', postSchemaMigrationResult)
+
+                const systemAppStructureBootstrapResult = await bootstrapRegisteredSystemAppStructureMetadata(getKnex(), {
+                    stage: 'target'
+                })
+                logger.info('[server]: Fixed system app structure metadata synchronized', systemAppStructureBootstrapResult)
+
+                const legacyFixedSchemaTables = await inspectLegacyFixedSchemaTables(getKnex())
+                if (!legacyFixedSchemaTables.ok) {
+                    throw new Error(`Legacy fixed schema tables remain after bootstrap: ${legacyFixedSchemaTables.issues.join('; ')}`)
                 }
+
+                const systemAppStructureMetadataInspection = await inspectRegisteredSystemAppStructureMetadata(getKnex())
+                if (!systemAppStructureMetadataInspection.ok) {
+                    throw new Error(
+                        `Fixed system app structure metadata inspection failed: ${systemAppStructureMetadataInspection.issues.join('; ')}`
+                    )
+                }
+
+                if (globalMigrationObjectEnabled) {
+                    const definitionSyncResult = await syncRegisteredPlatformDefinitionsToObject(getKnex(), {
+                        source: 'core-backend-initDatabase'
+                    })
+                    logger.info('[server]: Registered platform definitions synchronized to object', definitionSyncResult)
+                } else {
+                    logger.info('[server]: Global migration object is disabled; skipping object definition sync')
+                }
+
+                await seedTemplates(getPoolExecutor(), {
+                    logger: {
+                        info(message: string, ...meta: unknown[]) {
+                            logger.info(message, meta.length > 0 ? { meta } : undefined)
+                        },
+                        error(message: string, ...meta: unknown[]) {
+                            logger.error(message, meta.length > 0 ? { meta } : undefined)
+                        }
+                    }
+                })
+
+                await bootstrapStartupSuperuser()
+
+                logger.info('📦 [server]: Database has been initialized!')
             })
-
-            await bootstrapStartupSuperuser()
-
-            logger.info('📦 [server]: Database has been initialized!')
         } catch (error) {
             logger.error('❌ [server]: Error during database initialization:', error)
             try {

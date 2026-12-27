@@ -1127,6 +1127,36 @@ describe('MMOOMM runtime command service', () => {
         expect(store.update).toHaveBeenCalledTimes(3)
     })
 
+    it('returns a retry delay when another controller holds a live ship lease', async () => {
+        const ship = makeShip()
+        Object.assign(ship.fields, {
+            ControllerId: 'active-controller',
+            ControllerFencingToken: 7,
+            ControllerAcquiredAtMs: 900,
+            ControllerExpiresAtMs: 16_000,
+            ControllerRenewedAtMs: 900
+        })
+        const { store } = createStoreHarness(ship)
+        const policy = createTrustedPolicy()
+        jest.mocked(policy.transitionMmoommControllerLease).mockImplementation((state) => ({
+            ok: false,
+            code: 'LEASE_HELD',
+            state,
+            hostCommands: []
+        }))
+
+        await expect(
+            runCommand(policy, 'mmoomm.control.acquire', ids.acquire, { shipId: ids.ship, controllerId: 'new-controller' }, 1_000)
+        ).rejects.toMatchObject({
+            statusCode: 409,
+            body: {
+                code: 'RUNTIME_MMOOMM_CONTROL_LEASE_HELD',
+                details: { retryAfterMs: 15_000 }
+            }
+        })
+        expect(store.update).not.toHaveBeenCalled()
+    })
+
     it('reserves, commits, arrives, and replays a gate transfer with expected-version CAS and scoped events', async () => {
         const { store, rows } = createStoreHarness(makeShip())
         const policy = createTrustedPolicy()

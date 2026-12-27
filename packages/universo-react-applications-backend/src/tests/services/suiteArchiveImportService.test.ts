@@ -318,7 +318,30 @@ const buildPublicationArchive = async (
             revision: publicationVersionId,
             ownerId: sourceMetahubId,
             references: [dependencyPublicationId],
-            bytes: encode(JSON.stringify(createSuiteArchiveMetahubSnapshotFile(archivedRootSnapshot, archivedRootRestoreSnapshot)))
+            bytes: encode(
+                JSON.stringify(
+                    createSuiteArchiveMetahubSnapshotFile(archivedRootSnapshot, archivedRootRestoreSnapshot, {
+                        _schema: '1',
+                        _primary: 'en',
+                        locales: {
+                            en: {
+                                content: 'Flight Operations',
+                                version: 1,
+                                isActive: true,
+                                createdAt: '2026-12-01T00:00:00.000Z',
+                                updatedAt: '2026-12-01T00:00:00.000Z'
+                            },
+                            ru: {
+                                content: 'Управление полётом',
+                                version: 1,
+                                isActive: true,
+                                createdAt: '2026-12-01T00:00:00.000Z',
+                                updatedAt: '2026-12-01T00:00:00.000Z'
+                            }
+                        }
+                    })
+                )
+            )
         },
         {
             path: 'metahubs/000002/snapshot.json',
@@ -551,6 +574,12 @@ describe('suite archive import service', () => {
         const blockerCodes = analysis.blockers.map(({ code }) => code)
 
         expect(analysis.metahubCount).toBe(2)
+        expect(analysis.metahubs.find(({ sourceLock }) => sourceLock.sourceId === sourceId)?.sourceDisplayName).toMatchObject({
+            locales: {
+                en: { content: 'Flight Operations' },
+                ru: { content: 'Управление полётом' }
+            }
+        })
         expect(analysis.selectedFileCount).toBe(3)
         expect(analysis.includedClasses).toEqual(['application-schema', 'publication-source-lock', 'metahub-publication-snapshots'])
         expect(blockerCodes).toEqual(

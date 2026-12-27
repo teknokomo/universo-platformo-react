@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '@universo-react/auth-frontend'
@@ -13,7 +14,6 @@ import {
     ManifestScriptAssetError,
     resolvePlayCanvasCanvasApplicationId,
     type PlayCanvasBrowserAdapterOptions,
-    type PlayCanvasBrowserProductAdapter,
     type PlayCanvasWidgetController,
     type PlayCanvasWidgetHostCapabilities
 } from '@universo-react/playcanvas-host'
@@ -65,26 +65,6 @@ const manifestBindingMatches = (
     manifest.projectId === binding.projectId &&
     (manifest.sceneId ?? null) === (binding.sceneId ?? null) &&
     manifest.checksum === binding.checksum
-
-const resolveRuntimeStatus = (
-    loading: boolean,
-    manifest: RuntimePlayCanvasManifestResponse['manifests'][number] | undefined,
-    adapter: PlayCanvasBrowserProductAdapter | undefined,
-    browserUiLoading: boolean,
-    error: string | null,
-    ready: boolean,
-    t: (key: string, options: { defaultValue: string }) => string
-): string => {
-    if (error) return error
-    if (loading) return t('playcanvasApplication.loading', { defaultValue: 'Loading the 3D application…' })
-    if (!manifest?.browserAdapter) {
-        return t('playcanvasApplication.runtimeUnavailable', { defaultValue: 'The trusted 3D runtime is unavailable.' })
-    }
-    if (!adapter) return t('playcanvasApplication.loadingProduct', { defaultValue: 'Loading the trusted product runtime…' })
-    if (browserUiLoading) return t('playcanvasApplication.loadingInterface', { defaultValue: 'Loading the MMOOMM interface…' })
-    if (!ready) return t('playcanvasApplication.starting', { defaultValue: 'Starting the 3D application…' })
-    return t('playcanvasApplication.ready', { defaultValue: 'Connected to the 3D application.' })
-}
 
 const attachCanvasInteractions = (
     canvas: HTMLCanvasElement,
@@ -216,7 +196,6 @@ export function PlayCanvasApplicationHost({
     const translationRef = useRef(t)
     const [slotsReady, setSlotsReady] = useState(false)
     const [controller, setController] = useState<PlayCanvasWidgetController | null>(null)
-    const [runtimeReady, setRuntimeReady] = useState(false)
     const [runtimeError, setRuntimeError] = useState<string | null>(null)
 
     onReturnRef.current = onReturn
@@ -350,9 +329,20 @@ export function PlayCanvasApplicationHost({
         returnButton.type = 'button'
         returnButton.className = 'playcanvasApplicationRuntime__return'
         returnButton.setAttribute('data-playcanvas-return', '')
+        const initialReturnLabel = translationRef.current('playcanvasApplication.returnToPlatform', {
+            defaultValue: 'Return to Platformo'
+        })
+        returnButton.setAttribute('aria-label', initialReturnLabel)
+        returnButton.setAttribute('title', initialReturnLabel)
+        returnButton.setAttribute('data-tooltip', initialReturnLabel)
+        const returnIcon = slots.root.ownerDocument.createElement('span')
+        returnIcon.setAttribute('aria-hidden', 'true')
+        returnIcon.textContent = '↩'
+        returnButton.appendChild(returnIcon)
         const handleReturn = () => onReturnRef.current()
         returnButton.addEventListener('click', handleReturn)
-        slots.toolbar.prepend(returnButton)
+        const utilities = slots.navigation.querySelector<HTMLElement>('[data-playcanvas-runtime-utilities]') ?? slots.navigation
+        utilities.prepend(returnButton)
         returnButtonRef.current = returnButton
 
         return () => {
@@ -368,11 +358,10 @@ export function PlayCanvasApplicationHost({
 
     useEffect(() => {
         if (returnButtonRef.current) {
-            returnButtonRef.current.textContent = t('playcanvasApplication.returnToPlatform', { defaultValue: 'Return to Platformo' })
-            returnButtonRef.current.setAttribute(
-                'aria-label',
-                t('playcanvasApplication.returnToPlatform', { defaultValue: 'Return to Platformo' })
-            )
+            const label = t('playcanvasApplication.returnToPlatform', { defaultValue: 'Return to Platformo' })
+            returnButtonRef.current.setAttribute('aria-label', label)
+            returnButtonRef.current.setAttribute('title', label)
+            returnButtonRef.current.setAttribute('data-tooltip', label)
         }
         if (slotsRef.current) {
             const requestedMode = themeVariant === 'light' || themeVariant === 'dark' ? themeVariant : null
@@ -387,10 +376,10 @@ export function PlayCanvasApplicationHost({
         const browserUiModule = browserUiQuery.data as MmoommBrowserUiModule | undefined
         if (!slotsReady || !slots || !activeController || !browserUiModule) return undefined
 
-        const mountPoint = slots.panel.ownerDocument.createElement('div')
+        const mountPoint = slots.overlay.ownerDocument.createElement('div')
         mountPoint.className = 'playcanvasApplicationRuntime__productUi'
         mountPoint.dataset.productUi = 'mmoomm'
-        slots.panel.appendChild(mountPoint)
+        slots.overlay.appendChild(mountPoint)
 
         let handle: ReturnType<MmoommBrowserUiModule['createMmoommBrowserUi']> | null = null
         let ringoClient: MmoommBrowserRingoClient | null = null
@@ -635,7 +624,6 @@ export function PlayCanvasApplicationHost({
             !sceneProjection.sceneAvailable ||
             (requiresMmoommUi && !browserUiQuery.data)
         ) {
-            setRuntimeReady(false)
             setController(null)
             if (requiresMmoommUi && !selectedManifest?.browserUi && !manifestQuery.isLoading) {
                 setRuntimeError(
@@ -694,7 +682,6 @@ export function PlayCanvasApplicationHost({
                 diagnostics: { runtimeModuleExecuted: 'not_required', runtimeModuleCodename: null },
                 onReady: () => {
                     if (!disposed) {
-                        setRuntimeReady(true)
                         setRuntimeError(null)
                     }
                 },
@@ -721,7 +708,6 @@ export function PlayCanvasApplicationHost({
                                   defaultValue: 'The 3D application could not be loaded.'
                               })
                     setRuntimeError(message)
-                    setRuntimeReady(false)
                     if (phase === 'contextLost' || phase === 'webglUnavailable') setController(null)
                 }
             })
@@ -743,7 +729,6 @@ export function PlayCanvasApplicationHost({
             detachInteractions()
             controllerRef.current = null
             setController(null)
-            setRuntimeReady(false)
             host?.destroy()
         }
     }, [
@@ -760,20 +745,6 @@ export function PlayCanvasApplicationHost({
         runtimeManifest.widgetId,
         slotsReady
     ])
-
-    const status = resolveRuntimeStatus(
-        manifestQuery.isLoading || productAdapterQuery.isLoading,
-        manifest,
-        productAdapterQuery.data,
-        requiresMmoommUi && browserUiQuery.isLoading,
-        runtimeError,
-        runtimeReady,
-        t
-    )
-
-    useEffect(() => {
-        if (slotsRef.current) slotsRef.current.status.textContent = status
-    }, [status, slotsReady])
 
     useEffect(() => {
         if (manifestQuery.isError || productAdapterQuery.isError) {
@@ -798,6 +769,12 @@ export function PlayCanvasApplicationHost({
     }, [manifest, manifestQuery.isSuccess, t])
 
     useEffect(() => {
+        if (manifestQuery.isSuccess && manifest && !manifest.browserAdapter) {
+            setRuntimeError(t('playcanvasApplication.runtimeUnavailable', { defaultValue: 'The trusted 3D runtime is unavailable.' }))
+        }
+    }, [manifest, manifestQuery.isSuccess, t])
+
+    useEffect(() => {
         const slots = slotsRef.current
         if (!slots) return
         slots.canvas.setAttribute('aria-label', labels.canvas)
@@ -808,5 +785,26 @@ export function PlayCanvasApplicationHost({
         controllerRef.current = controller
     }, [controller])
 
-    return <PlayCanvasApplicationSurface labels={labels} onMount={onMount} />
+    const runtimeErrorToast = runtimeError ? (
+        <div className='playcanvasApplicationRuntime__toast' role='alert' data-playcanvas-runtime-error>
+            <span>{runtimeError}</span>
+            <button
+                type='button'
+                aria-label={t('playcanvasApplication.dismissRuntimeMessage')}
+                title={t('playcanvasApplication.dismissRuntimeMessage')}
+                onClick={() => setRuntimeError(null)}
+            >
+                <span aria-hidden='true'>×</span>
+            </button>
+        </div>
+    ) : null
+
+    return (
+        <>
+            <PlayCanvasApplicationSurface labels={labels} onMount={onMount} />
+            {runtimeErrorToast && slotsReady && slotsRef.current
+                ? createPortal(runtimeErrorToast, slotsRef.current.root)
+                : runtimeErrorToast}
+        </>
+    )
 }

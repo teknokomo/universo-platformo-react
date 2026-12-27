@@ -59,7 +59,11 @@ jest.mock('@universo-react/database', () => ({
 import { ensureAuth } from '../../middlewares/ensureAuth'
 import { createRlsExecutor } from '@universo-react/database'
 import { applyRlsContext } from '../../utils/rlsContext'
-import { createEnsureAuthWithRls, type RequestWithDbContext } from '../../middlewares/ensureAuthWithRls'
+import {
+    createEnsureAuthWithRls,
+    waitForRlsRequestTransactionCleanup,
+    type RequestWithDbContext
+} from '../../middlewares/ensureAuthWithRls'
 
 const mockedEnsureAuth = ensureAuth as jest.MockedFunction<typeof ensureAuth>
 const mockedCreateRlsExecutor = createRlsExecutor as jest.MockedFunction<typeof createRlsExecutor>
@@ -1400,6 +1404,11 @@ describe('createEnsureAuthWithRls', () => {
         expect(executorOptions?.runWithConnectionLease).toEqual(expect.any(Function))
         rawCalls.length = 0
 
+        let cleanupCompleted = false
+        const requestCleanup = waitForRlsRequestTransactionCleanup(res).then(() => {
+            cleanupCompleted = true
+        })
+
         let resolveTransaction!: () => void
         let markTransactionStarted!: () => void
         const transactionStarted = new Promise<void>((resolve) => {
@@ -1417,6 +1426,8 @@ describe('createEnsureAuthWithRls', () => {
         await transactionStarted
 
         await res.emit('close')
+        await Promise.resolve()
+        expect(cleanupCompleted).toBe(false)
         expect(rawCalls).toContain('SAVEPOINT rls_sp_2')
         expect(rawCalls).not.toContain('ROLLBACK')
         expect(releaseConnection).not.toHaveBeenCalled()
@@ -1431,7 +1442,7 @@ describe('createEnsureAuthWithRls', () => {
         expect(releaseConnection).toHaveBeenCalledTimes(1)
         expect(req.dbContext).toBeDefined()
         completeConnectionRelease()
-        await new Promise<void>((resolve) => setImmediate(resolve))
+        await requestCleanup
         expect(req.dbContext).toBeUndefined()
         expect(executorOptions?.isConnectionUnavailable?.()).toBe(true)
     })

@@ -181,7 +181,11 @@ export function createApplicationsController(getDbExecutor: () => DbExecutor) {
         const hasGlobalApplicationsReadAccess = await hasSubjectPermission(ds, userId, 'applications', 'read')
         const hasGlobalApplicationsAdminAccess = isSuperuser ? true : await hasGlobalApplicationAdminAccess(ds, userId)
         const escapedSearch = search ? escapeLikeWildcards(search) : undefined
-        const { items: applications, total } = await listApplications(
+        const {
+            items: applications,
+            total,
+            configurationOnlyTotal
+        } = await listApplications(
             {
                 query: <TRow = unknown>(sql: string, parameters?: unknown[]) => query<TRow>(req, sql, parameters ?? [])
             },
@@ -232,7 +236,7 @@ export function createApplicationsController(getDbExecutor: () => DbExecutor) {
             }
         })
 
-        return res.json({ items: result, total, limit, offset })
+        return res.json({ items: result, total, limit, offset, meta: { configurationOnlyTotal } })
     }
 
     // ============ GET SINGLE APPLICATION ============

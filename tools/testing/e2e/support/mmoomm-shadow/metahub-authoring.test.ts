@@ -117,9 +117,22 @@ type FakePage = FakeLocator & {
     locator: (selector: string) => FakeLocator
 }
 
-const createLocator = (label: string, calls: LocatorCall[], locale: string): FakeLocator => {
+type RequiredSwitchBehavior = {
+    checked: boolean
+    failedActionsWithoutStateChange: number
+}
+
+const createLocator = (label: string, calls: LocatorCall[], locale: string, requiredSwitch: RequiredSwitchBehavior): FakeLocator => {
     const locator: FakeLocator = {
-        check: async () => calls.push({ action: 'check', locator: label }),
+        check: async () => {
+            calls.push({ action: 'check', locator: label })
+            if (!label.startsWith('switch:')) return
+            if (requiredSwitch.failedActionsWithoutStateChange > 0) {
+                requiredSwitch.failedActionsWithoutStateChange -= 1
+                throw new Error('The switch state did not change')
+            }
+            requiredSwitch.checked = true
+        },
         click: async () => calls.push({ action: 'click', locator: label }),
         fill: async (value) => calls.push({ action: 'fill', locator: label, value }),
         first: () => locator,
@@ -130,30 +143,37 @@ const createLocator = (label: string, calls: LocatorCall[], locale: string): Fak
         },
         getByLabel: (name) => {
             calls.push({ action: 'locate-label', locator: name })
-            return createLocator(`label:${name}`, calls, locale)
+            return createLocator(`label:${name}`, calls, locale, requiredSwitch)
         },
         getByRole: (role, options) => {
             calls.push({ action: 'locate-role', locator: `${role}:${options?.name ?? ''}` })
-            return createLocator(`${role}:${options?.name ?? ''}`, calls, locale)
+            return createLocator(`${role}:${options?.name ?? ''}`, calls, locale, requiredSwitch)
         },
-        getByTestId: (name) => createLocator(`testid:${name}`, calls, locale),
+        getByTestId: (name) => createLocator(`testid:${name}`, calls, locale, requiredSwitch),
         getByText: (text) => {
             calls.push({ action: 'locate-text', locator: text })
-            return createLocator(`text:${text}`, calls, locale)
+            return createLocator(`text:${text}`, calls, locale, requiredSwitch)
         },
-        isChecked: async () => true,
+        isChecked: async () => (label.startsWith('switch:') ? requiredSwitch.checked : true),
         isEnabled: async () => true,
-        uncheck: async () => calls.push({ action: 'uncheck', locator: label })
+        uncheck: async () => {
+            calls.push({ action: 'uncheck', locator: label })
+            if (label.startsWith('switch:')) requiredSwitch.checked = false
+        }
     }
     return locator
 }
 
-const createPage = (locale: string, calls: LocatorCall[]): Page => {
-    const page = createLocator('page', calls, locale) as FakePage
+const createPage = (
+    locale: string,
+    calls: LocatorCall[],
+    requiredSwitch: RequiredSwitchBehavior = { checked: true, failedActionsWithoutStateChange: 0 }
+): Page => {
+    const page = createLocator('page', calls, locale, requiredSwitch) as FakePage
     page.goto = async (url) => {
         calls.push({ action: 'goto', locator: url })
     }
-    page.locator = (selector) => createLocator(selector, calls, locale)
+    page.locator = (selector) => createLocator(selector, calls, locale, requiredSwitch)
     return page as unknown as Page
 }
 
@@ -220,4 +240,19 @@ describe('MMOOMM component browser authoring', () => {
             expect(calls).toContainEqual({ action: 'fill', locator: `label:${labels.stringMaxLength}`, value: '' })
         }
     )
+
+    it('retries a required switch after the first UI action leaves its state unchanged', async () => {
+        const calls: LocatorCall[] = []
+        const page = createPage('en', calls, { checked: false, failedActionsWithoutStateChange: 1 })
+        vi.mocked(mocks.apiGet).mockResolvedValue({ ok: true, json: async () => ({ items: [{ codename: 'RequestFingerprint' }] }) })
+
+        await createObjectComponentsThroughBrowser(page, {} as ApiContext, 'metahub-id', 'object-id', [
+            { codename: 'RequestFingerprint', dataType: 'STRING', required: true }
+        ])
+
+        expect(
+            calls.filter((call) => call.action === 'check' && call.locator === 'switch:Required'),
+            'the helper retries only while the switch remains in the wrong state'
+        ).toHaveLength(2)
+    })
 })

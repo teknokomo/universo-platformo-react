@@ -1,10 +1,13 @@
-import { getPoolExecutor } from '@universo-react/database'
+import { getPoolExecutor, resolvePoolMaxFromEnvironment } from '@universo-react/database'
 import { withAdvisoryLock, type DbExecutor } from '@universo-react/utils/database'
 import { registeredSystemAppDefinitions } from '@universo-react/migrations-platform'
 import logger from '../utils/logger'
 
 const STARTUP_RESET_LOCK_KEY = 'universo:startup:full-database-reset'
 const STARTUP_RESET_LOCK_TIMEOUT_MS = 30_000
+const STARTUP_RESET_MARKER_TABLE = 'universo_startup_reset_in_progress'
+const STARTUP_RESET_MARKER_RELATION = `public.${STARTUP_RESET_MARKER_TABLE}`
+const STARTUP_DATABASE_INITIALIZATION_MIN_POOL_MAX = 3
 
 const INFRASTRUCTURE_SCHEMAS = new Set(['public'])
 const DYNAMIC_SCHEMA_PATTERN = /^(app|mhb)_[a-z0-9_]+$/
@@ -153,8 +156,7 @@ function buildSchemaDropOrder(
 
 interface SchemaDropResult {
     schemaName: string
-    status: 'dropped' | 'failed'
-    message?: string
+    status: 'dropped'
 }
 
 async function dropProjectSchemas(db: DbExecutor, ownedSchemas: string[], fixedProjectSchemas: string[]): Promise<SchemaDropResult[]> {
@@ -171,12 +173,13 @@ async function dropProjectSchemas(db: DbExecutor, ownedSchemas: string[], fixedP
 
         try {
             await db.query(`DROP SCHEMA IF EXISTS ${quoteIdentifier(schemaName)} CASCADE`)
-            results.push({ schemaName, status: 'dropped' })
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error)
-            results.push({ schemaName, status: 'failed', message })
             logger.error(`[startup-reset]: Failed to drop schema ${schemaName}`, { error: message })
+            throw error
         }
+
+        results.push({ schemaName, status: 'dropped' })
     }
 
     return results
@@ -187,8 +190,7 @@ async function dropProjectSchemas(db: DbExecutor, ownedSchemas: string[], fixedP
 interface AuthUserDeleteResult {
     userId: string
     email: string
-    status: 'deleted' | 'failed'
-    message?: string
+    status: 'deleted'
 }
 
 async function deleteAllAuthUsers(db: DbExecutor, authUsers: { id: string; email: string }[]): Promise<AuthUserDeleteResult[]> {
@@ -205,8 +207,7 @@ async function deleteAllAuthUsers(db: DbExecutor, authUsers: { id: string; email
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         logger.error('[startup-reset]: Failed to delete auth users via SQL', { error: message })
-
-        return authUsers.map((user) => ({ userId: user.id, email: user.email, status: 'failed' as const, message }))
+        throw error
     }
 }
 
@@ -214,6 +215,17 @@ async function deleteAllAuthUsers(db: DbExecutor, authUsers: { id: string; email
 
 function hasProjectOwnedResidue(state: DatabaseStateSnapshot): boolean {
     return state.ownedSchemas.length > 0 || state.authUsers.length > 0
+}
+
+async function assertNoInterruptedStartupReset(db: DbExecutor): Promise<void> {
+    const rows = await db.query<{ marker_exists: boolean }>('SELECT to_regclass($1) IS NOT NULL AS marker_exists', [
+        STARTUP_RESET_MARKER_RELATION
+    ])
+    if (rows[0]?.marker_exists === true) {
+        throw new Error(
+            'A previous full database reset did not complete. Rerun the explicit full-reset startup command before serving requests.'
+        )
+    }
 }
 
 // --- Report ---
@@ -240,13 +252,34 @@ export interface StartupResetOptions {
 // --- Main entry point ---
 
 export async function executeStartupFullReset(
-    options?: StartupResetOptions
+    options?: StartupResetOptions,
+    initializeDatabase?: () => Promise<void>
 ): Promise<StartupResetReport | { enabled: false; status: 'disabled' }> {
     const envEnabled = parseEnvBoolean(process.env.FULL_DATABASE_RESET, false)
     const shouldExecute = options?.force === true || envEnabled
+    const poolExecutor = getPoolExecutor()
+
+    if (
+        initializeDatabase &&
+        resolvePoolMaxFromEnvironment(process.env.DATABASE_POOL_MAX, process.env.FULL_DATABASE_RESET, process.env._FORCE_DATABASE_RESET) <
+            STARTUP_DATABASE_INITIALIZATION_MIN_POOL_MAX
+    ) {
+        throw new Error(
+            `DATABASE_POOL_MAX must be at least ${STARTUP_DATABASE_INITIALIZATION_MIN_POOL_MAX} for startup database initialization.`
+        )
+    }
 
     if (!shouldExecute) {
-        return { enabled: false, status: 'disabled' }
+        return withAdvisoryLock(
+            poolExecutor,
+            STARTUP_RESET_LOCK_KEY,
+            async (lockExecutor) => {
+                await assertNoInterruptedStartupReset(lockExecutor)
+                await initializeDatabase?.()
+                return { enabled: false, status: 'disabled' }
+            },
+            { timeoutMs: STARTUP_RESET_LOCK_TIMEOUT_MS }
+        )
     }
 
     // Production guard is NEVER bypassed, even with force=true
@@ -257,20 +290,25 @@ export async function executeStartupFullReset(
     const fixedProjectSchemas = loadFixedProjectSchemaNames()
 
     return withAdvisoryLock(
-        getPoolExecutor(),
+        poolExecutor,
         STARTUP_RESET_LOCK_KEY,
-        async (tx) => {
-            await tx.query('CREATE SCHEMA IF NOT EXISTS public')
+        async () => {
+            // Keep the advisory-lock transaction pinned while every reset query uses the pool executor.
+            // PostgreSQL retains relation locks until transaction end; issuing all schema drops through
+            // the lock transaction would accumulate locks across the entire suite and exhaust the lock table.
+            // Each pool query autocommits independently, releasing its DDL locks before the next schema.
+            await poolExecutor.query('CREATE SCHEMA IF NOT EXISTS public')
+            await poolExecutor.query(`CREATE TABLE IF NOT EXISTS ${STARTUP_RESET_MARKER_RELATION} (id SMALLINT PRIMARY KEY CHECK (id = 1))`)
 
-            const beforeState = await inspectDatabaseState(tx, fixedProjectSchemas)
+            const beforeState = await inspectDatabaseState(poolExecutor, fixedProjectSchemas)
 
-            const dropResults = await dropProjectSchemas(tx, beforeState.ownedSchemas, fixedProjectSchemas)
+            const dropResults = await dropProjectSchemas(poolExecutor, beforeState.ownedSchemas, fixedProjectSchemas)
 
-            const deleteResults = await deleteAllAuthUsers(tx, beforeState.authUsers)
+            const deleteResults = await deleteAllAuthUsers(poolExecutor, beforeState.authUsers)
 
-            await tx.query('CREATE SCHEMA IF NOT EXISTS public')
+            await poolExecutor.query('CREATE SCHEMA IF NOT EXISTS public')
 
-            const afterState = await inspectDatabaseState(tx, fixedProjectSchemas)
+            const afterState = await inspectDatabaseState(poolExecutor, fixedProjectSchemas)
 
             if (hasProjectOwnedResidue(afterState)) {
                 throw new Error(
@@ -278,6 +316,8 @@ export async function executeStartupFullReset(
                         `auth users=${afterState.authUsers.length}`
                 )
             }
+
+            await poolExecutor.query(`DROP TABLE IF EXISTS ${STARTUP_RESET_MARKER_RELATION}`)
 
             const report: StartupResetReport = {
                 enabled: true,
@@ -292,6 +332,8 @@ export async function executeStartupFullReset(
                 droppedSchemas: dropResults.length,
                 deletedAuthUsers: deleteResults.length
             })
+
+            await initializeDatabase?.()
 
             return report
         },

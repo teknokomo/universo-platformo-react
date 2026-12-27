@@ -11,6 +11,7 @@ import {
     disposeApiContext,
     getAssignableRoles,
     getApplicationLayout,
+    getMetahub,
     getCurrentUser,
     listApplicationLayouts,
     fetchCsrfToken,
@@ -18,31 +19,28 @@ import {
 } from '../../support/backend/api-session.mjs'
 import { createBootstrapApiContext, disposeBootstrapApiContext } from '../../support/backend/bootstrap.mjs'
 import { withE2eDatabaseClient } from '../../support/backend/e2eDatabase.mjs'
-import { recordCreatedGlobalUser } from '../../support/backend/run-manifest.mjs'
+import { recordCreatedApplication, recordCreatedGlobalUser } from '../../support/backend/run-manifest.mjs'
 import { applyBrowserPreferences } from '../../support/browser/preferences'
 import { createLoggedInBrowserContext, loginThroughUi } from '../../support/browser/auth'
-import { expectNoPageHorizontalOverflow } from '../../support/browser/runtimeUx'
+import { expectNoPageHorizontalOverflow, expectNoTechnicalLeakage } from '../../support/browser/runtimeUx'
 import { createRingoAttachmentFixture, saveAndHashRingoAttachmentDownload } from '../../support/ringoAttachmentProof'
 import { loadSuiteRunArchiveArtifact, writeSuiteRunArtifactFile } from '../../support/mmoomm-mvp-plus-suite/artifacts'
 import { loadMmoommMvpPlusSuiteCatalog } from '../../support/mmoomm-mvp-plus-suite/productCatalog'
 import { apiGet } from '../../support/mmoomm-app-export/shared'
 import { expectEconomyArrivalViaApi, fetchEconomySummaryViaApi, tradeViaApi } from '../../support/mmoommEconomyProof'
 import {
+    expectMiningAsteroidVisibleInCurrentView,
     expectMiningBeltVisible,
     fetchMiningStateViaApi,
     fireViaUi,
+    flyMiningShipBySingleCanvasDoubleClick,
     flyMiningShipToPoint,
     getMiningCanvas,
     getMiningRuntimeControls,
-    selectAsteroidViaClick
+    selectAsteroidAtVisiblePoint
 } from '../../support/mmoommMiningProof'
 import { expectMmoommCanvasPainted, expectMmoommRuntimeNoTechnicalLeakage } from '../../support/mmoommRuntimeProof.canvas'
-import {
-    ensureMmoommShipControlLease,
-    expectMmoommShipControlLeaseActive,
-    expectMmoommShipControlLeaseRevoked,
-    releaseMmoommShipControlLease
-} from '../../support/mmoommRuntimeProof'
+import { expectMmoommShipControlLeaseActive, releaseMmoommShipControlLease } from '../../support/mmoommRuntimeProof'
 import { executeMmoommRuntimeCommand, type MmoommRuntimeCommandApiSession } from '../../support/mmoommRuntimeCommandProof'
 import { runMmoommMarketOrderAcceptance } from '../../support/mmoommMarketOrderProof'
 import { completeMmoommFirstFlight } from '../../support/mmoommFirstFlight'
@@ -529,13 +527,21 @@ const verifyNormalApplicationList = async (
         name: { en: string; ru: string }
     }[]
 ): Promise<void> => {
-    const response = await apiGet(api, '/api/v1/applications?limit=100&offset=0&sortBy=name&sortOrder=asc')
+    const response = await apiGet(api, '/api/v1/applications?limit=100&offset=0&sortBy=name&sortOrder=asc&showAll=false')
     expect(response.ok).toBe(true)
     const payload = (await response.json()) as {
         items?: Array<{ id?: unknown; name?: VersionedLocalizedContent<string> | null }>
         total?: unknown
+        meta?: { configurationOnlyTotal?: unknown }
     }
-    expect(payload.total).toBe(expectedApplications.length)
+    const listedApplicationSummary = (payload.items ?? []).map((item) => ({
+        id: item.id,
+        name: resolveLocalizedContent(item.name, 'en')
+    }))
+    expect(payload.total, `Normal catalogue request returned unexpected applications: ${JSON.stringify(listedApplicationSummary)}`).toBe(
+        expectedApplications.length
+    )
+    expect(payload.meta?.configurationOnlyTotal).toBe(22)
     expect(payload.items).toHaveLength(expectedApplications.length)
     const expectedById = new Map(expectedApplications.map((application) => [application.targetApplicationId, application]))
     for (const item of payload.items ?? []) {
@@ -624,6 +630,8 @@ test('@generator imports the product ZIP into a separately reset clean target', 
     })
     expect(source.evidence.applications).toHaveLength(product.catalog.applications.length)
     expect(source.evidence.sourceMetahubs).toHaveLength(product.catalog.sources.length)
+    expect(product.catalog.applications, 'The accepted user-test suite contains 24 archived applications').toHaveLength(24)
+    expect(product.catalog.sources, 'The accepted user-test suite restores all 24 metahubs').toHaveLength(24)
     expect(source.evidence.applications.map(({ key }) => key)).toContain('mmoomm-full-window')
     expect(source.evidence.applications.map(({ key }) => key)).toContain('ringo-standalone')
     const mmoommRole = product.catalog.applications.find(({ key }) => key === 'mmoomm-full-window')
@@ -710,10 +718,7 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         return {
             key,
             sourceApplicationId: applicationId,
-            name: {
-                en: key === 'mmoomm-full-window' ? expectedMmoommSourceDisplayName.en : `E2E ${suiteRunId} ${role.name.en}`,
-                ru: key === 'mmoomm-full-window' ? expectedMmoommSourceDisplayName.ru : `E2E ${suiteRunId} ${role.name.ru}`
-            }
+            name: key === 'mmoomm-full-window' ? expectedMmoommSourceDisplayName : role.name
         }
     })
     try {
@@ -782,11 +787,16 @@ test('@generator imports the product ZIP into a separately reset clean target', 
             ) {
                 throw new Error('Suite archive inspection lost a localized application display name')
             }
+            expect(`${expected.en} ${expected.ru}`, 'Archived application names must be product-facing').not.toMatch(
+                /\bE2E\b|mmoomm-(?:critical|user-acceptance)-/iu
+            )
             expectedInspectionById.delete(sourceApplicationId)
         }
         expect(expectedInspectionById.size).toBe(0)
-        await expect(page.getByText(new RegExp(`${product.catalog.applications.length} applications`))).toBeVisible({ timeout: 120_000 })
-        await expect(page.getByText(new RegExp(`${product.catalog.sources.length} metahubs`))).toBeVisible()
+        await expect(
+            page.getByText(`Archived applications: 24 (2 launchable, 22 configuration-only) · 24 metahubs · 48 files`, { exact: true })
+        ).toBeVisible({ timeout: 120_000 })
+        await expect(page.getByText('Files (48)', { exact: true })).toBeVisible()
         await expect(page.getByText(expectedMmoommDisplayName, { exact: false })).toBeVisible()
 
         const previewResponsePromise = page.waitForResponse(
@@ -811,6 +821,11 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         const previewSummary = requireRecord(previewResult.summary, 'Suite archive preview summary')
         expect(previewResult.status).toBe('ready')
         expect(previewResult.blockers).toEqual([])
+        const runtimeApplications = requireNumber(previewSummary.runtimeApplications, 'Launchable application count')
+        const configurationApplications = requireNumber(previewSummary.configurationApplications, 'Configuration application count')
+        expect(runtimeApplications + configurationApplications).toBe(product.catalog.applications.length)
+        expect(runtimeApplications).toBe(2)
+        expect(configurationApplications).toBe(product.catalog.applications.length - runtimeApplications)
         const dataTransferSummary = requireRecord(previewSummary.dataTransfer, 'Selected data import preview')
         expect(dataTransferSummary).toMatchObject({ applications: 24, datasets: 1, files: 1, records: 1 })
         expect(requireRecordArray(dataTransferSummary.recordCategories, 'Preview data categories')).toEqual([
@@ -821,9 +836,12 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         const selectedDisplayName = previewSummary.selectedApplicationDisplayName as VersionedLocalizedContent<string> | undefined
         expect(resolveLocalizedContent(selectedDisplayName, 'en')).toBe(expectedMmoommDisplayName)
         expect(resolveLocalizedContent(selectedDisplayName, 'ru')).toBe(expectedMmoommSourceDisplayName.ru)
-        await expect(page.getByText(/preview covers all .* archived applications .* applied together as one suite/i)).toBeVisible({
-            timeout: 120_000
-        })
+        await expect(
+            page.getByText(
+                `The preview covers ${product.catalog.applications.length} archived applications (${runtimeApplications} launchable, ${configurationApplications} configuration-only) and ${product.catalog.sources.length} metahubs. They will be applied together as one suite.`,
+                { exact: true }
+            )
+        ).toBeVisible({ timeout: 120_000 })
         await expect(page.getByText(new RegExp(`${product.catalog.applications.length} applications,`))).toBeVisible()
         await expect(page.getByText(new RegExp(`${product.catalog.sources.length} metahubs,`))).toBeVisible()
         await expect(page.getByText(/Ringo provider links: 1/)).toBeVisible()
@@ -869,7 +887,7 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         expect(importStatus, `Suite apply failed: ${JSON.stringify(importFailureSummary)}`).toBe(200)
         const importSuccess = page.getByRole('status').filter({
             hasText: new RegExp(
-                `Imported ${product.catalog.applications.length} applications and restored ${product.catalog.sources.length} metahubs as a suite\\.`
+                `Imported ${product.catalog.applications.length} archived applications \\(${runtimeApplications} launchable, ${configurationApplications} configuration-only\\) and restored ${product.catalog.sources.length} metahubs as a suite\\.`
             )
         })
         await expect(importSuccess).toBeVisible({ timeout: 1_200_000 })
@@ -884,6 +902,9 @@ test('@generator imports the product ZIP into a separately reset clean target', 
             'Suite archive import response'
         )
         const importedApplicationIds = loadImportedApplicationIdsBySourceId(importResult, expectedImportedApplications)
+        for (const targetApplicationId of importedApplicationIds.values()) {
+            await recordCreatedApplication({ id: targetApplicationId })
+        }
         const expectedRuntimeApplications = expectedImportedApplications
             .filter(({ key }) => key === 'mmoomm-full-window' || key === 'ringo-standalone')
             .map(({ sourceApplicationId, name }) => {
@@ -894,21 +915,96 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         expect(expectedRuntimeApplications).toHaveLength(2)
         await verifyNormalApplicationList(api, expectedRuntimeApplications)
 
+        const catalogueViewports = [
+            { name: 'large desktop', width: 1920, height: 1080 },
+            { name: 'desktop', width: 1440, height: 960 },
+            { name: 'tablet', width: 768, height: 1024 },
+            { name: 'mobile', width: 390, height: 844 }
+        ] as const
+        for (const viewport of catalogueViewports) {
+            await page.setViewportSize({ width: viewport.width, height: viewport.height })
+            await page.goto('/applications')
+            const applicationCards = page.locator('a[href^="/a/"]')
+            await expect(applicationCards, `${viewport.name}: only launchable runtime applications appear as cards`).toHaveCount(2, {
+                timeout: 120_000
+            })
+            await expect(page.getByTestId('suite-configuration-applications-hint')).toHaveCount(0)
+            await expectNoTechnicalLeakage(page.locator('main'), {
+                label: `Installed application cards at ${viewport.name}`,
+                checkUuidSubstrings: true,
+                forbiddenVisibleTextPatterns: [/\bE2E\b/iu, /mmoomm-(?:critical|user-acceptance)-/iu]
+            })
+            for (const application of expectedRuntimeApplications) {
+                await expect(page.getByText(application.name.en, { exact: true })).toBeVisible()
+            }
+            await expectNoPageHorizontalOverflow(page, `Installed applications at ${viewport.name}`)
+
+            await page.goto('/metahubs')
+            const metahubPageSize = page.getByRole('combobox', { name: 'Rows per page' })
+            await expect(metahubPageSize).toBeVisible({ timeout: 120_000 })
+            await metahubPageSize.click()
+            await page.getByRole('option', { name: '50' }).click()
+            const metahubCards = page.locator('a[href^="/metahub/"]')
+            await expect(metahubCards, `${viewport.name}: all restored metahubs remain visible`).toHaveCount(24, {
+                timeout: 120_000
+            })
+            await expectNoTechnicalLeakage(page.locator('main'), {
+                label: `Restored metahub cards at ${viewport.name}`,
+                checkUuidSubstrings: true,
+                forbiddenVisibleTextPatterns: [/\bE2E\b/iu, /mmoomm-(?:critical|user-acceptance)-/iu]
+            })
+            for (const sourceMetahub of product.catalog.sources) {
+                await expect(page.getByText(sourceMetahub.name.en, { exact: true })).toBeVisible()
+            }
+            await expectNoPageHorizontalOverflow(page, `Restored metahubs at ${viewport.name}`)
+        }
+        await page.setViewportSize({ width: 1440, height: 960 })
+
         await page.goto('/applications')
+        const applicationCards = page.locator('a[href^="/a/"]')
         await page.getByPlaceholder('Search applications...').fill(expectedMmoommDisplayName)
         await expect(page.getByText(expectedMmoommDisplayName, { exact: true })).toBeVisible({ timeout: 120_000 })
+        await expect(applicationCards, 'English application search must reduce the catalogue to its matching runtime').toHaveCount(1)
         await expectNoPageHorizontalOverflow(page)
         const expectedMmoommDisplayNameRu = expectedMmoommSourceDisplayName.ru
         await page.getByRole('button', { name: 'Language' }).click()
         await page.getByRole('menuitem', { name: 'Russian' }).click()
         const russianApplicationSearch = page.getByPlaceholder('Поиск приложений...')
         await expect(russianApplicationSearch).toBeVisible({ timeout: 120_000 })
+        await russianApplicationSearch.fill('')
+        await expect(page.locator('a[href^="/a/"]'), 'The unfiltered Russian catalogue must show both launchable applications').toHaveCount(
+            2,
+            {
+                timeout: 120_000
+            }
+        )
+        await expect(page.getByTestId('suite-configuration-applications-hint')).toHaveCount(0)
         await russianApplicationSearch.fill(expectedMmoommDisplayNameRu)
         await expect(page.getByText(expectedMmoommDisplayNameRu, { exact: true })).toBeVisible({ timeout: 120_000 })
+        await expect(applicationCards, 'Russian application search must reduce the catalogue to its matching runtime').toHaveCount(1)
         await expectNoPageHorizontalOverflow(page)
+
+        await page.goto('/metahubs')
+        await page.getByRole('button', { name: 'Language' }).click()
+        await page.getByRole('menuitem', { name: 'Russian' }).click()
+        await expect(page.getByPlaceholder('Поиск метахабов...')).toBeVisible({ timeout: 120_000 })
+        const russianMetahubPageSize = page.getByRole('combobox', { name: /Строк на странице/u })
+        await expect(russianMetahubPageSize).toBeVisible({ timeout: 120_000 })
+        await russianMetahubPageSize.click()
+        await page.getByRole('option', { name: '50' }).click()
+        const russianMetahubCards = page.locator('a[href^="/metahub/"]')
+        await expect(russianMetahubCards, 'The normal Russian Metahubs page must show all 24 restored metahubs').toHaveCount(24, {
+            timeout: 120_000
+        })
+        for (const sourceMetahub of product.catalog.sources) {
+            await expect(page.getByText(sourceMetahub.name.ru, { exact: true })).toBeVisible()
+        }
+        await expectNoPageHorizontalOverflow(page, 'Restored metahubs in Russian')
 
         await page.getByRole('button', { name: 'Язык' }).click()
         await page.getByRole('menuitem', { name: 'Английский' }).click()
+        await expect(page.getByPlaceholder('Search metahubs...')).toBeVisible({ timeout: 120_000 })
+        await page.goto('/applications')
         await expect(page.getByPlaceholder('Search applications...')).toBeVisible({ timeout: 120_000 })
         await page.goto('/applications/suite-archive-import')
         await expect(page.getByRole('heading', { name: 'Import a clean application suite' })).toBeVisible()
@@ -975,6 +1071,15 @@ test('@generator imports the product ZIP into a separately reset clean target', 
             expect(metahubSourceMappings.publicationIds?.[sourceMetahub.publicationId]).toBe(restored.publicationId)
             expect(restored.metahubId).not.toBe(sourceMetahub.metahubId)
             expect(restored.publicationId).not.toBe(sourceMetahub.publicationId)
+
+            const expectedSource = product.catalog.sources.find(({ key }) => key === sourceMetahub.key)
+            if (!expectedSource) throw new Error(`Product catalog is missing imported metahub name for ${sourceMetahub.key}`)
+            expect(`${expectedSource.name.en} ${expectedSource.name.ru}`, 'Archived metahub names must be product-facing').not.toMatch(
+                /\bE2E\b|mmoomm-(?:critical|user-acceptance)-/iu
+            )
+            const importedMetahub = await getMetahub(api, restored.metahubId)
+            expect(resolveLocalizedContent(importedMetahub.name, 'en')).toBe(expectedSource.name.en)
+            expect(resolveLocalizedContent(importedMetahub.name, 'ru')).toBe(expectedSource.name.ru)
         }
         expect(source.evidence.sourceMetahubLinks).toHaveLength(25)
         expect(source.evidence.sourceLinks).toHaveLength(1)
@@ -1074,9 +1179,32 @@ test('@generator imports the product ZIP into a separately reset clean target', 
             contentType: 'image/png'
         })
 
+        let integritySnapshotRequestCount = 0
+        let integritySnapshotRecoveryEnabled = false
+        const integrityCommandPath = `/api/v1/applications/${importedMmoommId}/runtime/mmoomm/commands`
+        await page.route('**/api/v1/applications/**/runtime/mmoomm/commands**', async (route) => {
+            const request = route.request()
+            if (request.method() === 'POST' && new URL(request.url()).pathname === integrityCommandPath) {
+                const body = request.postDataJSON() as { commandName?: unknown } | null
+                if (body?.commandName === 'mmoomm.ship-integrity.snapshot') {
+                    integritySnapshotRequestCount += 1
+                    if (!integritySnapshotRecoveryEnabled) {
+                        await route.fulfill({
+                            status: 503,
+                            contentType: 'application/json',
+                            body: JSON.stringify({ error: { code: 'SERVICE_UNAVAILABLE', message: 'Temporary test failure' } })
+                        })
+                        return
+                    }
+                }
+            }
+            await route.continue()
+        })
         await page.goto(`/a/${importedMmoommId}?locale=en&themeVariant=dark`)
         const runtime = page.locator('[data-playcanvas-runtime]')
         const canvas = runtime.locator('canvas')
+        const viewport = runtime.locator('[data-slot="viewport"]')
+        const overlay = runtime.locator('[data-slot="overlay"]')
         const gameUi = page.locator('[data-product-ui="mmoomm"] .mmoomm-browser-ui')
         const configureMmoommPreferences = async (locale: 'en' | 'ru', theme: 'light' | 'dark'): Promise<void> => {
             const overview = gameUi.locator('[data-mmoomm-window="overview"]')
@@ -1113,8 +1241,131 @@ test('@generator imports the product ZIP into a separately reset clean target', 
             'The imported MMOOMM runtime must not render the retired MUI shell'
         ).toHaveCount(0)
         await expect(canvas).toHaveCount(1)
+        const stage = gameUi.locator('.mmoomm-browser-ui__stage')
+        const navigationRail = gameUi.locator('.mmoomm-browser-ui__rail')
+        const expectFullWindowGeometry = async (label: string): Promise<void> => {
+            await expect
+                .poll(
+                    async () => {
+                        const runtimeBox = await runtime.boundingBox()
+                        const viewportBox = await viewport.boundingBox()
+                        const canvasBox = await canvas.boundingBox()
+                        const overlayBox = await overlay.boundingBox()
+                        const toolbar = runtime.locator('[data-slot="toolbar"]')
+                        const status = runtime.locator('[data-slot="status"]')
+                        const toolbarBox = await toolbar.boundingBox()
+                        const statusBox = await status.boundingBox()
+                        const toolbarVisible = await toolbar.isVisible()
+                        const statusVisible = await status.isVisible()
+                        const returnControl = runtime.locator('.playcanvasApplicationRuntime__return')
+                        const returnControlBox = await returnControl.boundingBox()
+                        const gameUiBox = await gameUi.boundingBox()
+                        const stageBox = await stage.boundingBox()
+                        const navigationRailBox = await navigationRail.boundingBox()
+                        const viewportSize = page.viewportSize()
+                        if (
+                            !runtimeBox ||
+                            !viewportBox ||
+                            !canvasBox ||
+                            !overlayBox ||
+                            !returnControlBox ||
+                            !gameUiBox ||
+                            !stageBox ||
+                            !navigationRailBox ||
+                            !viewportSize
+                        ) {
+                            return { fullBleed: false, productUiSafeArea: false, workspaceReachesEdges: false }
+                        }
+                        const near = (actual: number, expected: number) => Math.abs(actual - expected) <= 2
+                        const coversViewport = (box: NonNullable<typeof runtimeBox>) =>
+                            near(box.x, 0) && near(box.y, 0) && near(box.width, viewportSize.width) && near(box.height, viewportSize.height)
+                        const fullBleed = [runtimeBox, viewportBox, canvasBox, overlayBox].every(coversViewport)
+                        const productUiSafeArea = coversViewport(gameUiBox)
+                        const hostChromeHidden = !toolbarVisible && !statusVisible
+                        const returnControlBackground = await returnControl.evaluate((element) => getComputedStyle(element).backgroundColor)
+                        const returnControlSurface = !['transparent', 'rgba(0, 0, 0, 0)'].includes(returnControlBackground)
+                        const mobileLayout = viewportSize.width <= 672
+                        const workspaceReachesEdges = mobileLayout
+                            ? near(stageBox.x, 0) &&
+                              near(stageBox.y, gameUiBox.y) &&
+                              near(stageBox.width, viewportSize.width) &&
+                              near(stageBox.y + stageBox.height, navigationRailBox.y) &&
+                              near(navigationRailBox.x, 0) &&
+                              near(navigationRailBox.width, viewportSize.width) &&
+                              near(navigationRailBox.y + navigationRailBox.height, gameUiBox.y + gameUiBox.height)
+                            : near(stageBox.y, gameUiBox.y) &&
+                              near(stageBox.height, gameUiBox.height) &&
+                              near(navigationRailBox.x, 0) &&
+                              near(navigationRailBox.y, gameUiBox.y) &&
+                              near(navigationRailBox.height, gameUiBox.height) &&
+                              near(stageBox.x, navigationRailBox.x + navigationRailBox.width) &&
+                              near(stageBox.x + stageBox.width, viewportSize.width)
+                        return {
+                            fullBleed,
+                            productUiSafeArea,
+                            hostChromeHidden,
+                            workspaceReachesEdges,
+                            returnControlSurface,
+                            geometry: {
+                                viewport: viewportSize,
+                                runtime: runtimeBox,
+                                playCanvasViewport: viewportBox,
+                                canvas: canvasBox,
+                                overlay: overlayBox,
+                                toolbar: { visible: toolbarVisible, box: toolbarBox },
+                                status: { visible: statusVisible, box: statusBox },
+                                returnControl: { ...returnControlBox, backgroundColor: returnControlBackground },
+                                productUi: gameUiBox,
+                                stage: stageBox,
+                                navigationRail: navigationRailBox
+                            }
+                        }
+                    },
+                    {
+                        message: `${label}: the canvas and PCUI workspace must fill the viewport with host toolbar and status bar hidden`
+                    }
+                )
+                .toMatchObject({
+                    fullBleed: true,
+                    productUiSafeArea: true,
+                    hostChromeHidden: true,
+                    workspaceReachesEdges: true,
+                    returnControlSurface: true
+                })
+        }
+        const expectWorkspaceWindowWithinViewport = async (window: Locator, label: string): Promise<void> => {
+            await expect
+                .poll(
+                    async () => {
+                        const windowBox = await window.boundingBox()
+                        const railBox = await navigationRail.boundingBox()
+                        const size = page.viewportSize()
+                        if (!windowBox || !railBox || !size) return false
+                        const withinViewport =
+                            windowBox.x >= -2 &&
+                            windowBox.y >= -2 &&
+                            windowBox.x + windowBox.width <= size.width + 2 &&
+                            windowBox.y + windowBox.height <= size.height + 2
+                        const clearsNavigation =
+                            size.width <= 672
+                                ? windowBox.y + windowBox.height <= railBox.y + 2 || windowBox.y >= railBox.y + railBox.height - 2
+                                : windowBox.x >= railBox.x + railBox.width - 2
+                        return withinViewport && clearsNavigation
+                    },
+                    { message: `${label}: the open workspace window must stay inside the viewport and clear navigation` }
+                )
+                .toBe(true)
+        }
+        await expectFullWindowGeometry('Imported MMOOMM desktop runtime')
+        await expect(gameUi.locator('.mmoomm-browser-ui__rail')).toBeVisible()
         await expectMmoommCanvasPainted(page, canvas)
         await expect(gameUi).toBeVisible({ timeout: 180_000 })
+        await expect
+            .poll(() => integritySnapshotRequestCount, {
+                timeout: 60_000,
+                message: 'The imported runtime must request an authoritative ship-integrity snapshot through its browser client'
+            })
+            .toBeGreaterThan(0)
         const importedPreferencesBeforeFirstFlight = await executeRequiredRuntimeCommand(
             api,
             importedMmoommId,
@@ -1126,6 +1377,21 @@ test('@generator imports the product ZIP into a separately reset clean target', 
             settings: { locale: 'ru', theme: 'dark', cameraSensitivity: 145 }
         })
         await expect(gameUi.getByText('Подключено', { exact: true })).toBeVisible({ timeout: 180_000 })
+        const overviewToggle = gameUi.locator('[data-mmoomm-window-toggle="overview"]')
+        if ((await overviewToggle.getAttribute('aria-pressed')) !== 'true') await overviewToggle.click()
+        const firstFlightInstructions = gameUi.locator('[data-onboarding-instructions]')
+        await expect(firstFlightInstructions).toContainText('управление вашим кораблём запрашивается автоматически')
+        await expect(firstFlightInstructions).toContainText('Дважды щёлкните по свободному месту')
+        const overviewBody = gameUi.locator('[data-mmoomm-window="overview"] .mmoomm-browser-ui__window-body')
+        const firstFlightInstructionsBox = await firstFlightInstructions.boundingBox()
+        const overviewBodyBox = await overviewBody.boundingBox()
+        if (!firstFlightInstructionsBox || !overviewBodyBox) {
+            throw new Error('First-flight instructions are not laid out inside the overview window')
+        }
+        expect(firstFlightInstructionsBox.y).toBeGreaterThanOrEqual(overviewBodyBox.y - 1)
+        expect(firstFlightInstructionsBox.y + firstFlightInstructionsBox.height).toBeLessThanOrEqual(
+            overviewBodyBox.y + overviewBodyBox.height + 1
+        )
         const preferenceImportReceiptEvidence = await withE2eDatabaseClient(async (client) => {
             const result = await client.query<{ datasetKey: string; receiptCount: number; targetRecordCount: number }>(
                 `SELECT dataset_key AS "datasetKey",
@@ -1140,7 +1406,14 @@ test('@generator imports the product ZIP into a separately reset clean target', 
             expect(result.rows).toEqual([{ datasetKey: 'mmoomm.pilot-preferences.v1', receiptCount: 1, targetRecordCount: 1 }])
             return result.rows[0]!
         })
-        await completeMmoommFirstFlight(page, 'Imported MMOOMM full-window runtime')
+        const integrityRequestsBeforeFirstFlight = integritySnapshotRequestCount
+        await completeMmoommFirstFlight(page, 'Imported MMOOMM full-window runtime', 'required')
+        await expect
+            .poll(() => integritySnapshotRequestCount, {
+                timeout: 60_000,
+                message: 'Ship assignment must retry the initial unavailable integrity snapshot'
+            })
+            .toBeGreaterThan(integrityRequestsBeforeFirstFlight)
         const importedPreferencesAfterFirstFlight = await executeRequiredRuntimeCommand(
             api,
             importedMmoommId,
@@ -1149,6 +1422,19 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         )
         expect(importedPreferencesAfterFirstFlight.settings).toEqual({ locale: 'ru', theme: 'dark', cameraSensitivity: 145 })
         await configureMmoommPreferences('en', 'dark')
+        await expect(canvas, 'The imported runtime must render both authored Sol/Frontier gate landmarks').toHaveAttribute(
+            'data-jump-gate-landmark-count',
+            '2'
+        )
+        await expect
+            .poll(async () => Number(await canvas.getAttribute('data-mining-asteroid-count')), {
+                timeout: 120_000,
+                message: 'The runtime must render asteroids received from the authoritative mining state'
+            })
+            .toBeGreaterThan(0)
+        const initialMiningState = await fetchMiningStateViaApi(api, importedMmoommId)
+        expect(initialMiningState.status, 'The initial mining belt snapshot must be readable').toBe(200)
+        expect(initialMiningState.payload?.asteroids.some(({ status }) => status === 'Active')).toBe(true)
         await expect(canvas).toHaveAttribute('data-local-ship-id-assigned', 'true', { timeout: 180_000 })
         await expect
             .poll(
@@ -1157,18 +1443,29 @@ test('@generator imports the product ZIP into a separately reset clean target', 
                         const runtimeCanvas = element as HTMLCanvasElement
                         const shipScreenX = Number(runtimeCanvas.dataset.shipScreenX)
                         const shipScreenY = Number(runtimeCanvas.dataset.shipScreenY)
+                        const stationScreenX = Number(runtimeCanvas.dataset.stationScreenX)
+                        const stationScreenY = Number(runtimeCanvas.dataset.stationScreenY)
                         const cameraDistance = Number(runtimeCanvas.dataset.cameraDistance)
                         return (
                             Number.isFinite(shipScreenX) &&
                             Number.isFinite(shipScreenY) &&
+                            Number.isFinite(stationScreenX) &&
+                            Number.isFinite(stationScreenY) &&
                             Number.isFinite(cameraDistance) &&
                             shipScreenX > 1 &&
                             shipScreenX < runtimeCanvas.width - 1 &&
                             shipScreenY > 1 &&
-                            shipScreenY < runtimeCanvas.height - 1
+                            shipScreenY < runtimeCanvas.height - 1 &&
+                            stationScreenX > 1 &&
+                            stationScreenX < runtimeCanvas.width - 1 &&
+                            stationScreenY > 1 &&
+                            stationScreenY < runtimeCanvas.height - 1
                         )
                     }),
-                { timeout: 90_000, message: 'The imported player ship and follow camera must project inside the PlayCanvas viewport' }
+                {
+                    timeout: 90_000,
+                    message: 'The imported box ship, box station, and follow camera must project inside the PlayCanvas viewport'
+                }
             )
             .toBe(true)
         const firstFlightScreenshot = await page.screenshot({ fullPage: true })
@@ -1181,21 +1478,129 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         const moveToTarget = gameUi.getByRole('button', { name: 'Move to target', exact: true })
         const stopMovement = gameUi.getByRole('button', { name: 'Stop', exact: true })
         const realtimeStatus = gameUi.getByText(/^(?:Realtime connected|Realtime restored|Realtime reconnecting|Realtime disconnected)$/u)
-        await ensureMmoommShipControlLease(page, gameUi, primaryJourneyLabel)
         await expectMmoommShipControlLeaseActive(page, gameUi, primaryJourneyLabel)
+        const controlsWindow = gameUi.locator('[data-mmoomm-window="controls"]')
+        await expect(controlsWindow.locator('[data-mmoomm-control-lease-status]')).toHaveText('Ship control is active')
+        await expect(gameUi.locator('[data-mmoomm-window="telemetry"]')).toBeHidden()
+
+        const integrityToggle = gameUi.locator('[data-mmoomm-window-toggle="integrity"]')
+        const integrityWindow = gameUi.locator('[data-mmoomm-window="integrity"]')
+        await expect(integrityToggle, `${primaryJourneyLabel}: ship-integrity section is available`).toBeEnabled()
+        if ((await integrityToggle.getAttribute('aria-pressed')) !== 'true') await integrityToggle.click()
+        await expect(integrityWindow, `${primaryJourneyLabel}: ship-integrity section is visible`).toBeVisible()
+        await expectWorkspaceWindowWithinViewport(integrityWindow, `${primaryJourneyLabel}: ship-integrity window`)
+        const integrityUnavailable = integrityWindow.getByText('Ship integrity data is unavailable. Refresh and try again.', {
+            exact: true
+        })
+        await expect(integrityUnavailable, `${primaryJourneyLabel}: transient failure must be localized and retryable`).toBeVisible()
+        const integrityRefresh = integrityWindow.locator('[data-mmoomm-ship-integrity-action="refresh"]')
+        await expect(integrityRefresh).toBeEnabled()
+        const integrityRequestsBeforeManualRefresh = integritySnapshotRequestCount
+        integritySnapshotRecoveryEnabled = true
+        await integrityRefresh.click()
+        await expect
+            .poll(() => integritySnapshotRequestCount, {
+                timeout: 30_000,
+                message: `${primaryJourneyLabel}: manual refresh must issue a new authoritative snapshot request`
+            })
+            .toBeGreaterThan(integrityRequestsBeforeManualRefresh)
+        await expect(integrityUnavailable, `${primaryJourneyLabel}: successful retry must clear the transient error`).toBeHidden()
+        const integritySnapshotResult = await executeRequiredRuntimeCommand(
+            api,
+            importedMmoommId,
+            runtimeWidgetId,
+            'mmoomm.ship-integrity.snapshot'
+        )
+        expect(integritySnapshotResult.kind).toBe('snapshot')
+        const authoritativeIntegritySnapshot = requireRecord(integritySnapshotResult.snapshot, 'Authoritative ship integrity snapshot')
+        const integrityProgress = integrityWindow.locator('progress')
+        await expect(integrityProgress, `${primaryJourneyLabel}: the integrity gauge must be visible`).toBeVisible()
+        const runtimeLocale = new URL(page.url()).searchParams.get('locale') === 'ru' ? 'ru' : 'en'
+        const integrityValueText = new Intl.NumberFormat(runtimeLocale === 'ru' ? 'ru-RU' : 'en-US').format(
+            Number(authoritativeIntegritySnapshot.integrity)
+        )
+        const integrityMaximumText = new Intl.NumberFormat(runtimeLocale === 'ru' ? 'ru-RU' : 'en-US').format(
+            Number(authoritativeIntegritySnapshot.maxIntegrity)
+        )
+        const shipName = requireRecord(authoritativeIntegritySnapshot.shipName, 'Localized authoritative ship name')
+        await expect(
+            integrityWindow.getByText(`${runtimeLocale === 'ru' ? 'Корабль' : 'Ship'}: ${String(shipName[runtimeLocale])}`, {
+                exact: true
+            }),
+            `${primaryJourneyLabel}: the panel must show the localized ship name from the authoritative snapshot`
+        ).toBeVisible({ timeout: 60_000 })
+        await expect(
+            integrityWindow.getByText(
+                /^(?:Ship integrity data is unavailable\. Refresh and try again\.|Данные целостности недоступны\. Обновите их и повторите попытку\.)$/u
+            )
+        ).toHaveCount(0)
+        await expect(integrityProgress).toHaveAttribute('value', String(authoritativeIntegritySnapshot.integrity))
+        await expect(integrityProgress).toHaveAttribute('max', String(authoritativeIntegritySnapshot.maxIntegrity))
+        await expect(integrityProgress).toHaveAttribute('aria-valuenow', String(authoritativeIntegritySnapshot.integrity))
+        await expect(integrityProgress).toHaveAttribute('aria-valuemax', String(authoritativeIntegritySnapshot.maxIntegrity))
+        await expect(
+            integrityWindow.getByText(
+                `${runtimeLocale === 'ru' ? 'Целостность' : 'Integrity'}: ${integrityValueText} / ${integrityMaximumText}`,
+                { exact: true }
+            ),
+            `${primaryJourneyLabel}: visible integrity numbers must match the authoritative snapshot`
+        ).toBeVisible()
+        expect(
+            await integrityProgress.evaluate((element) => ({
+                value: (element as HTMLProgressElement).value,
+                max: (element as HTMLProgressElement).max
+            })),
+            `${primaryJourneyLabel}: the browser-rendered gauge must use the authoritative integrity values`
+        ).toEqual({
+            value: authoritativeIntegritySnapshot.integrity,
+            max: authoritativeIntegritySnapshot.maxIntegrity
+        })
+        const integrityWindowBox = await integrityWindow.boundingBox()
+        const navigationRailBox = await gameUi.locator('.mmoomm-browser-ui__rail').boundingBox()
+        const viewportSize = page.viewportSize()
+        if (!integrityWindowBox || !navigationRailBox || !viewportSize) {
+            throw new Error(`${primaryJourneyLabel}: runtime window geometry is unavailable`)
+        }
+        expect(integrityWindowBox.x, `${primaryJourneyLabel}: the window must remain beside the navigation rail`).toBeGreaterThanOrEqual(
+            navigationRailBox.x + navigationRailBox.width - 2
+        )
+        expect(
+            integrityWindowBox.x + integrityWindowBox.width,
+            `${primaryJourneyLabel}: the window must remain inside the viewport`
+        ).toBeLessThanOrEqual(viewportSize.width + 2)
+
+        const canvasBox = await canvas.boundingBox()
+        if (!canvasBox) throw new Error(`${primaryJourneyLabel}: full-window canvas bounds are unavailable for wheel zoom`)
+        const wheelPoint = { x: canvasBox.x + canvasBox.width * 0.82, y: canvasBox.y + canvasBox.height * 0.72 }
+        await page.mouse.move(wheelPoint.x, wheelPoint.y)
+        const cameraDistanceBeforeWheel = Number(await canvas.getAttribute('data-camera-distance'))
+        expect(Number.isFinite(cameraDistanceBeforeWheel)).toBe(true)
+        const pageScrollBeforeWheel = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }))
+        await page.mouse.wheel(0, -120)
+        await expect
+            .poll(async () => Number(await canvas.getAttribute('data-camera-distance')), { timeout: 10_000 })
+            .toBeLessThan(cameraDistanceBeforeWheel)
+        const cameraDistanceAfterZoomIn = Number(await canvas.getAttribute('data-camera-distance'))
+        await page.mouse.wheel(0, 120)
+        await expect
+            .poll(async () => Number(await canvas.getAttribute('data-camera-distance')), { timeout: 10_000 })
+            .toBeGreaterThan(cameraDistanceAfterZoomIn)
+        expect(await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }))).toEqual(pageScrollBeforeWheel)
 
         const initialEconomy = await fetchEconomySummaryViaApi(api, importedMmoommId)
         expect(initialEconomy.status, `${primaryJourneyLabel}: economy snapshot before flight`).toBe(200)
         if (!initialEconomy.payload) throw new Error(`${primaryJourneyLabel}: economy snapshot is missing`)
         let stationEconomy = initialEconomy.payload
         if (!stationEconomy.atStation) {
-            await moveToTarget.click()
+            await moveToTarget.focus()
+            await page.keyboard.press('Enter')
             await expect(canvas).toHaveAttribute('data-last-intent-kind', 'move_to_object', { timeout: 15_000 })
             stationEconomy = await expectEconomyArrivalViaApi(api, importedMmoommId, {
                 timeoutMs: 240_000,
                 label: `${primaryJourneyLabel}: visible station flight`
             })
-            await stopMovement.click()
+            await stopMovement.focus()
+            await page.keyboard.press('Enter')
             await expect(canvas).toHaveAttribute('data-last-intent-kind', 'stop', { timeout: 15_000 })
         }
         expect(stationEconomy.atStation, `${primaryJourneyLabel}: ship must reach a station`).toBe(true)
@@ -1471,6 +1876,17 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         const maximizeProductionWindow = productionWindow.locator('[data-mmoomm-window-action="maximize"]')
         await maximizeProductionWindow.click()
         await expect(productionWindow).toHaveClass(/mmoomm-browser-ui__window--maximized/u)
+        const hostToolbar = page.getByRole('toolbar', { name: 'Application toolbar', exact: true })
+        const [hostToolbarVisible, maximizedWindowBounds] = await Promise.all([hostToolbar.isVisible(), productionWindow.boundingBox()])
+        const browserViewportSize = page.viewportSize()
+        if (!browserViewportSize || !maximizedWindowBounds) {
+            throw new Error('The maximized production window and browser viewport must have visible bounds')
+        }
+        expect(hostToolbarVisible).toBe(false)
+        expect(maximizedWindowBounds.x).toBeGreaterThanOrEqual(0)
+        expect(maximizedWindowBounds.y).toBeGreaterThanOrEqual(0)
+        expect(maximizedWindowBounds.x + maximizedWindowBounds.width).toBeLessThanOrEqual(browserViewportSize.width + 1)
+        expect(maximizedWindowBounds.y + maximizedWindowBounds.height).toBeLessThanOrEqual(browserViewportSize.height + 1)
         await expect(productionGraph).toBeVisible()
         await expect(productionNodes.first()).toBeInViewport()
         await expect(secondProductionNode).toBeInViewport()
@@ -1562,7 +1978,7 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         await expect(runtime).toBeVisible({ timeout: 180_000 })
         await expect(canvas).toHaveAttribute('data-local-ship-id-assigned', 'true', { timeout: 180_000 })
         await expect(gameUi.getByText(/^(?:Realtime connected|Realtime restored)$/u)).toBeVisible({ timeout: 180_000 })
-        await ensureMmoommShipControlLease(page, gameUi, `${primaryJourneyLabel}: after runtime reload`)
+        await expectMmoommShipControlLeaseActive(page, gameUi, `${primaryJourneyLabel}: after runtime reload`)
         if ((await productionToggle.getAttribute('aria-pressed')) !== 'true') await productionToggle.click()
         await expect(productionGraph.getByTestId('production-plan-node')).toHaveCount(2, { timeout: 60_000 })
         await expect(productionGraph.locator('.mmoomm-browser-ui__production-graph-edge')).toHaveCount(1)
@@ -1828,7 +2244,7 @@ test('@generator imports the product ZIP into a separately reset clean target', 
             { timeout: 180_000 }
         )
         await expect(gameUi.getByText(/^(?:Realtime connected|Realtime restored)$/u)).toBeVisible({ timeout: 180_000 })
-        await ensureMmoommShipControlLease(page, gameUi, `${primaryJourneyLabel}: after in-transit backend restart`)
+        await expectMmoommShipControlLeaseActive(page, gameUi, `${primaryJourneyLabel}: after in-transit backend restart`)
         const logisticsAfterBackendRestart = await executeRequiredRuntimeCommand(
             api,
             importedMmoommId,
@@ -1915,7 +2331,7 @@ test('@generator imports the product ZIP into a separately reset clean target', 
             { timeout: 180_000 }
         )
         await expect(gameUi.getByText(/^(?:Realtime connected|Realtime restored)$/u)).toBeVisible({ timeout: 180_000 })
-        await ensureMmoommShipControlLease(page, gameUi, `${primaryJourneyLabel}: after logistics page reload`)
+        await expectMmoommShipControlLeaseActive(page, gameUi, `${primaryJourneyLabel}: after logistics page reload`)
         const logisticsAfterRuntimeReload = await executeRequiredRuntimeCommand(
             api,
             importedMmoommId,
@@ -2135,7 +2551,7 @@ test('@generator imports the product ZIP into a separately reset clean target', 
                     (SELECT COUNT(*)::int FROM applications.obj_runtime_command_outbox WHERE operation_id = $3 AND application_id = $2) AS "factoryCollectOutboxCount",
                     (SELECT COUNT(*)::int FROM applications.obj_runtime_command_receipts WHERE operation_id = ANY($4::uuid[]) AND application_id = $2 AND status = 'completed') AS "cancellationReceiptCount",
                     (SELECT COUNT(*)::int FROM applications.obj_runtime_command_outbox WHERE operation_id = ANY($4::uuid[]) AND application_id = $2) AS "cancellationOutboxCount"`,
-                [logisticsDeliverOperationId, importedMmoommId, collectOperationId, logisticsCancellationOperationIds]
+                [logisticsDeliveryOperationId, importedMmoommId, collectOperationId, logisticsCancellationOperationIds]
             )
             return result.rows[0]
         })
@@ -2411,18 +2827,39 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         )
         expect(integrityResult.kind).toBe('snapshot')
         const integrityBefore = requireRecord(integrityResult.snapshot, 'Ship integrity snapshot')
-        const hazardResult = await executeRequiredRuntimeCommand(
-            api,
-            importedMmoommId,
-            runtimeWidgetId,
-            'mmoomm.ship-integrity.trigger-hazard',
-            { expectedRevision: requireNumber(integrityBefore.revision, 'Ship integrity revision') }
-        )
-        expect(hazardResult.kind).toBe('hazard-triggered')
-        let integrityAfter = requireRecord(hazardResult.snapshot, 'Ship integrity hazard snapshot')
+        if ((await integrityToggle.getAttribute('aria-pressed')) !== 'true') await integrityToggle.click()
+        await closeMmoommWindowsExcept(gameUi, ['integrity'])
+        await expect(integrityWindow, `${primaryJourneyLabel}: integrity window is the only open window`).toBeVisible()
+        await expect(integrityWindow).toHaveAttribute('data-active', 'true')
+        const integrityHazardButton = integrityWindow.locator('[data-mmoomm-ship-integrity-action="trigger-hazard"]')
+        await expect(integrityHazardButton, `${primaryJourneyLabel}: the authorized integrity test action must be available`).toBeEnabled()
+        await integrityHazardButton.click()
+        // Realtime refresh can replace the transient success copy; prove the durable mutation below.
+        await expect
+            .poll(async () => {
+                const result = await executeRequiredRuntimeCommand(api, importedMmoommId, runtimeWidgetId, 'mmoomm.ship-integrity.snapshot')
+                return result.kind === 'snapshot' && isRecord(result.snapshot)
+                    ? requireNumber(result.snapshot.integrity, 'Ship integrity after hazard')
+                    : Number.POSITIVE_INFINITY
+            })
+            .toBeLessThan(requireNumber(integrityBefore.integrity, 'Ship integrity before hazard'))
+        const hazardResult = await executeRequiredRuntimeCommand(api, importedMmoommId, runtimeWidgetId, 'mmoomm.ship-integrity.snapshot')
+        expect(hazardResult.kind).toBe('snapshot')
+        let integrityAfter = requireRecord(hazardResult.snapshot, 'Ship integrity snapshot after browser hazard action')
         expect(requireNumber(integrityAfter.integrity, 'Ship integrity after hazard')).toBeLessThan(
             requireNumber(integrityBefore.integrity, 'Ship integrity before hazard')
         )
+        await expect(integrityProgress).toHaveAttribute('value', String(integrityAfter.integrity))
+        const integrityAfterHazardText = new Intl.NumberFormat(runtimeLocale === 'ru' ? 'ru-RU' : 'en-US').format(
+            Number(integrityAfter.integrity)
+        )
+        await expect(
+            integrityWindow.getByText(
+                `${runtimeLocale === 'ru' ? 'Целостность' : 'Integrity'}: ${integrityAfterHazardText} / ${integrityMaximumText}`,
+                { exact: true }
+            ),
+            `${primaryJourneyLabel}: visible integrity must follow the server-side hazard mutation`
+        ).toBeVisible()
         expect(integrityAfter.assetRetained).toBe(true)
         const repairState = requireRecord(integrityAfter.repair, 'Ship integrity repair state')
         expect(repairState.available, `${primaryJourneyLabel}: the docked ship must have an enabled, affordable repair`).toBe(true)
@@ -2723,6 +3160,11 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         await expect(realtimeStatus, `${primaryJourneyLabel}: realtime must recover`).toHaveText(/Realtime connected|Realtime restored/iu, {
             timeout: 90_000
         })
+        const reconnectControlsToggle = gameUi.locator('[data-mmoomm-window-toggle="controls"]')
+        const reconnectControlsWindow = gameUi.locator('[data-mmoomm-window="controls"]')
+        if ((await reconnectControlsToggle.getAttribute('aria-pressed')) !== 'true') await reconnectControlsToggle.click()
+        await expect(reconnectControlsWindow, `${primaryJourneyLabel}: controls must be available after reconnect`).toBeVisible()
+        await expect(reconnectControlsWindow).toHaveAttribute('data-active', 'true')
         await expectMmoommShipControlLeaseActive(page, gameUi, `${primaryJourneyLabel}: control after reconnect`)
 
         await closeMmoommWindowsExcept(gameUi, ['controls', 'telemetry'])
@@ -2738,8 +3180,19 @@ test('@generator imports the product ZIP into a separately reset clean target', 
             (asteroid) => asteroid.status === 'Active' && asteroid.remainingQuantityKg > 0
         )
         if (!miningAsteroid) throw new Error(`${primaryJourneyLabel}: no active asteroid is available`)
+        await flyMiningShipBySingleCanvasDoubleClick(page, `${primaryJourneyLabel}: first ordinary canvas double-click`)
         await flyMiningShipToPoint(page, miningAsteroid.position, `${primaryJourneyLabel}: fly to asteroid`)
-        await selectAsteroidViaClick(page, miningAsteroid.code, `${primaryJourneyLabel}: select asteroid`)
+        const miningAsteroidScreenPoint = await expectMiningAsteroidVisibleInCurrentView(
+            page,
+            miningAsteroid.code,
+            `${primaryJourneyLabel}: visible asteroid after flight`
+        )
+        await selectAsteroidAtVisiblePoint(
+            page,
+            miningAsteroid.code,
+            miningAsteroidScreenPoint,
+            `${primaryJourneyLabel}: select asteroid with first click`
+        )
         const miningFire = await fireViaUi(page, { label: `${primaryJourneyLabel}: visible mining fire`, expectedStatus: 200 })
         expect(miningFire.status).toBe(200)
         expect(miningFire.payload?.operationId).toMatch(UUID_V7_PATTERN)
@@ -2813,11 +3266,6 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         await expect(navigationPanel.getByText('Arrived in the destination world.', { exact: true })).toBeVisible({ timeout: 120_000 })
         await expect(canvas).toHaveAttribute('data-local-ship-id-assigned', 'true', { timeout: 120_000 })
         await expect(canvas).toHaveAttribute('data-realtime-status', /^(connected|restored)$/u, { timeout: 120_000 })
-        await expect(
-            gameUi.getByRole('button', { name: /^(Take ship control|Взять управление кораблём)$/u }),
-            `${primaryJourneyLabel}: gate handoff must revoke the source-world ship-control lease before destination reacquisition`
-        ).toBeEnabled({ timeout: 120_000 })
-        await ensureMmoommShipControlLease(page, gameUi, `${primaryJourneyLabel}: destination control`)
         await expectMmoommShipControlLeaseActive(page, gameUi, `${primaryJourneyLabel}: destination control`)
 
         const frontierMissionAccept = await executeRequiredRuntimeCommand(api, importedMmoommId, runtimeWidgetId, 'mmoomm.mission.accept', {
@@ -3040,13 +3488,13 @@ test('@generator imports the product ZIP into a separately reset clean target', 
             await expect(contenderCanvas).toHaveAttribute('data-local-ship-id-assigned', 'true', { timeout: 120_000 })
             const contenderTakeControl = contenderWidget.getByRole('button', { name: 'Take ship control', exact: true })
             await expect(contenderTakeControl).toBeVisible()
-            await expect(contenderTakeControl).toBeEnabled()
             await expectMmoommShipControlLeaseActive(page, gameUi, `${primaryJourneyLabel}: owner retains the control lease`)
-            await contenderTakeControl.click()
-            await expect(contenderWidget.getByText('Could not acquire ship control. Try again.', { exact: true })).toBeVisible({
-                timeout: 30_000
-            })
+            await expect(contenderWidget.locator('[data-mmoomm-control-lease-status]')).toHaveText(
+                'Could not acquire ship control. Try again.',
+                { timeout: 30_000 }
+            )
             await expect(contenderWidget.getByRole('button', { name: 'Move to target', exact: true })).toBeDisabled()
+            await expect(contenderTakeControl).toBeEnabled()
             await expectMmoommShipControlLeaseActive(page, gameUi, `${primaryJourneyLabel}: competing owner client is denied`)
         } finally {
             await sameOwnerContenderContext?.close()
@@ -3082,8 +3530,6 @@ test('@generator imports the product ZIP into a separately reset clean target', 
             /^(connected|restored)$/u,
             { timeout: 120_000 }
         )
-        await expectMmoommShipControlLeaseRevoked(page, gameUi, `${primaryJourneyLabel}: return gate lease handoff`)
-        await ensureMmoommShipControlLease(page, gameUi, `${primaryJourneyLabel}: return Sol control`)
         await expectMmoommShipControlLeaseActive(page, gameUi, `${primaryJourneyLabel}: return Sol control`)
 
         const marketOrderProof = await runMmoommMarketOrderAcceptance({
@@ -3146,6 +3592,7 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         if ((await marketToggleAfterProof.getAttribute('aria-pressed')) === 'true') await marketToggleAfterProof.click()
 
         if (!secondaryCredentials) throw new Error('MMOOMM second client credentials were not created')
+        await closeMmoommWindowsExcept(gameUi, ['controls', 'telemetry'])
         const multiplayerTrace = await expectMmoommSecondClientAndReconnect(
             browser,
             secondaryCredentials,
@@ -3309,11 +3756,21 @@ test('@generator imports the product ZIP into a separately reset clean target', 
                     await expect(canvas, `${label}: visible canvas`).toBeVisible()
                     await expect(page.locator('html'), `${label}: selected locale`).toHaveAttribute('lang', locale)
                     await expect(gameUi, `${label}: product interface`).toBeVisible({ timeout: 180_000 })
+                    await expectFullWindowGeometry(label)
                     await configureMmoommPreferences(locale, theme)
                     await expect(page.locator('.playcanvasApplicationRuntime'), `${label}: selected theme`).toHaveAttribute(
                         'data-theme',
                         theme
                     )
+                    if (locale === 'en' && theme === 'light') {
+                        const integrityToggle = gameUi.locator('[data-mmoomm-window-toggle="integrity"]')
+                        const integrityWindow = gameUi.locator('[data-mmoomm-window="integrity"]')
+                        if ((await integrityToggle.getAttribute('aria-pressed')) !== 'true') await integrityToggle.click()
+                        await expect(integrityWindow, `${label}: ship-integrity window`).toBeVisible()
+                        await expectWorkspaceWindowWithinViewport(integrityWindow, `${label}: ship-integrity window`)
+                        await integrityWindow.getByRole('button', { name: 'Close window: Ship integrity', exact: true }).click()
+                        await expect(integrityWindow, `${label}: ship-integrity window closes cleanly`).toBeHidden()
+                    }
                     await expect(canvas, `${label}: assigned ship remains available`).toHaveAttribute(
                         'data-local-ship-id-assigned',
                         'true',
@@ -3337,9 +3794,22 @@ test('@generator imports the product ZIP into a separately reset clean target', 
                             : null
                     if (marketViewportName) {
                         const marketToggle = gameUi.locator('[data-mmoomm-window-toggle="market"]')
-                        if ((await marketToggle.getAttribute('aria-pressed')) !== 'true') await marketToggle.click()
+                        if (viewport.width > 672 && (await marketToggle.getAttribute('aria-pressed')) === 'true') {
+                            await marketToggle.click()
+                            await expect(
+                                marketToggle,
+                                `${label}: the previously open market window closes before activation`
+                            ).toHaveAttribute('aria-pressed', 'false')
+                        }
+                        await marketToggle.click()
+                        await expect(marketToggle, `${label}: market window is active after the user opens it`).toHaveAttribute(
+                            'aria-current',
+                            'page'
+                        )
+                        const marketWindow = gameUi.locator('[data-mmoomm-window="market"]')
                         const marketPanel = gameUi.locator('[data-mmoomm-market]')
                         await expect(marketPanel, `${label}: responsive market window`).toBeVisible()
+                        await expectWorkspaceWindowWithinViewport(marketWindow, `${label}: market window`)
                         await expect(marketPanel.getByRole('status').first()).toHaveText(
                             locale === 'ru' ? 'Данные рынка актуальны.' : 'Market data is up to date.',
                             { timeout: 60_000 }

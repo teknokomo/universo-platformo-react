@@ -6,9 +6,8 @@
 
 ## Source documents and evidence
 
--   [Technical brief](../../.manager/specs/cross-project/mmoomm-mvp-plus-platform-integration-spec-2026-12-04.md)
--   [Original TZ and QA clarifications](../../.manager/inputs/2026-12-04-mmoomm-mvp-plus-platform-integration.md)
--   [Cross-project research](../research/mmoomm-mvp-plus-platform-integration-research-2026-12-05.md)
+-   [Cross-project research and requirements trace](../research/mmoomm-mvp-plus-platform-integration-research-2026-12-05.md)
+-   Original brief and QA clarifications are local source materials; the tracked research preserves their 69-requirement scope and evidence mapping.
 
 Repository baseline inspected for this plan:
 

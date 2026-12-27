@@ -17,10 +17,28 @@ describe('suite archive import request schema', () => {
             suiteArchiveImportQuerySchema.safeParse({
                 mode: 'apply',
                 sourceApplicationId,
+                previewFingerprint: 'a'.repeat(64)
+            }).success
+        ).toBe(false)
+    })
+
+    it('requires the explicit apply confirmation parameter', () => {
+        expect(
+            suiteArchiveImportQuerySchema.safeParse({
+                mode: 'apply',
+                sourceApplicationId,
                 previewFingerprint: 'a'.repeat(64),
                 confirmImport: 'true'
             }).success
         ).toBe(true)
+        expect(
+            suiteArchiveImportQuerySchema.safeParse({
+                mode: 'apply',
+                sourceApplicationId,
+                previewFingerprint: 'a'.repeat(64),
+                confirmImport: 'false'
+            }).success
+        ).toBe(false)
     })
 
     it('rejects unknown query parameters rather than silently ignoring import policy', () => {

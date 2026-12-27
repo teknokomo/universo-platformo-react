@@ -118,9 +118,15 @@ test.describe('MMOOMM authenticated full-window PlayCanvas runtime', () => {
 
                         const runtime = page.locator('[data-playcanvas-runtime]')
                         const canvas = runtime.locator('canvas')
+                        const viewportLayer = runtime.locator('[data-slot="viewport"]')
+                        const overlayLayer = runtime.locator('[data-slot="overlay"]')
                         const gameUi = page.locator('[data-product-ui="mmoomm"] .mmoomm-browser-ui')
+                        const stage = gameUi.locator('.mmoomm-browser-ui__stage')
+                        const navigationRail = gameUi.locator('.mmoomm-browser-ui__rail')
+                        const utilityFooter = runtime.locator('[data-playcanvas-runtime-utilities]')
+                        const toolbar = runtime.locator('[role="toolbar"]')
+                        const status = runtime.locator('[data-slot="status"]')
                         await expect(runtime, `${state.locale}/${state.theme}: full-window runtime`).toBeVisible({ timeout: 180_000 })
-                        await expect(runtime).toHaveCSS('display', 'grid')
                         await expect(
                             page.locator('[class^="Mui"], [class*=" Mui"]'),
                             `${state.locale}/${state.theme}: the published MMOOMM page must not render the retired MUI shell`
@@ -129,22 +135,15 @@ test.describe('MMOOMM authenticated full-window PlayCanvas runtime', () => {
                             runtime.locator('[class^="Mui"], [class*=" Mui"]'),
                             `${state.locale}/${state.theme}: PlayCanvas runtime must not render MUI components`
                         ).toHaveCount(0)
-                        const toolbar = runtime.locator('[role="toolbar"]')
-                        const fullscreenControl = toolbar.locator('[data-playcanvas-fullscreen-control]')
+                        await expect(toolbar).toHaveCSS('display', 'none')
+                        await expect(status).toHaveCSS('display', 'none')
+                        const fullscreenControl = utilityFooter.locator('[data-playcanvas-fullscreen-control]')
                         await expect(fullscreenControl, `${state.locale}/${state.viewport}: visible fullscreen control`).toBeVisible()
-                        const toolbarMetrics = await toolbar.evaluate((element) => ({
-                            clientWidth: element.clientWidth,
-                            scrollWidth: element.scrollWidth
-                        }))
-                        expect(
-                            toolbarMetrics.scrollWidth,
-                            `${state.locale}/${state.viewport}: toolbar actions must wrap instead of clipping off-screen`
-                        ).toBeLessThanOrEqual(toolbarMetrics.clientWidth)
                         const fullscreenMetrics = await fullscreenControl.evaluate((element) => ({
                             clientWidth: element.clientWidth,
                             right: element.getBoundingClientRect().right,
                             scrollWidth: element.scrollWidth,
-                            toolbarRight: element.closest('[role="toolbar"]')?.getBoundingClientRect().right ?? 0
+                            utilityRight: element.closest('[data-playcanvas-runtime-utilities]')?.getBoundingClientRect().right ?? 0
                         }))
                         expect(
                             fullscreenMetrics.scrollWidth,
@@ -152,13 +151,147 @@ test.describe('MMOOMM authenticated full-window PlayCanvas runtime', () => {
                         ).toBeLessThanOrEqual(fullscreenMetrics.clientWidth)
                         expect(
                             fullscreenMetrics.right,
-                            `${state.locale}/${state.viewport}: fullscreen control must stay inside the toolbar`
-                        ).toBeLessThanOrEqual(fullscreenMetrics.toolbarRight)
+                            `${state.locale}/${state.viewport}: fullscreen control must stay inside the utility footer`
+                        ).toBeLessThanOrEqual(fullscreenMetrics.utilityRight)
                         await expect(canvas, `${state.locale}/${state.theme}: one interactive scene canvas`).toHaveCount(1)
                         await expect(canvas).toBeVisible()
                         await expectMmoommCanvasPainted(page, canvas)
                         await expect(gameUi, `${state.locale}/${state.theme}: trusted MMOOMM UI`).toBeVisible({ timeout: 180_000 })
-                        await completeMmoommFirstFlight(page, `MMOOMM full-window ${state.locale}/${state.theme}/${state.viewport}`)
+                        const expectFullViewportLayout = async (label: string): Promise<void> => {
+                            await expect
+                                .poll(
+                                    async () => {
+                                        const [runtimeBounds, viewportBounds, canvasBounds, overlayBounds, gameUiBounds] =
+                                            await Promise.all([
+                                                runtime.boundingBox(),
+                                                viewportLayer.boundingBox(),
+                                                canvas.boundingBox(),
+                                                overlayLayer.boundingBox(),
+                                                gameUi.boundingBox()
+                                            ])
+                                        const stageBounds = await stage.boundingBox()
+                                        const railBounds = await navigationRail.boundingBox()
+                                        const viewportSize = page.viewportSize()
+                                        if (
+                                            !runtimeBounds ||
+                                            !viewportBounds ||
+                                            !canvasBounds ||
+                                            !overlayBounds ||
+                                            !gameUiBounds ||
+                                            !stageBounds ||
+                                            !railBounds ||
+                                            !viewportSize
+                                        ) {
+                                            return false
+                                        }
+                                        const near = (actual: number, expected: number) => Math.abs(actual - expected) <= 2
+                                        const runtimeLayersFillViewport = [
+                                            runtimeBounds,
+                                            viewportBounds,
+                                            canvasBounds,
+                                            overlayBounds
+                                        ].every(
+                                            (bounds) =>
+                                                near(bounds.x, 0) &&
+                                                near(bounds.y, 0) &&
+                                                near(bounds.width, viewportSize.width) &&
+                                                near(bounds.height, viewportSize.height)
+                                        )
+                                        const productUiFillsViewport =
+                                            near(gameUiBounds.x, 0) &&
+                                            near(gameUiBounds.y, 0) &&
+                                            near(gameUiBounds.width, viewportSize.width) &&
+                                            near(gameUiBounds.height, viewportSize.height)
+                                        const railAndStageMatchViewport =
+                                            state.viewport === 'mobile'
+                                                ? near(stageBounds.x, 0) &&
+                                                  near(stageBounds.y, gameUiBounds.y) &&
+                                                  near(stageBounds.width, viewportSize.width) &&
+                                                  near(stageBounds.y + stageBounds.height, railBounds.y) &&
+                                                  near(railBounds.x, 0) &&
+                                                  near(railBounds.width, viewportSize.width) &&
+                                                  near(railBounds.y + railBounds.height, gameUiBounds.y + gameUiBounds.height)
+                                                : near(railBounds.x, 0) &&
+                                                  near(railBounds.y, gameUiBounds.y) &&
+                                                  near(railBounds.height, gameUiBounds.height) &&
+                                                  near(stageBounds.x, railBounds.x + railBounds.width) &&
+                                                  near(stageBounds.y, gameUiBounds.y) &&
+                                                  near(stageBounds.x + stageBounds.width, viewportSize.width) &&
+                                                  near(stageBounds.height, gameUiBounds.height)
+                                        return runtimeLayersFillViewport && productUiFillsViewport && railAndStageMatchViewport
+                                    },
+                                    { message: `${label}: runtime layers fill the viewport and the rail stays at its responsive edge` }
+                                )
+                                .toBe(true)
+                            await expectNoPageHorizontalOverflow(page, label)
+                        }
+                        const expectVisibleStageContents = async (label: string): Promise<void> => {
+                            const contents = await stage.evaluate((stageElement) => {
+                                const stageBounds = stageElement.getBoundingClientRect()
+                                const isVisible = (element: HTMLElement): boolean => {
+                                    const style = getComputedStyle(element)
+                                    const bounds = element.getBoundingClientRect()
+                                    return (
+                                        element.getClientRects().length > 0 &&
+                                        style.display !== 'none' &&
+                                        style.visibility !== 'hidden' &&
+                                        Number(style.opacity) > 0 &&
+                                        bounds.width > 0 &&
+                                        bounds.height > 0
+                                    )
+                                }
+                                const isInsideStage = (element: HTMLElement): boolean => {
+                                    const bounds = element.getBoundingClientRect()
+                                    return (
+                                        bounds.left >= stageBounds.left - 1 &&
+                                        bounds.top >= stageBounds.top - 1 &&
+                                        bounds.right <= stageBounds.right + 1 &&
+                                        bounds.bottom <= stageBounds.bottom + 1
+                                    )
+                                }
+                                const visibleWindows = Array.from(
+                                    stageElement.querySelectorAll<HTMLElement>('.mmoomm-browser-ui__window')
+                                ).filter(isVisible)
+                                const visibleControls = Array.from(
+                                    stageElement.querySelectorAll<HTMLElement>('button, input, select, textarea, [role="button"]')
+                                ).filter((element) => {
+                                    if (!isVisible(element)) return false
+                                    const bounds = element.getBoundingClientRect()
+                                    return (
+                                        bounds.right > stageBounds.left &&
+                                        bounds.left < stageBounds.right &&
+                                        bounds.bottom > stageBounds.top &&
+                                        bounds.top < stageBounds.bottom
+                                    )
+                                })
+                                return {
+                                    visibleWindowCount: visibleWindows.length,
+                                    visibleControlCount: visibleControls.length,
+                                    windowsInsideStage: visibleWindows.every(isInsideStage),
+                                    controlsInsideStage: visibleControls.every(isInsideStage)
+                                }
+                            })
+                            expect(contents.visibleWindowCount, `${label}: at least one workspace window is visible`).toBeGreaterThan(0)
+                            expect(contents.visibleControlCount, `${label}: at least one workspace control is visible`).toBeGreaterThan(0)
+                            expect(contents.windowsInsideStage, `${label}: visible workspace windows stay inside the stage`).toBe(true)
+                            expect(contents.controlsInsideStage, `${label}: visible workspace controls stay inside the stage`).toBe(true)
+                        }
+                        await expectFullViewportLayout(`MMOOMM full-window ${state.locale}/${state.theme}/${state.viewport}`)
+                        const briefingExpectation =
+                            state.locale === 'en' && state.theme === 'light' && state.viewport === 'desktop' ? 'required' : 'optional'
+                        await completeMmoommFirstFlight(
+                            page,
+                            `MMOOMM full-window ${state.locale}/${state.theme}/${state.viewport}`,
+                            briefingExpectation
+                        )
+                        const returnControl = runtime.locator('[data-playcanvas-return]')
+                        await expect(returnControl).toBeVisible()
+                        expect(
+                            await returnControl.evaluate((element) => element.closest('[data-playcanvas-runtime-utilities]'))
+                        ).not.toBeNull()
+                        await expect(runtime.locator('[data-playcanvas-fullscreen-control]')).toBeVisible({ timeout: 30_000 })
+                        await expect(runtime.locator('[data-slot="toolbar"]')).toHaveCSS('display', 'none')
+                        await expect(runtime.locator('[data-slot="status"]')).toHaveCSS('display', 'none')
                         await expectMmoommRuntimeNoTechnicalLeakage(
                             gameUi,
                             `MMOOMM full-window ${state.locale}/${state.theme}/${state.viewport}`
@@ -174,27 +307,10 @@ test.describe('MMOOMM authenticated full-window PlayCanvas runtime', () => {
                             { timeout: 180_000 }
                         )
                         await expect(canvas).toHaveAttribute('data-local-ship-id-assigned', 'true', { timeout: 180_000 })
-                        await expectNoPageHorizontalOverflow(page, `MMOOMM full-window ${state.locale}/${state.theme}/${state.viewport}`)
-
-                        const panelBounds = await runtime.locator('[data-slot="panel"]').boundingBox()
-                        expect(panelBounds?.width, 'The product UI panel must remain visible beside the scene').toBeGreaterThan(
-                            state.width < 600 ? state.width - 2 : 160
-                        )
-                        expect(panelBounds?.x, 'The product UI panel must remain inside the application viewport').toBeGreaterThanOrEqual(0)
-                        expect(
-                            panelBounds && panelBounds.x + panelBounds.width,
-                            'The product UI panel must not extend beyond the viewport'
-                        ).toBeLessThanOrEqual(state.width)
-                        const workspaceOverflowsHorizontally = await runtime
-                            .locator('.playcanvasApplicationRuntime__workspace')
-                            .evaluate((element) => element.scrollWidth > element.clientWidth)
-                        expect(workspaceOverflowsHorizontally, 'The runtime workspace must not hide an off-screen product panel').toBe(
-                            false
-                        )
+                        await expectFullViewportLayout(`MMOOMM full-window ${state.locale}/${state.theme}/${state.viewport}`)
+                        await expectVisibleStageContents(`MMOOMM full-window ${state.locale}/${state.theme}/${state.viewport}`)
                         const bounds = await runtime.boundingBox()
-                        expect(bounds?.height, 'The PlayCanvas surface must occupy the application viewport').toBeGreaterThan(
-                            state.height - 80
-                        )
+                        expect(bounds?.height, 'The PlayCanvas surface must occupy the application viewport').toBe(state.height)
                         const screenshotPath = testInfo.outputPath(
                             `mmoomm-full-window-${state.locale}-${state.theme}-${state.viewport}.png`
                         )
@@ -211,38 +327,18 @@ test.describe('MMOOMM authenticated full-window PlayCanvas runtime', () => {
                         })
 
                         if (state.viewport === 'mobile') {
-                            const panel = runtime.locator('[data-slot="panel"]')
-                            const panelMetrics = await panel.evaluate((element) => ({
-                                clientHeight: element.clientHeight,
-                                overflowY: getComputedStyle(element).overflowY,
-                                scrollHeight: element.scrollHeight
-                            }))
-                            expect(panelMetrics.overflowY, 'Mobile product controls must use a bounded, scrollable panel').toMatch(
-                                /auto|scroll/
-                            )
-                            expect(
-                                panelMetrics.clientHeight,
-                                'Mobile controls must keep a usable portion of the viewport while preserving the scene'
-                            ).toBeGreaterThan(state.height * 0.3)
-                            expect(
-                                panelMetrics.scrollHeight,
-                                'Mobile product controls must extend into the scrollable panel'
-                            ).toBeGreaterThan(panelMetrics.clientHeight)
-                            const finalControl = gameUi.getByRole('button').last()
+                            const controlsToggle = gameUi.locator('[data-mmoomm-window-toggle="controls"]')
+                            if ((await controlsToggle.getAttribute('aria-pressed')) !== 'true') await controlsToggle.click()
+                            const controlsWindow = gameUi.locator('.mmoomm-browser-ui__window[data-mmoomm-window="controls"]')
+                            await expect(
+                                controlsWindow,
+                                'The mobile game controls window must be reachable from the bottom rail'
+                            ).toBeVisible()
+                            const finalControl = controlsWindow.getByRole('button').last()
                             await finalControl.scrollIntoViewIfNeeded()
                             await expect(finalControl).toBeInViewport()
-                            const panelScrollTop = await panel.evaluate((element) => element.scrollTop)
-                            expect(panelScrollTop, 'The mobile controls panel must scroll to reveal later actions').toBeGreaterThan(0)
-                            const controlBounds = await finalControl.boundingBox()
-                            const visiblePanelBounds = await panel.boundingBox()
-                            expect(controlBounds?.y, 'The final mobile control must be reachable inside the panel').toBeGreaterThanOrEqual(
-                                visiblePanelBounds?.y ?? Number.POSITIVE_INFINITY
-                            )
-                            expect(
-                                controlBounds && visiblePanelBounds && controlBounds.y + controlBounds.height,
-                                'The final mobile control must not be clipped by the panel'
-                            ).toBeLessThanOrEqual((visiblePanelBounds?.y ?? 0) + (visiblePanelBounds?.height ?? 0))
-                            await expectNoPageHorizontalOverflow(page, `MMOOMM scrolled controls ${state.locale}/${state.theme}/mobile`)
+                            await expectFullViewportLayout(`MMOOMM mobile controls ${state.locale}/${state.theme}`)
+                            await expectVisibleStageContents(`MMOOMM mobile controls ${state.locale}/${state.theme}`)
                             const scrolledScreenshotPath = testInfo.outputPath(
                                 `mmoomm-full-window-${state.locale}-${state.theme}-mobile-controls.png`
                             )
@@ -257,17 +353,18 @@ test.describe('MMOOMM authenticated full-window PlayCanvas runtime', () => {
                                 viewport: 'mobile-controls',
                                 path: scrolledScreenshotPath
                             })
-                            const hud = gameUi.locator('.mmoomm-browser-ui__hud')
+                            const telemetryToggle = gameUi.locator('[data-mmoomm-window-toggle="telemetry"]')
+                            if ((await telemetryToggle.getAttribute('aria-pressed')) !== 'true') await telemetryToggle.click()
+                            const telemetryWindow = gameUi.locator('.mmoomm-browser-ui__window[data-mmoomm-window="telemetry"]')
+                            await expect(
+                                telemetryWindow,
+                                'The mobile telemetry window must be reachable from the bottom rail'
+                            ).toBeVisible()
+                            const hud = telemetryWindow.locator('.mmoomm-browser-ui__hud')
                             await hud.scrollIntoViewIfNeeded()
-                            const hudBounds = await hud.boundingBox()
-                            const scrolledPanelBounds = await panel.boundingBox()
-                            expect(hudBounds?.y, 'The mobile status and cargo summary must remain reachable').toBeGreaterThanOrEqual(
-                                scrolledPanelBounds?.y ?? Number.POSITIVE_INFINITY
-                            )
-                            expect(
-                                hudBounds && scrolledPanelBounds && hudBounds.y + hudBounds.height,
-                                'The complete mobile status and cargo summary must fit inside the scrollable panel'
-                            ).toBeLessThanOrEqual((scrolledPanelBounds?.y ?? 0) + (scrolledPanelBounds?.height ?? 0) + 1)
+                            await expect(hud, 'The mobile status and cargo summary must remain reachable').toBeVisible()
+                            await expectFullViewportLayout(`MMOOMM mobile telemetry ${state.locale}/${state.theme}`)
+                            await expectVisibleStageContents(`MMOOMM mobile telemetry ${state.locale}/${state.theme}`)
                             const hudScreenshotPath = testInfo.outputPath(
                                 `mmoomm-full-window-${state.locale}-${state.theme}-mobile-hud.png`
                             )
@@ -295,16 +392,16 @@ test.describe('MMOOMM authenticated full-window PlayCanvas runtime', () => {
 
                             try {
                                 await expect(takeShipControl, 'The localized lease acquisition action must be visible').toBeVisible()
-                                await expect(releaseShipControl, 'The release action must stay hidden before ownership').toHaveCount(0)
-                                await expect(activeLeaseStatus, 'No active lease may be displayed before ownership').toHaveCount(0)
-                                await expect(
-                                    moveToTarget,
-                                    'Movement must stay locked before the owner acquires the ship lease'
-                                ).toBeDisabled()
+                                await expect(takeShipControl, 'Automatic control disables manual acquisition').toBeDisabled()
+                                await expect(releaseShipControl, 'Automatic control exposes the release action').toBeVisible()
+                                await expect(activeLeaseStatus, 'The owner starts with an active control lease').toBeVisible({
+                                    timeout: 30_000
+                                })
+                                await expect(moveToTarget, 'Ship movement is available on first entry').toBeEnabled()
                                 expect(
                                     await ensureMmoommShipControlLease(page, gameUi, 'MMOOMM full-window owner en/dark/desktop'),
-                                    'The owner must acquire the lease through the visible localized action'
-                                ).toBe(true)
+                                    'The owner must not need a manual lease acquisition click'
+                                ).toBe(false)
                                 await expect(activeLeaseStatus, 'The owner must see the active control lease').toBeVisible({
                                     timeout: 30_000
                                 })
@@ -449,7 +546,11 @@ test.describe('MMOOMM authenticated full-window PlayCanvas runtime', () => {
                                     })
                                     await expect(secondPlayerPage.locator('[class^="Mui"], [class*=" Mui"]')).toHaveCount(0)
                                     await expect(secondPlayerUi).toBeVisible({ timeout: 180_000 })
-                                    await completeMmoommFirstFlight(secondPlayerPage, 'MMOOMM full-window second player ru/dark/desktop')
+                                    await completeMmoommFirstFlight(
+                                        secondPlayerPage,
+                                        'MMOOMM full-window second player ru/dark/desktop',
+                                        'required'
+                                    )
                                     await expect(secondPlayerUi.locator('.mmoomm-browser-ui__status-message')).toContainText('Подключено', {
                                         timeout: 180_000
                                     })
@@ -499,30 +600,21 @@ test.describe('MMOOMM authenticated full-window PlayCanvas runtime', () => {
                                     const secondPlayerStop = secondPlayerUi.getByRole('button', { name: 'Остановить', exact: true })
                                     const secondPlayerLeaseStatus = secondPlayerUi.getByText('Управление кораблём активно', { exact: true })
                                     await expect(activeLeaseStatus, 'The first player retains control of their own ship').toBeVisible()
-                                    await expect(
-                                        secondPlayerTakeControl,
-                                        'A second player can request control of their own ship'
-                                    ).toBeVisible()
+                                    await expect(secondPlayerTakeControl, 'The second player starts with automatic control').toBeDisabled()
                                     await expect(
                                         secondPlayerReleaseControl,
-                                        'The second player has no lease before acquisition'
-                                    ).toHaveCount(0)
-                                    await expect(
-                                        secondPlayerLeaseStatus,
-                                        'The second player has no active lease before acquisition'
-                                    ).toHaveCount(0)
-                                    await expect(
-                                        secondPlayerMove,
-                                        'Ship movement stays locked for the second player before acquiring its control lease'
-                                    ).toBeDisabled()
+                                        'The second player can release automatic control'
+                                    ).toBeVisible()
+                                    await expect(secondPlayerLeaseStatus, 'The second player lease is active').toBeVisible()
+                                    await expect(secondPlayerMove, 'The second player can move the ship immediately').toBeEnabled()
                                     expect(
                                         await ensureMmoommShipControlLease(
                                             secondPlayerPage,
                                             secondPlayerUi,
                                             'MMOOMM full-window second player ru/dark/desktop'
                                         ),
-                                        'The Russian lease action must grant control through the visible localized action'
-                                    ).toBe(true)
+                                        'The second player must not need a manual lease acquisition click'
+                                    ).toBe(false)
                                     await expect(secondPlayerLeaseStatus).toBeVisible({ timeout: 30_000 })
                                     await expect(
                                         secondPlayerReleaseControl,
@@ -698,20 +790,17 @@ test.describe('MMOOMM authenticated full-window PlayCanvas runtime', () => {
                                     exact: true
                                 })
                                 const contenderMovement = contenderUi.getByRole('button', { name: 'Move to target', exact: true })
-                                await expect(
-                                    contenderTakeControl,
-                                    'The same owner can attempt control from the independent context'
-                                ).toBeEnabled()
+                                await expect(contenderTakeControl, 'The automatic contender action is visible').toBeVisible()
+                                await expect(contenderUi.locator('[data-mmoomm-control-lease-status]')).toHaveText(
+                                    'Could not acquire ship control. Try again.',
+                                    { timeout: 30_000 }
+                                )
                                 await expect(contenderMovement, 'Movement starts locked without a control lease').toBeDisabled()
 
                                 await page.bringToFront()
                                 await expect(activeLeaseStatus, 'The original owner keeps the active lease').toBeVisible()
                                 await expect(moveToTarget).toBeEnabled()
-                                await contenderTakeControl.click()
-                                await expect(
-                                    contenderUi.getByText('Could not acquire ship control. Try again.', { exact: true }),
-                                    'The server must refuse a second controller for the same ship with a localized user message'
-                                ).toBeVisible({ timeout: 30_000 })
+                                await expect(contenderTakeControl, 'A denied automatic request leaves manual retry available').toBeEnabled()
                                 await expect(contenderMovement, 'Movement stays locked in the context without the lease').toBeDisabled()
                                 await expectMmoommRuntimeNoTechnicalLeakage(contenderUi, 'MMOOMM lease contender en/dark/desktop')
 

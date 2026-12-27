@@ -106,7 +106,8 @@ export function createApplicationsServiceRoutes(
             getRequestScopedDbExecutor,
             loadPublishedApplicationSyncContext,
             options.suiteArchiveMetahubRestoreHost,
-            options.loadSuiteArchiveMetahubAuthoringSnapshot
+            options.loadSuiteArchiveMetahubAuthoringSnapshot,
+            syncEnsureAuth
         )
     )
 

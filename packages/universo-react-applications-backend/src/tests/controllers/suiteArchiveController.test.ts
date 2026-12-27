@@ -142,6 +142,26 @@ const createLink = (publicationId: string, connectorId: string, id: string): App
         schemaOptions: {},
         sortOrder: 0,
         connectorSortOrder: 0,
+        metahubName: {
+            _schema: '1',
+            _primary: 'en',
+            locales: {
+                en: {
+                    content: 'Flight Operations',
+                    version: 1,
+                    isActive: true,
+                    createdAt: '2026-12-01T00:00:00.000Z',
+                    updatedAt: '2026-12-01T00:00:00.000Z'
+                },
+                ru: {
+                    content: 'Управление полётом',
+                    version: 1,
+                    isActive: true,
+                    createdAt: '2026-12-01T00:00:00.000Z',
+                    updatedAt: '2026-12-01T00:00:00.000Z'
+                }
+            }
+        },
         version: 1,
         createdAt: new Date('2026-12-06T10:00:00.000Z'),
         updatedAt: new Date('2026-12-06T10:00:00.000Z')
@@ -350,6 +370,24 @@ describe('suite archive export controller', () => {
         const archiveBytes = res.send.mock.calls[0]?.[0] as Uint8Array
         const archive = await readSuiteArchiveZip(archiveBytes, (value) => suiteArchiveManifestSchema.parse(value))
         expect(archive.manifest.metahubs.map(({ sourceId }) => sourceId).sort()).toEqual([metahubIdA, metahubIdB].sort())
+        for (const metahub of archive.manifest.metahubs) {
+            const snapshotFile = archive.manifest.files.find(
+                (file) => file.kind === 'metahub-snapshot' && file.sourceId === metahub.sourceId
+            )
+            expect(snapshotFile).toBeDefined()
+            if (!snapshotFile) throw new Error(`Snapshot file for ${metahub.sourceId} is unavailable`)
+            const snapshotBytes = archive.files.get(snapshotFile.path)
+            expect(snapshotBytes).toBeDefined()
+            if (!snapshotBytes) throw new Error(`Snapshot bytes for ${metahub.sourceId} are unavailable`)
+            expect(JSON.parse(new TextDecoder().decode(snapshotBytes))).toMatchObject({
+                sourceDisplayName: {
+                    locales: {
+                        en: { content: 'Flight Operations' },
+                        ru: { content: 'Управление полётом' }
+                    }
+                }
+            })
+        }
         expect(archive.manifest.metahubRootSourceIds.sort()).toEqual([metahubIdA, metahubIdB].sort())
         expect(archive.manifest.metahubs.find(({ sourceId }) => sourceId === metahubIdA)?.snapshotHash).toBe(
             rawPublicationSnapshotHash(contextsByPublication.get(publicationIdA)!)
@@ -488,6 +526,12 @@ describe('suite archive export controller', () => {
         expect(archiveSnapshot.restoreSnapshot).toMatchObject({
             metahubId: metahubIdA,
             playcanvasProjects: { projects: [{ id: 'trusted-project' }], generatedArtifacts: [] }
+        })
+        expect(archiveSnapshot.sourceDisplayName).toMatchObject({
+            locales: {
+                en: { content: 'Flight Operations' },
+                ru: { content: 'Управление полётом' }
+            }
         })
         expect(archive.manifest.metahubs[0]?.snapshotHash).toBe(rawPublicationSnapshotHash(context))
     })

@@ -11,10 +11,11 @@ import {
 } from './support/mmoommProductAdapterEnvironment.mjs'
 import { startManagedBackendRestartControl } from './support/managedBackendRestart.mjs'
 
-const env = loadE2eEnvironment()
+const playwrightArgs = process.argv.slice(2)
+const isMmoommSuiteArchiveImportRun = playwrightArgs.some((argument) => argument.endsWith('mmoomm-mvp-plus-suite-import.spec.ts'))
+const env = loadE2eEnvironment({ defaultE2eDatabasePoolMax: isMmoommSuiteArchiveImportRun ? 5 : undefined })
 ensureE2eDirectories()
 
-const playwrightArgs = process.argv.slice(2)
 const pingUrl = `${env.baseURL}/api/v1/ping`
 const resolvedBaseURL = new URL(env.baseURL)
 const mmoommAdapterEnvironment = requiresMmoommProductAdapter(playwrightArgs)
@@ -23,7 +24,7 @@ const mmoommAdapterEnvironment = requiresMmoommProductAdapter(playwrightArgs)
           requireGitProvenance: requiresImmutableMmoommProductLock(playwrightArgs)
       })
     : {}
-const requiresManagedBackendRestart = playwrightArgs.some((argument) => argument.endsWith('mmoomm-mvp-plus-suite-import.spec.ts'))
+const requiresManagedBackendRestart = isMmoommSuiteArchiveImportRun
 const baseCommandEnv = {
     ...withoutE2eRunLockDelegation(process.env),
     ...mmoommAdapterEnvironment,

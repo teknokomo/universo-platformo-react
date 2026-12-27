@@ -102,19 +102,20 @@ import type { DbExecutor } from '@universo-react/utils/database'
 import type { VersionedLocalizedContent } from '@universo-react/types'
 
 function createMockExecutor(queryFn?: jest.Mock): DbExecutor {
-    const qFn = queryFn ?? jest.fn(async () => [])
-    return {
+    const qFn =
+        queryFn ??
+        jest.fn(async (sql: string) => {
+            if (sql.includes('pg_try_advisory_xact_lock')) return [{ acquired: true }]
+            return []
+        })
+    const createExecutor = (): DbExecutor => ({
         query: qFn,
         transaction: jest.fn(async (cb: (tx: DbExecutor) => Promise<unknown>) => {
-            const txExec: DbExecutor = {
-                query: qFn,
-                transaction: jest.fn(),
-                isReleased: () => false
-            }
-            return cb(txExec)
+            return cb(createExecutor())
         }),
         isReleased: () => false
-    }
+    })
+    return createExecutor()
 }
 
 const createLocalizedName = (value: string): VersionedLocalizedContent<string> => ({
@@ -164,9 +165,57 @@ describe('MetahubBranchesService', () => {
             })
         ).rejects.toThrow('init failed')
 
-        expect(exec.transaction).not.toHaveBeenCalled()
+        expect(exec.transaction).toHaveBeenCalledTimes(1)
         expect(mockDropSchema).toHaveBeenCalledWith(TEST_METAHUB_BRANCH_SCHEMA_1)
-        expect(mockReleaseAdvisoryLock).toHaveBeenCalled()
+        expect(mockAcquireAdvisoryLock).not.toHaveBeenCalled()
+        expect(mockReleaseAdvisoryLock).not.toHaveBeenCalled()
+    })
+
+    it('uses a transaction-scoped advisory lock from the supplied executor', async () => {
+        mockFindMetahubById.mockResolvedValue({
+            id: TEST_METAHUB_ID,
+            defaultBranchId: null,
+            templateVersionId: null
+        })
+        mockFindMetahubForUpdate.mockResolvedValue({
+            id: TEST_METAHUB_ID,
+            defaultBranchId: null,
+            templateVersionId: null
+        })
+        mockCreateBranchRow.mockResolvedValue({ id: 'branch-1' })
+        mockUpdateMetahubFieldsRaw.mockResolvedValue(undefined)
+
+        const exec = createMockExecutor()
+        const service = new MetahubBranchesService(exec)
+
+        await service.createInitialBranch({
+            metahubId: TEST_METAHUB_ID,
+            codename: 'main',
+            name: createLocalizedName('Main')
+        })
+
+        const lockCall = (exec.query as jest.Mock).mock.calls.find(([sql]) => String(sql).includes('pg_try_advisory_xact_lock'))
+        expect(lockCall).toEqual([expect.stringContaining('pg_try_advisory_xact_lock'), ['metahub:branch-create']])
+        expect(mockAcquireAdvisoryLock).not.toHaveBeenCalled()
+        expect(mockReleaseAdvisoryLock).not.toHaveBeenCalled()
+    })
+
+    it('does not initialize a schema when the transaction-scoped initial-branch lock is unavailable', async () => {
+        const queryMock = jest.fn(async (sql: string) => {
+            if (sql.includes('pg_try_advisory_xact_lock')) return [{ acquired: false }]
+            return []
+        })
+        const service = new MetahubBranchesService(createMockExecutor(queryMock))
+
+        await expect(
+            service.createInitialBranch({
+                metahubId: TEST_METAHUB_ID,
+                codename: 'main',
+                name: createLocalizedName('Main')
+            })
+        ).rejects.toMatchObject({ statusCode: 409, code: 'BRANCH_CREATION_IN_PROGRESS' })
+
+        expect(mockInitializeSchema).not.toHaveBeenCalled()
     })
 
     it('listBranches excludes soft-deleted rows', async () => {
@@ -244,6 +293,7 @@ describe('MetahubBranchesService', () => {
         ).rejects.toThrow(`Branch rollback cleanup failed for schema "${TEST_METAHUB_BRANCH_SCHEMA_1}": drop failed`)
 
         expect(mockDropSchema).toHaveBeenCalledWith(TEST_METAHUB_BRANCH_SCHEMA_1)
+        expect(mockReleaseAdvisoryLock).not.toHaveBeenCalled()
     })
 
     it('uses manifest minStructureVersion for branch created without source', async () => {

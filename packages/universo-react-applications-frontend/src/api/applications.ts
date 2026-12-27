@@ -143,8 +143,16 @@ export interface ApplicationPaginationParams extends PaginationParams {
 
 // ============ APPLICATIONS ============
 
-export const listApplications = async (params?: ApplicationPaginationParams): Promise<PaginatedResponse<Application>> => {
-    const response = await apiClient.get<{ items: Application[]; total: number; limit: number; offset: number }>('/applications', {
+export const listApplications = async (
+    params?: ApplicationPaginationParams
+): Promise<PaginatedResponse<Application> & { meta?: { configurationOnlyTotal: number } }> => {
+    const response = await apiClient.get<{
+        items: Application[]
+        total: number
+        limit: number
+        offset: number
+        meta?: { configurationOnlyTotal?: number }
+    }>('/applications', {
         params: {
             limit: params?.limit,
             offset: params?.offset,
@@ -170,7 +178,8 @@ export const listApplications = async (params?: ApplicationPaginationParams): Pr
             offset,
             count,
             hasMore: offset + count < total
-        }
+        },
+        meta: { configurationOnlyTotal: response.data.meta?.configurationOnlyTotal ?? 0 }
     }
 }
 

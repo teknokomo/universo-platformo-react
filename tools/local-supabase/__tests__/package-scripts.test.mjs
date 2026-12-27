@@ -9,12 +9,14 @@ describe('local Supabase package scripts', () => {
     it('keeps destructive local start behind env generation and doctor checks', () => {
         const script = rootPackageJson.scripts['start:allclean:local-supabase']
 
+        expect(script).toContain('pnpm supabase:local:stop')
         expect(script).toContain('pnpm supabase:local:start')
         expect(script).toContain('pnpm doctor:local-supabase')
         expect(script).toContain('_FORCE_DATABASE_RESET=true')
         expect(script).toContain('UNIVERSO_ENV_FILE=.env.local-supabase')
         expect(script).toContain('UNIVERSO_FRONTEND_ENV_FILE=packages/universo-react-core-frontend/.env.local-supabase')
         expect(script).not.toContain(legacyCoreFrontendBasePath)
+        expect(script.indexOf('pnpm supabase:local:stop')).toBeLessThan(script.indexOf('pnpm supabase:local:start'))
         expect(script.indexOf('pnpm supabase:local:start')).toBeLessThan(script.indexOf('pnpm doctor:local-supabase'))
         expect(script.indexOf('pnpm doctor:local-supabase')).toBeLessThan(script.indexOf('pnpm clean:all'))
     })
@@ -41,6 +43,7 @@ describe('local Supabase package scripts', () => {
         expect(startScript.indexOf('pnpm supabase:local:start:minimal')).toBeLessThan(startScript.indexOf('pnpm doctor:local-supabase'))
 
         expect(allcleanScript).toContain('pnpm supabase:local:start:minimal')
+        expect(allcleanScript).toContain('pnpm supabase:local:stop')
         expect(allcleanScript).toContain('pnpm doctor:local-supabase')
         expect(allcleanScript).toContain('pnpm clean:all')
         expect(allcleanScript).toContain('pnpm install')
@@ -49,6 +52,10 @@ describe('local Supabase package scripts', () => {
         expect(allcleanScript).toContain('UNIVERSO_ENV_FILE=.env.local-supabase')
         expect(allcleanScript).not.toContain('startMmoommLocalSupabase')
         expect(allcleanScript).not.toContain(legacyCoreFrontendBasePath)
+        expect(allcleanScript.indexOf('pnpm supabase:local:stop')).toBeLessThan(allcleanScript.indexOf('pnpm supabase:local:start:minimal'))
+        expect(allcleanScript.indexOf('pnpm supabase:local:start:minimal')).toBeLessThan(
+            allcleanScript.indexOf('pnpm doctor:local-supabase')
+        )
 
         expect(rootPackageJson.scripts['start:mmoomm:allclean:local-supabase:minimal']).toBe(
             'node tools/startMmoommLocalSupabase.mjs --clean --reset-database'

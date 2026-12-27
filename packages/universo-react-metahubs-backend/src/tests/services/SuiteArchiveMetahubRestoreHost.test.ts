@@ -107,14 +107,65 @@ describe('suite archive metahub restore host', () => {
         const sourceLock = { ...archived.sourceLock, snapshotHash: computeSnapshotHash(snapshot) }
         const sourceNode = { ...archived, sourceLock, snapshot }
         const restoreSnapshot = { ...snapshot, modules: [{ sourceCode: 'export const value = 1' }] }
-        const ordered = orderSuiteArchiveMetahubSources([{ ...sourceNode, restoreSnapshot }])
+        const sourceDisplayName = {
+            _schema: '1',
+            _primary: 'en',
+            locales: {
+                en: {
+                    content: 'Flight Operations',
+                    version: 1,
+                    isActive: true,
+                    createdAt: '2026-12-01T00:00:00.000Z',
+                    updatedAt: '2026-12-01T00:00:00.000Z'
+                },
+                ru: {
+                    content: 'Управление полётом',
+                    version: 1,
+                    isActive: true,
+                    createdAt: '2026-12-01T00:00:00.000Z',
+                    updatedAt: '2026-12-01T00:00:00.000Z'
+                }
+            }
+        }
+        const ordered = orderSuiteArchiveMetahubSources([{ ...sourceNode, restoreSnapshot, sourceDisplayName }])
 
         expect(ordered[0]?.snapshot).toBe(snapshot)
         expect(ordered[0]?.restoreSnapshot).toEqual(restoreSnapshot)
+        expect(ordered[0]?.sourceDisplayName).toEqual(sourceDisplayName)
         expect(computeSnapshotHash(ordered[0]!.snapshot)).toBe(sourceLock.snapshotHash)
         expect(() =>
             orderSuiteArchiveMetahubSources([{ ...sourceNode, restoreSnapshot: { ...restoreSnapshot, metahubId: sourceB } }])
         ).toThrow('METAHUB_ARCHIVE_RESTORE_SNAPSHOT_IDENTITY_MISMATCH')
+    })
+
+    it('rejects a source display name whose localized values are all blank', () => {
+        const archived = makeNode({
+            sourceId: sourceA,
+            publicationId: publicationA,
+            publicationVersionId: versionA,
+            namespace: 'metahub.base'
+        })
+
+        expect(() =>
+            orderSuiteArchiveMetahubSources([
+                {
+                    ...archived,
+                    sourceDisplayName: {
+                        _schema: '1',
+                        _primary: 'en',
+                        locales: {
+                            en: {
+                                content: '   ',
+                                version: 1,
+                                isActive: true,
+                                createdAt: '2026-12-01T00:00:00.000Z',
+                                updatedAt: '2026-12-01T00:00:00.000Z'
+                            }
+                        }
+                    }
+                }
+            ])
+        ).toThrow()
     })
 
     it('remaps dependency source, publication, version, hash, and owner references', () => {

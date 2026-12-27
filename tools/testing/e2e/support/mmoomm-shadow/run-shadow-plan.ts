@@ -70,6 +70,7 @@ import {
 } from '../playcanvasEditorAuthoring'
 import { createMmoommShadowScreenshotCapture } from './capture-screenshots'
 import { completeMmoommFirstFlight } from '../mmoommFirstFlight'
+import { saveMmoommPilotPreferencesThroughUi } from '../mmoommPilotPreferencesProof'
 import type { RuntimeUxScreenshotEvidence } from '../browser/captureRuntimeUxScreenshot'
 import { assertPlanExport } from './export-contract'
 import { createDomainObjectsThroughBrowser, seedDomainRowsThroughApi } from './domain-authoring'
@@ -500,7 +501,7 @@ const runVerifyRuntime = async (
     })
     await page.goto(`/a/${applicationId}?locale=en&themeVariant=light`)
     const mainRuntime = page.locator('[data-playcanvas-runtime]')
-    await completeMmoommFirstFlight(page, `${mainProjectName} shadow runtime`)
+    await completeMmoommFirstFlight(page, `${mainProjectName} shadow runtime`, 'required')
     await expectRuntimeUxViewportMatrix(page, `${mainProjectName} shadow runtime plan viewports`, {
         viewports: params.viewports,
         beforeEachViewport: async () => {
@@ -521,6 +522,7 @@ const runVerifyRuntime = async (
             screenshots.push(await captureMainScreenshot(viewport))
         }
     })
+    await saveMmoommPilotPreferencesThroughUi(page, `${mainProjectName} shadow pilot preferences`)
     const labQuery = new URLSearchParams({
         targetKind: 'object',
         entityTypeId: labLayout.scopeEntityId,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { assertE2eCleanupPolicyIsSafe, normalizeCleanupMode } from './load-e2e-env.mjs'
+import { assertE2eCleanupPolicyIsSafe, normalizeCleanupMode, resolveE2eDatabasePoolMax } from './load-e2e-env.mjs'
 
 const dedicatedLocalPolicy = {
     provider: 'local',
@@ -22,6 +22,12 @@ test('cleanup mode defaults to cleanup and rejects unknown values', () => {
     assert.equal(normalizeCleanupMode(undefined), 'cleanup')
     assert.equal(normalizeCleanupMode(' PRESERVE '), 'preserve')
     assert.throws(() => normalizeCleanupMode('keep'), /Expected 'cleanup' or 'preserve'/u)
+})
+
+test('suite pool defaults are used only when no explicit E2E pool override is present', () => {
+    assert.equal(resolveE2eDatabasePoolMax('15', undefined, 5), 5)
+    assert.equal(resolveE2eDatabasePoolMax('15', '20', 5), 20)
+    assert.equal(resolveE2eDatabasePoolMax('20', undefined, undefined), 20)
 })
 
 test('preserve mode accepts only an explicit dedicated local E2E rollback context', () => {

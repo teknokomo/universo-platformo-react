@@ -282,17 +282,33 @@ export const executeControllerCommand = async (params: {
     }
 
     const state = policy.createMmoommControllerLeaseState({ shipId: ship.id, ownerUserId, fencingToken, lease })
-    const transition = parseTransition(
-        policy.transitionMmoommControllerLease(state, {
-            type: command.commandName.slice('mmoomm.control.'.length),
-            ship: { shipId: ship.id, ownerUserId },
-            actorUserId: context.actorId,
-            controllerId: payload.controllerId,
-            ...(command.commandName === 'mmoomm.control.acquire' ? {} : { fencingToken: payload.fencingToken }),
-            nowMs,
-            ...(command.commandName === 'mmoomm.control.revoke' ? {} : { leaseDurationMs: LEASE_DURATION_MS })
-        })
-    )
+    const transitionValue = policy.transitionMmoommControllerLease(state, {
+        type: command.commandName.slice('mmoomm.control.'.length),
+        ship: { shipId: ship.id, ownerUserId },
+        actorUserId: context.actorId,
+        controllerId: payload.controllerId,
+        ...(command.commandName === 'mmoomm.control.acquire' ? {} : { fencingToken: payload.fencingToken }),
+        nowMs,
+        ...(command.commandName === 'mmoomm.control.revoke' ? {} : { leaseDurationMs: LEASE_DURATION_MS })
+    })
+    if (
+        command.commandName === 'mmoomm.control.acquire' &&
+        isPlainRecord(transitionValue) &&
+        transitionValue.ok === false &&
+        transitionValue.code === 'LEASE_HELD' &&
+        isPlainRecord(transitionValue.state) &&
+        isPlainRecord(transitionValue.state.lease)
+    ) {
+        const leaseExpiresAtMs = readFiniteNumber(transitionValue.state.lease.expiresAtMs)
+        if (leaseExpiresAtMs !== null && leaseExpiresAtMs > nowMs) {
+            throw new UpdateFailure(409, {
+                error: 'Ship control is held by another controller',
+                code: 'RUNTIME_MMOOMM_CONTROL_LEASE_HELD',
+                details: { retryAfterMs: leaseExpiresAtMs - nowMs }
+            })
+        }
+    }
+    const transition = parseTransition(transitionValue)
     if (!transition.changed) {
         return {
             response: commandResponse(command.operationId, {

@@ -65,6 +65,7 @@ describe('local Supabase profiles', () => {
         expect(config).toContain('port = 55322')
         expect(config).toContain('port = 55323')
         expect(config).toContain('shadow_port = 55320')
+        expect(config).toContain('[db.settings]\nmax_locks_per_transaction = 4096')
         expect(config).toContain('api_url = "http://127.0.0.1:55321"')
         expect(config).toContain('site_url = "http://localhost:3100"')
         expect(config).toContain('http://127.0.0.1:3100')

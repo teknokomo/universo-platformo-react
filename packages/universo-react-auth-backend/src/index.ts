@@ -6,7 +6,7 @@ export type { LegalConsentDocumentVersions } from './services/legalConsentPolicy
 export { validateCaptcha } from './services/captchaService'
 export { validateRequiredGuestCaptcha } from './services/captchaService'
 export { ensureAuth } from './middlewares/ensureAuth'
-export { createEnsureAuthWithRls } from './middlewares/ensureAuthWithRls'
+export { createEnsureAuthWithRls, waitForRlsRequestTransactionCleanup } from './middlewares/ensureAuthWithRls'
 export { applyRlsContext } from './utils/rlsContext'
 export { assertSupabaseJwtVerificationConfig, verifySupabaseJwt } from './utils/verifySupabaseJwt'
 export type { SessionTokens, AuthenticatedRequest, SessionWithTokens } from './services/supabaseSession'

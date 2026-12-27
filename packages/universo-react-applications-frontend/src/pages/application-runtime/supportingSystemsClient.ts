@@ -258,7 +258,7 @@ const structurePlacementMutationResultSchema = z
 
 const shipIntegritySnapshotSchema = z
     .object({
-        shipName: z.string().trim().min(1).max(120),
+        shipName: localizedTextSchema,
         systemName: localizedTextSchema,
         revision: revisionSchema,
         serverNowMs: revisionSchema,

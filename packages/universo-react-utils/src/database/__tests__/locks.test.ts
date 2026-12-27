@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
     acquireAdvisoryXactSharedLock,
     acquireTwoKeyAdvisoryXactLock,
+    tryAcquireAdvisoryXactLock,
     tryWithAdvisoryLock,
     withAdvisoryLock,
     withTransactionSavepoint
@@ -102,6 +103,25 @@ describe('tryWithAdvisoryLock', () => {
         })
         const result = await tryWithAdvisoryLock(exec, 'key', async () => 'done')
         expect(result).toBeNull()
+    })
+})
+
+describe('tryAcquireAdvisoryXactLock', () => {
+    it('tries a transaction lock on the supplied connection and returns true', async () => {
+        const exec = mockExecutor()._txExecutor!
+
+        await expect(tryAcquireAdvisoryXactLock(exec, 'app-sync:application-id')).resolves.toBe(true)
+        expect(exec.query).toHaveBeenCalledWith('SELECT pg_try_advisory_xact_lock(hashtextextended($1::text, 0)) AS acquired', [
+            'app-sync:application-id'
+        ])
+        expect(exec.transaction).not.toHaveBeenCalled()
+    })
+
+    it('returns false when another transaction owns the lock', async () => {
+        const exec = mockExecutor()._txExecutor!
+        exec.query = vi.fn(async () => [{ acquired: false }])
+
+        await expect(tryAcquireAdvisoryXactLock(exec, 'app-sync:application-id')).resolves.toBe(false)
     })
 })
 

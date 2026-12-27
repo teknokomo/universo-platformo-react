@@ -3,7 +3,12 @@ import { createHash } from 'node:crypto'
 import stableStringify from 'json-stable-stringify'
 import { z } from 'zod'
 import { SUITE_ARCHIVE_DATA_CATEGORIES } from '@teknokomo/platformo-react-contracts/archive'
-import { CURRENT_METAHUB_SNAPSHOT_FORMAT_VERSION, CURRENT_METAHUB_STRUCTURE_VERSION_SEMVER, uuidV7Schema } from '@universo-react/types'
+import {
+    CURRENT_METAHUB_SNAPSHOT_FORMAT_VERSION,
+    CURRENT_METAHUB_STRUCTURE_VERSION_SEMVER,
+    uuidV7Schema,
+    type VersionedLocalizedContent
+} from '@universo-react/types'
 import { validateMarketingSnapshotTransportLayouts, validateSnapshotLayoutIdentities, type DbExecutor } from '@universo-react/utils'
 import type { ApplicationConnectorPublicationLink } from '../persistence/connectorsStore'
 import { findApplicationCopySource } from '../persistence/applicationsStore'
@@ -203,6 +208,7 @@ export interface LoadedMetahubSourceNode {
     readonly snapshotHash: string
     readonly snapshotBytes: Uint8Array
     readonly sourceSnapshotSha256: string
+    readonly sourceDisplayName?: VersionedLocalizedContent<string>
 }
 
 interface LoadedPublicationGraph {
@@ -397,13 +403,16 @@ export const publicationGraphFingerprint = (graph: LoadedPublicationGraph): stri
             sourceMetahubId,
             sourceSnapshotSha256
         })),
-        sourceNodes: graph.sourceNodes.map(({ sourceLock, publicationId, publicationVersionId, snapshotHash, sourceSnapshotSha256 }) => ({
-            sourceLock,
-            publicationId,
-            publicationVersionId,
-            snapshotHash,
-            sourceSnapshotSha256
-        }))
+        sourceNodes: graph.sourceNodes.map(
+            ({ sourceLock, publicationId, publicationVersionId, snapshotHash, sourceSnapshotSha256, sourceDisplayName }) => ({
+                sourceLock,
+                publicationId,
+                publicationVersionId,
+                snapshotHash,
+                sourceSnapshotSha256,
+                sourceDisplayName
+            })
+        )
     })
 
 export const loadPublicationGraph = async (
@@ -527,8 +536,17 @@ export const loadPublicationGraph = async (
     })
 
     const contextByExactVersion = new Map<string, PublishedApplicationSyncContext>()
+    const sourceDisplayNameByExactVersion = new Map<string, VersionedLocalizedContent<string>>()
     for (const { syncContext } of loaded) {
         contextByExactVersion.set(`${syncContext.publicationId}\u0000${syncContext.publicationVersionId}`, syncContext)
+    }
+    for (const publication of publications) {
+        if (publication.link.metahubName) {
+            sourceDisplayNameByExactVersion.set(
+                `${publication.syncContext.publicationId}\u0000${publication.syncContext.publicationVersionId}`,
+                publication.link.metahubName
+            )
+        }
     }
     const sourceNodeById = new Map<string, LoadedMetahubSourceNode>()
     const sourceTraversalState = new Map<string, 'visiting' | 'complete'>()
@@ -559,6 +577,9 @@ export const loadPublicationGraph = async (
         const runtimeSnapshot = asRecord(syncContext.snapshot)
         const sourceMetahubId = rawSnapshot?.metahubId
         const sourceGraph = metahubPublicationSourceGraphSchema.safeParse(rawSnapshot?.sourceGraph)
+        const sourceDisplayName = sourceDisplayNameByExactVersion.get(
+            `${syncContext.publicationId}\u0000${syncContext.publicationVersionId}`
+        )
         if (
             !rawSnapshot ||
             !runtimeSnapshot ||
@@ -653,7 +674,8 @@ export const loadPublicationGraph = async (
             publicationVersionId: syncContext.publicationVersionId,
             snapshotHash,
             snapshotBytes,
-            sourceSnapshotSha256: fileSha256(snapshotBytes)
+            sourceSnapshotSha256: fileSha256(snapshotBytes),
+            ...(sourceDisplayName ? { sourceDisplayName } : {})
         }
 
         const traversalState = sourceTraversalState.get(sourceLock.sourceId)
