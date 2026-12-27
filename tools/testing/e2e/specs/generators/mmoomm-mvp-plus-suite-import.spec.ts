@@ -19,7 +19,7 @@ import {
 } from '../../support/backend/api-session.mjs'
 import { createBootstrapApiContext, disposeBootstrapApiContext } from '../../support/backend/bootstrap.mjs'
 import { withE2eDatabaseClient } from '../../support/backend/e2eDatabase.mjs'
-import { recordCreatedGlobalUser } from '../../support/backend/run-manifest.mjs'
+import { recordCreatedApplication, recordCreatedGlobalUser } from '../../support/backend/run-manifest.mjs'
 import { applyBrowserPreferences } from '../../support/browser/preferences'
 import { createLoggedInBrowserContext, loginThroughUi } from '../../support/browser/auth'
 import { expectNoPageHorizontalOverflow, expectNoTechnicalLeakage } from '../../support/browser/runtimeUx'
@@ -902,6 +902,9 @@ test('@generator imports the product ZIP into a separately reset clean target', 
             'Suite archive import response'
         )
         const importedApplicationIds = loadImportedApplicationIdsBySourceId(importResult, expectedImportedApplications)
+        for (const targetApplicationId of importedApplicationIds.values()) {
+            await recordCreatedApplication({ id: targetApplicationId })
+        }
         const expectedRuntimeApplications = expectedImportedApplications
             .filter(({ key }) => key === 'mmoomm-full-window' || key === 'ringo-standalone')
             .map(({ sourceApplicationId, name }) => {
@@ -2832,6 +2835,14 @@ test('@generator imports the product ZIP into a separately reset clean target', 
         await expect(integrityHazardButton, `${primaryJourneyLabel}: the authorized integrity test action must be available`).toBeEnabled()
         await integrityHazardButton.click()
         // Realtime refresh can replace the transient success copy; prove the durable mutation below.
+        await expect
+            .poll(async () => {
+                const result = await executeRequiredRuntimeCommand(api, importedMmoommId, runtimeWidgetId, 'mmoomm.ship-integrity.snapshot')
+                return result.kind === 'snapshot' && isRecord(result.snapshot)
+                    ? requireNumber(result.snapshot.integrity, 'Ship integrity after hazard')
+                    : Number.POSITIVE_INFINITY
+            })
+            .toBeLessThan(requireNumber(integrityBefore.integrity, 'Ship integrity before hazard'))
         const hazardResult = await executeRequiredRuntimeCommand(api, importedMmoommId, runtimeWidgetId, 'mmoomm.ship-integrity.snapshot')
         expect(hazardResult.kind).toBe('snapshot')
         let integrityAfter = requireRecord(hazardResult.snapshot, 'Ship integrity snapshot after browser hazard action')

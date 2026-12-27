@@ -2,6 +2,7 @@ import type { Request, Response } from 'express'
 import type { DbExecutor } from '@universo-react/utils'
 import type { ApplicationLayoutSnapshot } from '@universo-react/types'
 import { createHash } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js'
 import {
     SUITE_DATA_TRANSFER_PACKAGE_CONFIGURATION_PATH,
@@ -23,12 +24,21 @@ const mockCheckpointSuiteArchiveMetahubRestore = jest.fn()
 const mockCompleteSuiteArchiveMetahubRestore = jest.fn()
 const mockSyncApplicationSchemaFromSource = jest.fn()
 const mockApplyRlsContext = jest.fn()
+const mockWaitForRlsRequestTransactionCleanup = jest.fn(async (response: Response) => {
+    if (response.writableFinished || response.destroyed) return
+    await new Promise<void>((resolve) => {
+        response.once('finish', resolve)
+        response.once('close', resolve)
+    })
+})
 const mockRestoreApplicationLayoutArchiveState = jest.fn()
 const mockRequestExecutorQuery = jest.fn(async (_sql?: string, _parameters?: unknown[]) => [{ acquired: true }])
+const mockRootTransactionQuery = jest.fn(async (_sql?: string, _parameters?: unknown[]) => [{ acquired: true }])
 
 jest.mock('../../shared/runtimeHelpers', () => ({ resolveUserId: (...args: unknown[]) => mockResolveUserId(...args) }))
 jest.mock('@universo-react/auth-backend', () => ({
-    applyRlsContext: (...args: unknown[]) => mockApplyRlsContext(...args)
+    applyRlsContext: (...args: unknown[]) => mockApplyRlsContext(...args),
+    waitForRlsRequestTransactionCleanup: (response: Response) => mockWaitForRlsRequestTransactionCleanup(response)
 }))
 jest.mock('../../routes/guards', () => ({ ensureApplicationAccess: (...args: unknown[]) => mockEnsureApplicationAccess(...args) }))
 jest.mock('../../persistence/applicationsStore', () => ({
@@ -68,13 +78,26 @@ const executor = {
     isReleased: jest.fn(() => false)
 } as unknown as DbExecutor
 const stagedTransactionExecutor = {
-    query: jest.fn(),
+    query: mockRootTransactionQuery,
     transaction: jest.fn(),
     isReleased: jest.fn(() => false)
 } as unknown as DbExecutor
+let rootTransactionCallCount = 0
+let firstRootTransactionCompleted = false
 const rootExecutor = {
-    transaction: jest.fn(async <T>(work: (executor: DbExecutor) => Promise<T>) => work(stagedTransactionExecutor))
+    transaction: jest.fn(async <T>(work: (executor: DbExecutor) => Promise<T>) => {
+        const transactionIndex = rootTransactionCallCount++
+        try {
+            return await work(stagedTransactionExecutor)
+        } finally {
+            if (transactionIndex === 0) firstRootTransactionCompleted = true
+        }
+    })
 } as unknown as DbExecutor
+const getAdvisoryLockKeys = (): unknown[] =>
+    mockRootTransactionQuery.mock.calls.flatMap(([sql, parameters]) =>
+        sql?.includes('pg_try_advisory_xact_lock') ? [parameters?.[0]] : []
+    )
 const emptyApplicationSourceLock: SuiteArchiveManifestDraftInput['applications'][number]['sourceCompositionLock'] = {
     schemaVersion: 1,
     orderPolicy: 'connector-publication-topological-order-v1',
@@ -289,13 +312,16 @@ const createDataTransferArchive = async (configurationArchive: Uint8Array): Prom
     return archiveWriter.close()
 }
 
-const createResponse = () => {
-    const response = {
-        status: jest.fn(),
-        json: jest.fn()
-    }
+const createResponse = (autoFinish = true) => {
+    const response = new EventEmitter() as unknown as Response & { status: jest.Mock; json: jest.Mock }
+    response.status = jest.fn()
+    response.json = jest.fn(() => {
+        Object.defineProperty(response, 'headersSent', { configurable: true, value: true })
+        if (autoFinish) setImmediate(() => response.emit('finish'))
+        return response
+    })
     response.status.mockReturnValue(response)
-    return response as unknown as Response & typeof response
+    return response
 }
 
 describe('suite archive import controller', () => {
@@ -321,6 +347,9 @@ describe('suite archive import controller', () => {
         mockVerifySuiteArchiveImportActivation.mockReset()
         mockSyncApplicationSchemaFromSource.mockReset()
         mockRequestExecutorQuery.mockReset().mockResolvedValue([{ acquired: true }])
+        mockRootTransactionQuery.mockReset().mockResolvedValue([{ acquired: true }])
+        rootTransactionCallCount = 0
+        firstRootTransactionCompleted = false
         mockResolveUserId.mockReturnValue(userId)
         mockEnsureApplicationAccess.mockResolvedValue(undefined)
         mockFindApplicationCopySource.mockResolvedValue(application)
@@ -603,7 +632,15 @@ describe('suite archive import controller', () => {
             }
         )
 
-        const applyResponse = createResponse()
+        const applyResponse = createResponse(false)
+        let notifyResponseCommitted!: () => void
+        const responseCommitRequested = new Promise<void>((resolve) => {
+            notifyResponseCommitted = resolve
+        })
+        applyResponse.json.mockImplementation(() => {
+            notifyResponseCommitted()
+            return applyResponse
+        })
         const applyRequest = {
             params: { targetApplicationId: newSuiteTargetId },
             query: {
@@ -617,7 +654,13 @@ describe('suite archive import controller', () => {
             body: archive,
             app: { locals: {} }
         } as unknown as Request
-        await controller.importArchive(applyRequest, applyResponse)
+        const applyPromise = controller.importArchive(applyRequest, applyResponse)
+        await responseCommitRequested
+        expect(applyResponse.headersSent).not.toBe(true)
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect(mockWaitForRlsRequestTransactionCleanup).toHaveBeenCalledWith(applyResponse)
+        applyResponse.emit('finish')
+        await applyPromise
 
         expect(mockStageSuiteArchiveImportTargets).toHaveBeenCalledTimes(1)
         expect(mockStageSuiteArchiveImportTargets).toHaveBeenCalledWith(stagedTransactionExecutor, expect.any(Object))
@@ -670,22 +713,12 @@ describe('suite archive import controller', () => {
                 ]
             })
         )
-        expect(mockRequestExecutorQuery).toHaveBeenCalledTimes(3)
-        expect(mockRequestExecutorQuery).toHaveBeenNthCalledWith(
-            1,
-            'SELECT pg_try_advisory_xact_lock(hashtextextended($1::text, 0)) AS acquired',
-            [`suite-archive-import:${preview.operationId}`]
-        )
-        expect(mockRequestExecutorQuery).toHaveBeenNthCalledWith(
-            2,
-            'SELECT pg_try_advisory_xact_lock(hashtextextended($1::text, 0)) AS acquired',
-            [`app-sync:${firstTargetId}`]
-        )
-        expect(mockRequestExecutorQuery).toHaveBeenNthCalledWith(
-            3,
-            'SELECT pg_try_advisory_xact_lock(hashtextextended($1::text, 0)) AS acquired',
-            [`app-sync:${secondTargetId}`]
-        )
+        expect(getAdvisoryLockKeys()).toEqual([
+            'suite-archive-import:global',
+            `suite-archive-import:${preview.operationId}`,
+            `app-sync:${firstTargetId}`,
+            `app-sync:${secondTargetId}`
+        ])
         expect(applyResponse.status).toHaveBeenCalledWith(200)
         expect(applyResponse.json).toHaveBeenCalledWith(
             expect.objectContaining({
@@ -718,6 +751,69 @@ describe('suite archive import controller', () => {
                 }
             })
         )
+    })
+
+    it('keeps coordinator locks until durable staging stops after the HTTP response closes', async () => {
+        const controller = createSuiteArchiveImportController(
+            () => executor,
+            () => rootExecutor
+        )
+        const archive = await createArchive()
+        const previewResponse = createResponse()
+        const previewRequest = {
+            params: { targetApplicationId: newSuiteTargetId },
+            query: { mode: 'dry-run', sourceApplicationId },
+            header: jest.fn(() => 'application/zip'),
+            headers: { authorization: 'Bearer suite-import-test-token' },
+            body: archive,
+            app: { locals: {} }
+        } as unknown as Request
+        await controller.importArchive(previewRequest, previewResponse)
+        const preview = previewResponse.json.mock.calls[0]?.[0] as { previewFingerprint: string; operationId: string }
+
+        let markStageStarted!: () => void
+        let releaseStage!: () => void
+        const stageStarted = new Promise<void>((resolve) => {
+            markStageStarted = resolve
+        })
+        const stageGate = new Promise<void>((resolve) => {
+            releaseStage = resolve
+        })
+        mockStageSuiteArchiveImportTargets.mockImplementation(async () => {
+            markStageStarted()
+            await stageGate
+            throw new Error('staging interrupted for coordinator-lock test')
+        })
+
+        const applyRequest = {
+            ...previewRequest,
+            query: {
+                mode: 'apply',
+                sourceApplicationId,
+                previewFingerprint: preview.previewFingerprint,
+                confirmImport: 'true'
+            }
+        } as unknown as Request
+        const applyResponse = createResponse(false)
+        const applyPromise = controller.importArchive(applyRequest, applyResponse)
+        await stageStarted
+
+        expect(getAdvisoryLockKeys()).toEqual(['suite-archive-import:global', `suite-archive-import:${preview.operationId}`])
+        expect(rootTransactionCallCount).toBe(2)
+        expect(firstRootTransactionCompleted).toBe(false)
+
+        Object.defineProperty(applyResponse, 'destroyed', { configurable: true, value: true })
+        applyResponse.emit('close')
+        expect(firstRootTransactionCompleted).toBe(false)
+
+        const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+        try {
+            releaseStage()
+            await expect(applyPromise).rejects.toThrow('staging interrupted for coordinator-lock test')
+            expect(firstRootTransactionCompleted).toBe(true)
+        } finally {
+            consoleError.mockRestore()
+        }
     })
 
     it('replays a completed suite by verifying its stored mappings and applicationLinks without writes', async () => {
@@ -992,7 +1088,96 @@ describe('suite archive import controller', () => {
 
         expect(res.status).toHaveBeenCalledWith(409)
         expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ error: 'SUITE_ARCHIVE_PREVIEW_STALE' }))
-        expect(mockRequestExecutorQuery).toHaveBeenCalledTimes(1)
+        const advisoryLockKeys = getAdvisoryLockKeys()
+        expect(advisoryLockKeys).toHaveLength(2)
+        expect(advisoryLockKeys[0]).toBe('suite-archive-import:global')
+        expect(advisoryLockKeys[1]).toEqual(expect.stringMatching(/^suite-archive-import:/))
         expect(mockSyncApplicationSchemaFromSource).not.toHaveBeenCalled()
+    })
+
+    it('rejects apply before acquiring locks or staging when the configured pool is below the import requirement', async () => {
+        const controller = createSuiteArchiveImportController(
+            () => executor,
+            () => rootExecutor,
+            undefined,
+            undefined,
+            () => 4
+        )
+        const archive = await createArchive()
+        const previewResponse = createResponse()
+        const previewRequest = {
+            params: { targetApplicationId: newSuiteTargetId },
+            query: { mode: 'preview', sourceApplicationId },
+            header: jest.fn(() => 'application/zip'),
+            headers: { authorization: 'Bearer suite-import-test-token' },
+            body: archive
+        } as unknown as Request
+        await controller.importArchive(previewRequest, previewResponse)
+        const preview = previewResponse.json.mock.calls[0]?.[0] as { previewFingerprint: string }
+        const applyResponse = createResponse()
+        const applyRequest = {
+            ...previewRequest,
+            query: {
+                mode: 'apply',
+                sourceApplicationId,
+                previewFingerprint: preview.previewFingerprint,
+                confirmImport: 'true'
+            }
+        } as unknown as Request
+
+        await controller.importArchive(applyRequest, applyResponse)
+
+        expect(applyResponse.status).toHaveBeenCalledWith(503)
+        expect(applyResponse.json).toHaveBeenCalledWith({
+            error: 'DATABASE_POOL_CAPACITY_INSUFFICIENT',
+            effectivePoolMax: 4,
+            requiredPoolMax: 5
+        })
+        expect(getAdvisoryLockKeys()).toEqual([])
+        expect(rootExecutor.transaction).not.toHaveBeenCalled()
+        expect(mockStageSuiteArchiveImportTargets).not.toHaveBeenCalled()
+    })
+
+    it('does not report an unknown metahub restore when a staged archive has no metahubs', async () => {
+        const controller = createSuiteArchiveImportController(
+            () => executor,
+            () => rootExecutor
+        )
+        const archive = await createArchive()
+        const previewResponse = createResponse()
+        const previewRequest = {
+            params: { targetApplicationId: newSuiteTargetId },
+            query: { mode: 'preview', sourceApplicationId },
+            header: jest.fn(() => 'application/zip'),
+            headers: { authorization: 'Bearer suite-import-test-token' },
+            body: archive,
+            app: { locals: {} }
+        } as unknown as Request
+        await controller.importArchive(previewRequest, previewResponse)
+        const preview = previewResponse.json.mock.calls[0]?.[0] as { previewFingerprint: string }
+        mockStageSuiteArchiveImportTargets.mockResolvedValue({ targets: [], newlyCreatedTargetIds: [] })
+
+        const applyResponse = createResponse()
+        const applyRequest = {
+            ...previewRequest,
+            query: {
+                mode: 'apply',
+                sourceApplicationId,
+                previewFingerprint: preview.previewFingerprint,
+                confirmImport: 'true'
+            }
+        } as unknown as Request
+        await controller.importArchive(applyRequest, applyResponse)
+
+        expect(mockPrepareSuiteArchiveMetahubRestore).not.toHaveBeenCalled()
+        expect(applyResponse.status).toHaveBeenCalledWith(503)
+        expect(applyResponse.json).toHaveBeenCalledWith(
+            expect.objectContaining({
+                error: 'SUITE_ARCHIVE_IMPORT_RECOVERY_REQUIRED',
+                status: 'recovery-required',
+                operationId: expect.any(String)
+            })
+        )
+        expect(applyResponse.json.mock.calls[0]?.[0]).not.toHaveProperty('recoveryState', 'metahub-restore-outcome-unknown')
     })
 })

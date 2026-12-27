@@ -28,6 +28,10 @@ import { installRlsResponseCommitGate } from './rlsResponseCommitGate'
 
 const RLS_DEBUG = process.env.AUTH_RLS_DEBUG === 'true'
 const REQUEST_STATEMENT_TIMEOUT_MS = 30_000
+const requestTransactionCleanup = new WeakMap<Response, Promise<void>>()
+
+export const waitForRlsRequestTransactionCleanup = (response: Response): Promise<void> =>
+    requestTransactionCleanup.get(response) ?? Promise.resolve()
 
 const isRetryableRlsSetupError = (error: unknown): boolean => {
     const message = error instanceof Error ? error.message : String(error)
@@ -145,6 +149,11 @@ export function createEnsureAuthWithRls(options: EnsureAuthWithRlsOptions) {
             let requestTransactionAborted = false
             let requestTransactionFailure: unknown
             let drainRequestScope: (() => Promise<Array<{ reason: unknown }>>) | undefined
+            let resolveRequestCleanup!: () => void
+            const requestCleanupCompletion = new Promise<void>((resolve) => {
+                resolveRequestCleanup = resolve
+            })
+            requestTransactionCleanup.set(res, requestCleanupCompletion)
 
             const markRequestTransactionAborted = (error: unknown) => {
                 if (requestTransactionAborted) return
@@ -163,7 +172,10 @@ export function createEnsureAuthWithRls(options: EnsureAuthWithRlsOptions) {
                     if (mode === 'rollback' && !transactionFinalized) pendingCleanupMode = 'rollback'
                     return cleanupPromise
                 }
-                if (connectionLease.isClosed()) return
+                if (connectionLease.isClosed()) {
+                    resolveRequestCleanup()
+                    return
+                }
                 if (setupInProgress) {
                     if (pendingCleanupMode !== 'rollback') pendingCleanupMode = mode
                     return
@@ -303,6 +315,7 @@ export function createEnsureAuthWithRls(options: EnsureAuthWithRlsOptions) {
                         throw requestTransactionFailure ?? new Error('RLS request transaction was aborted')
                     }
                 })()
+                void cleanupPromise.then(resolveRequestCleanup, resolveRequestCleanup)
                 return cleanupPromise
             }
 

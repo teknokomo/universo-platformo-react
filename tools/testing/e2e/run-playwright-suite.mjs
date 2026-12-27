@@ -13,11 +13,7 @@ import { startManagedBackendRestartControl } from './support/managedBackendResta
 
 const playwrightArgs = process.argv.slice(2)
 const isMmoommSuiteArchiveImportRun = playwrightArgs.some((argument) => argument.endsWith('mmoomm-mvp-plus-suite-import.spec.ts'))
-if (isMmoommSuiteArchiveImportRun && !process.env.E2E_DATABASE_POOL_MAX?.trim()) {
-    process.env.E2E_DATABASE_POOL_MAX = '5'
-}
-
-const env = loadE2eEnvironment()
+const env = loadE2eEnvironment({ defaultE2eDatabasePoolMax: isMmoommSuiteArchiveImportRun ? 5 : undefined })
 ensureE2eDirectories()
 
 const pingUrl = `${env.baseURL}/api/v1/ping`

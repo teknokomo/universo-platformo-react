@@ -1978,6 +1978,7 @@
     "playcanvasApplication": {
         "loading": "Loading the 3D application…",
         "runtimeUnavailable": "The trusted 3D runtime is unavailable.",
+        "dismissRuntimeMessage": "Dismiss runtime message",
         "loadingProduct": "Loading the trusted product runtime…",
         "loadingInterface": "Loading the MMOOMM interface…",
         "starting": "Starting the 3D application…",

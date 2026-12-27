@@ -25,6 +25,7 @@ import { createApplicationPublicEntryWorkspaceController } from '../controllers/
 import { createApplicationRuntimeReferenceController } from '../controllers/applicationRuntimeReferenceController'
 import { createSuiteArchiveController } from '../controllers/suiteArchiveController'
 import { createSuiteArchiveImportController } from '../controllers/suiteArchiveImportController'
+import { suiteArchiveImportAdmission } from './suiteArchiveImportAdmission'
 import { SUITE_ARCHIVE_ZIP_LIMITS } from '../services/suiteArchiveZip'
 import { createRuntimeInterpretationNetworkFavoritesRoutes } from './runtimeInterpretationNetworkFavoritesRoutes'
 import type { LoadPublishedApplicationSyncContext, LoadSuiteArchiveMetahubAuthoringSnapshot } from '../services/applicationSyncContracts'
@@ -38,10 +39,10 @@ export function createApplicationsRoutes(
     getRequestDbExecutor?: (req: Request) => DbExecutor,
     loadPublishedApplicationSyncContext?: LoadPublishedApplicationSyncContext,
     suiteArchiveMetahubRestoreHost?: SuiteArchiveMetahubRestoreHost,
-    loadSuiteArchiveMetahubAuthoringSnapshot?: LoadSuiteArchiveMetahubAuthoringSnapshot
+    loadSuiteArchiveMetahubAuthoringSnapshot?: LoadSuiteArchiveMetahubAuthoringSnapshot,
+    preAuthorizeSuiteArchiveImport?: RequestHandler
 ): Router {
     const router = Router({ mergeParams: true })
-    router.use(ensureAuth)
 
     const app = createApplicationsController(getDbExecutor)
     const membership = createApplicationMembershipController(getDbExecutor)
@@ -72,18 +73,40 @@ export function createApplicationsRoutes(
             suiteArchiveMetahubRestoreHost,
             loadPublishedApplicationSyncContext
         )
-        router.post(
-            '/suite-archive/import/:targetApplicationId',
-            writeLimiter,
-            suiteArchiveImport.authorize,
-            expressRaw({
-                type: ['application/zip', 'application/x-zip-compressed'],
-                limit: SUITE_ARCHIVE_ZIP_LIMITS.compressedArchiveBytes,
-                inflate: false
-            }),
-            asyncHandler(suiteArchiveImport.importArchive)
-        )
+        const importBodyParser = expressRaw({
+            type: ['application/zip', 'application/x-zip-compressed'],
+            limit: SUITE_ARCHIVE_ZIP_LIMITS.compressedArchiveBytes,
+            inflate: false
+        })
+        const separatePreAuthorization = preAuthorizeSuiteArchiveImport === ensureAuth ? undefined : preAuthorizeSuiteArchiveImport
+
+        if (separatePreAuthorization) {
+            router.post(
+                '/suite-archive/import/:targetApplicationId',
+                writeLimiter,
+                // A distinct lightweight middleware validates the session before upload, then admission runs before RLS pins a connection.
+                separatePreAuthorization,
+                suiteArchiveImportAdmission,
+                ensureAuth,
+                suiteArchiveImport.authorize,
+                importBodyParser,
+                asyncHandler(suiteArchiveImport.importArchive)
+            )
+        } else {
+            router.post(
+                '/suite-archive/import/:targetApplicationId',
+                writeLimiter,
+                // Preserve the single-auth middleware contract for callers without a distinct pre-authorization handler.
+                ensureAuth,
+                suiteArchiveImportAdmission,
+                suiteArchiveImport.authorize,
+                importBodyParser,
+                asyncHandler(suiteArchiveImport.importArchive)
+            )
+        }
     }
+
+    router.use(ensureAuth)
 
     if (getRequestDbExecutor && loadPublishedApplicationSyncContext) {
         const suiteArchive = createSuiteArchiveController(

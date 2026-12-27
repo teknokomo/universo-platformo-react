@@ -82,7 +82,10 @@ const mockBootstrapStartupSuperuser = jest.fn().mockResolvedValue({
     enabled: false,
     status: 'disabled'
 })
-const mockExecuteStartupFullReset = jest.fn().mockResolvedValue({ enabled: false, status: 'disabled' })
+const mockExecuteStartupFullReset = jest.fn(async (_options?: unknown, initializeDatabase?: () => Promise<void>) => {
+    await initializeDatabase?.()
+    return { enabled: false, status: 'disabled' }
+})
 const mockPoolExecutor = { query: jest.fn().mockResolvedValue([]) }
 const mockGetPoolExecutor = jest.fn(() => mockPoolExecutor)
 const mockKnex = { tag: 'knex' }
@@ -276,6 +279,10 @@ describe('App.initDatabase', () => {
         mockExecuteStartupFullReset.mockResolvedValue({
             enabled: false,
             status: 'disabled'
+        })
+        mockExecuteStartupFullReset.mockImplementation(async (_options, initializeDatabase) => {
+            await initializeDatabase?.()
+            return { enabled: false, status: 'disabled' }
         })
     })
 
@@ -727,19 +734,10 @@ describe('App.initDatabase', () => {
         process.env._FORCE_DATABASE_RESET = 'true'
         process.env.FULL_DATABASE_RESET = 'false'
 
-        mockExecuteStartupFullReset.mockResolvedValueOnce({
-            enabled: true,
-            executedAt: '2026-05-07T00:00:00.000Z',
-            droppedSchemas: [],
-            deletedAuthUsers: [],
-            before: { schemaCount: 0, authUserCount: 0 },
-            after: { schemaCount: 0, authUserCount: 0 }
-        })
-
         const app = new App()
         await app.initDatabase()
 
-        expect(mockExecuteStartupFullReset).toHaveBeenCalledWith({ force: true })
+        expect(mockExecuteStartupFullReset).toHaveBeenCalledWith({ force: true }, expect.any(Function))
     })
 
     it('does not pass force when _FORCE_DATABASE_RESET env is not set', async () => {
@@ -749,7 +747,7 @@ describe('App.initDatabase', () => {
         const app = new App()
         await app.initDatabase()
 
-        expect(mockExecuteStartupFullReset).toHaveBeenCalledWith(undefined)
+        expect(mockExecuteStartupFullReset).toHaveBeenCalledWith(undefined, expect.any(Function))
     })
 
     it('does not pass force when _FORCE_DATABASE_RESET env is false', async () => {
@@ -759,6 +757,6 @@ describe('App.initDatabase', () => {
         const app = new App()
         await app.initDatabase()
 
-        expect(mockExecuteStartupFullReset).toHaveBeenCalledWith(undefined)
+        expect(mockExecuteStartupFullReset).toHaveBeenCalledWith(undefined, expect.any(Function))
     })
 })

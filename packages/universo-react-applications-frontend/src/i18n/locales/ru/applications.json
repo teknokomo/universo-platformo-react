@@ -2004,6 +2004,7 @@
     "playcanvasApplication": {
         "loading": "Загрузка 3D-приложения…",
         "runtimeUnavailable": "Доверенная 3D-среда выполнения недоступна.",
+        "dismissRuntimeMessage": "Закрыть сообщение о состоянии 3D-среды",
         "loadingProduct": "Загрузка доверенной среды продукта…",
         "loadingInterface": "Загрузка интерфейса MMOOMM…",
         "starting": "Запуск 3D-приложения…",

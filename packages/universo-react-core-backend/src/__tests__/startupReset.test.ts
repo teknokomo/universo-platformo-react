@@ -22,6 +22,7 @@ const mockWithAdvisoryLock = jest.fn((_executor, _lockKey, work) => runInMockTra
 const mockGetPoolExecutor = jest.fn(() => mockPoolExec)
 
 const mockPoolExec = { query: jest.fn() }
+const mockResolvePoolMaxFromEnvironment = jest.fn(() => 3)
 
 const ORIGINAL_ENV = process.env
 
@@ -33,7 +34,8 @@ jest.mock('../utils/logger', () => ({
 jest.mock(
     '@universo-react/database',
     () => ({
-        getPoolExecutor: (...args) => mockGetPoolExecutor(...args)
+        getPoolExecutor: (...args) => mockGetPoolExecutor(...args),
+        resolvePoolMaxFromEnvironment: (...args) => mockResolvePoolMaxFromEnvironment(...args)
     }),
     { virtual: true }
 )
@@ -70,6 +72,7 @@ describe('startupReset', () => {
         delete process.env.NODE_ENV
 
         mockWithAdvisoryLock.mockImplementation((_executor, _lockKey, work) => runInMockTransaction(work))
+        mockResolvePoolMaxFromEnvironment.mockReturnValue(3)
 
         // Default: all SQL queries return empty arrays (no schemas, no users)
         mockTx.query.mockResolvedValue([])
@@ -90,6 +93,20 @@ describe('startupReset', () => {
             process.env.FULL_DATABASE_RESET = 'false'
             const result = await executeStartupFullReset()
             expect(result).toEqual({ enabled: false, status: 'disabled' })
+        })
+
+        it('fails closed when a previous reset left its durable in-progress marker', async () => {
+            mockTx.query.mockImplementation((sql) =>
+                sql.includes('to_regclass') ? Promise.resolve([{ marker_exists: true }]) : Promise.resolve([])
+            )
+
+            await expect(executeStartupFullReset()).rejects.toThrow('A previous full database reset did not complete')
+            expect(mockWithAdvisoryLock).toHaveBeenCalledWith(
+                expect.anything(),
+                'universo:startup:full-database-reset',
+                expect.any(Function),
+                { timeoutMs: 30_000 }
+            )
         })
     })
 
@@ -116,10 +133,33 @@ describe('startupReset', () => {
             process.env.NODE_ENV = 'development'
         })
 
-        it('does not call advisory lock when disabled', async () => {
+        it('serializes the interrupted-reset check with every full reset', async () => {
             process.env.FULL_DATABASE_RESET = 'false'
             await executeStartupFullReset()
-            expect(mockWithAdvisoryLock).not.toHaveBeenCalled()
+            expect(mockWithAdvisoryLock).toHaveBeenCalledWith(
+                expect.anything(),
+                'universo:startup:full-database-reset',
+                expect.any(Function),
+                { timeoutMs: 30_000 }
+            )
+        })
+
+        it('keeps the shared startup lock until ordinary database initialization finishes', async () => {
+            const order: string[] = []
+            mockWithAdvisoryLock.mockImplementation(async (_executor, _lockKey, work) =>
+                runInMockTransaction(async (tx) => {
+                    order.push('lock-acquired')
+                    const result = await work(tx)
+                    order.push('lock-released')
+                    return result
+                })
+            )
+
+            await executeStartupFullReset(undefined, async () => {
+                order.push('database-initialized')
+            })
+
+            expect(order).toEqual(['lock-acquired', 'database-initialized', 'lock-released'])
         })
 
         it('acquires advisory lock with correct key and executor', async () => {
@@ -131,6 +171,13 @@ describe('startupReset', () => {
                 expect.any(Function),
                 { timeoutMs: 30_000 }
             )
+        })
+
+        it('rejects startup initialization before acquiring the lock when the configured pool cannot hold the lifecycle lock and bootstrap connections', async () => {
+            mockResolvePoolMaxFromEnvironment.mockReturnValue(1)
+
+            await expect(executeStartupFullReset(undefined, async () => undefined)).rejects.toThrow('DATABASE_POOL_MAX must be at least 3')
+            expect(mockWithAdvisoryLock).not.toHaveBeenCalled()
         })
 
         it('ensures public schema exists', async () => {
@@ -314,6 +361,22 @@ describe('startupReset', () => {
             })
 
             await expect(executeStartupFullReset()).rejects.toThrow('Startup reset incomplete')
+            expect(mockTx.query).toHaveBeenCalledWith(
+                'CREATE TABLE IF NOT EXISTS public.universo_startup_reset_in_progress (id SMALLINT PRIMARY KEY CHECK (id = 1))'
+            )
+            expect(mockTx.query).not.toHaveBeenCalledWith('DROP TABLE IF EXISTS public.universo_startup_reset_in_progress')
+        })
+
+        it('clears the in-progress marker only after the residue check succeeds', async () => {
+            await executeStartupFullReset()
+
+            const statements = mockTx.query.mock.calls.map(([sql]) => sql)
+            const markerCreated = statements.indexOf(
+                'CREATE TABLE IF NOT EXISTS public.universo_startup_reset_in_progress (id SMALLINT PRIMARY KEY CHECK (id = 1))'
+            )
+            const markerCleared = statements.indexOf('DROP TABLE IF EXISTS public.universo_startup_reset_in_progress')
+            expect(markerCreated).toBeGreaterThanOrEqual(0)
+            expect(markerCleared).toBeGreaterThan(markerCreated)
         })
     })
 
@@ -336,7 +399,7 @@ describe('startupReset', () => {
             const result = await executeStartupFullReset()
 
             expect(result).toEqual({ enabled: false, status: 'disabled' })
-            expect(mockWithAdvisoryLock).not.toHaveBeenCalled()
+            expect(mockWithAdvisoryLock).toHaveBeenCalledTimes(1)
         })
 
         it('respects env var when force is false', async () => {

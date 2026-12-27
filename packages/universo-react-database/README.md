@@ -41,6 +41,7 @@ It is the entry point for Tier 1 request-scoped executors, Tier 2 pool executors
 -   Identifier helpers are the approved path for every dynamic schema, table, and column name.
 -   Executor factories preserve the unified PostgreSQL access model documented in the architecture docs.
 -   Request-scoped RLS executors stop admitting work before closing the connection lease, drain admitted queries and transactions, finalize the outer transaction, then release the pinned connection.
+-   The shared Knex pool respects `DATABASE_POOL_MAX`; full reset reserves enough connections for its lifecycle lock and bootstrap work, and database startup requires at least three connections while migrations run under that lock. Suite archive import checks its required pool capacity before staging instead of increasing the shared pool for every request.
 -   Request-session queries run in the active transaction scope, so they wait behind savepoints when called by parent work and are rolled back with the savepoint when called inside it.
 -   RLS executor transactions return native promises. Any failed nested transaction rolls back its savepoint and fails its parent transaction; a caught rejection does not make the parent commit partial work.
 -   If a request connection cannot be reset or its rollback cannot be confirmed, it is marked unusable so Knex's pool validator discards it before reuse.

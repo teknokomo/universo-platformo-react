@@ -138,6 +138,36 @@ describe('suite archive metahub restore host', () => {
         ).toThrow('METAHUB_ARCHIVE_RESTORE_SNAPSHOT_IDENTITY_MISMATCH')
     })
 
+    it('rejects a source display name whose localized values are all blank', () => {
+        const archived = makeNode({
+            sourceId: sourceA,
+            publicationId: publicationA,
+            publicationVersionId: versionA,
+            namespace: 'metahub.base'
+        })
+
+        expect(() =>
+            orderSuiteArchiveMetahubSources([
+                {
+                    ...archived,
+                    sourceDisplayName: {
+                        _schema: '1',
+                        _primary: 'en',
+                        locales: {
+                            en: {
+                                content: '   ',
+                                version: 1,
+                                isActive: true,
+                                createdAt: '2026-12-01T00:00:00.000Z',
+                                updatedAt: '2026-12-01T00:00:00.000Z'
+                            }
+                        }
+                    }
+                }
+            ])
+        ).toThrow()
+    })
+
     it('remaps dependency source, publication, version, hash, and owner references', () => {
         const base = makeNode({ sourceId: sourceA, publicationId: publicationA, publicationVersionId: versionA, namespace: 'metahub.base' })
         const dependent = makeNode({

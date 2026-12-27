@@ -3,7 +3,7 @@
 > Created: 2026-12-05
 > Status: Reviewed
 > Trigger: User `RESEARCH` request to examine the 2026-12-04 integration brief, its source specification and linked research, the three local repositories, current upstream references, and implementation risks.
-> Follow-up plan: `../plan/mmoomm-mvp-plus-platform-integration-plan-2026-12-05.md` was created in PLAN mode after this research was completed.
+> Follow-up plan: `../plan/mmoomm-mvp-plus-platform-integration-plan-2026-12-05.md` was created in PLAN mode after this research was completed. Its `Requirement-to-phase traceability` section maps A-01–J-07 to implementation phases; `Test and acceptance map` records the owner and evidence layer for each gate.
 
 ## Research Question
 

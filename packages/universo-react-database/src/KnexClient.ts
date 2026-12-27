@@ -1,6 +1,6 @@
 import knex, { type Knex } from 'knex'
 import { parsePositiveInt } from '@universo-react/utils'
-import { resolvePoolMax } from './poolConfig'
+import { parseDatabasePoolMax, resolvePoolMaxFromEnvironment } from './poolConfig'
 
 let instance: Knex | null = null
 let poolMonitorInterval: NodeJS.Timeout | null = null
@@ -97,9 +97,12 @@ export function initKnex(): Knex {
     }
 
     const sslConfig = getSSLConfig()
-    const configuredPoolMax = parsePositiveInt(process.env.DATABASE_POOL_MAX, 15)
-    const fullDatabaseResetEnabled = ['true', '1'].includes(process.env.FULL_DATABASE_RESET?.trim().toLowerCase() ?? '')
-    const poolMax = resolvePoolMax(configuredPoolMax, fullDatabaseResetEnabled)
+    const configuredPoolMax = parseDatabasePoolMax(process.env.DATABASE_POOL_MAX)
+    const poolMax = resolvePoolMaxFromEnvironment(
+        process.env.DATABASE_POOL_MAX,
+        process.env.FULL_DATABASE_RESET,
+        process.env._FORCE_DATABASE_RESET
+    )
     const acquireTimeoutMillis = parsePositiveInt(process.env.DATABASE_KNEX_ACQUIRE_TIMEOUT_MS, 10000)
     const idleTimeoutMillis = parsePositiveInt(process.env.DATABASE_KNEX_IDLE_TIMEOUT_MS, 15000)
     const createTimeoutMillis = parsePositiveInt(process.env.DATABASE_KNEX_CREATE_TIMEOUT_MS, 10000)

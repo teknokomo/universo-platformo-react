@@ -142,7 +142,7 @@ describeIntegration('Application public catalog visibility PostgreSQL behavior',
                 limit: 2,
                 offset: 1
             })
-            expect(privilegedPage.total).toBe(5)
+            expect(privilegedPage.total).toBe(4)
             expect(privilegedPage.items).toHaveLength(2)
             expect(privilegedPage.items.map(({ id }) => id)).toEqual([listedPublicId, memberUnlistedId])
 

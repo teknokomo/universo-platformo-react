@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '@universo-react/auth-frontend'
@@ -768,6 +769,12 @@ export function PlayCanvasApplicationHost({
     }, [manifest, manifestQuery.isSuccess, t])
 
     useEffect(() => {
+        if (manifestQuery.isSuccess && manifest && !manifest.browserAdapter) {
+            setRuntimeError(t('playcanvasApplication.runtimeUnavailable', { defaultValue: 'The trusted 3D runtime is unavailable.' }))
+        }
+    }, [manifest, manifestQuery.isSuccess, t])
+
+    useEffect(() => {
         const slots = slotsRef.current
         if (!slots) return
         slots.canvas.setAttribute('aria-label', labels.canvas)
@@ -778,22 +785,26 @@ export function PlayCanvasApplicationHost({
         controllerRef.current = controller
     }, [controller])
 
+    const runtimeErrorToast = runtimeError ? (
+        <div className='playcanvasApplicationRuntime__toast' role='alert' data-playcanvas-runtime-error>
+            <span>{runtimeError}</span>
+            <button
+                type='button'
+                aria-label={t('playcanvasApplication.dismissRuntimeMessage')}
+                title={t('playcanvasApplication.dismissRuntimeMessage')}
+                onClick={() => setRuntimeError(null)}
+            >
+                <span aria-hidden='true'>×</span>
+            </button>
+        </div>
+    ) : null
+
     return (
         <>
             <PlayCanvasApplicationSurface labels={labels} onMount={onMount} />
-            {runtimeError && (
-                <div className='playcanvasApplicationRuntime__toast' role='alert' data-playcanvas-runtime-error>
-                    <span>{runtimeError}</span>
-                    <button
-                        type='button'
-                        aria-label={t('playcanvasApplication.dismissRuntimeMessage', { defaultValue: 'Dismiss' })}
-                        title={t('playcanvasApplication.dismissRuntimeMessage', { defaultValue: 'Dismiss' })}
-                        onClick={() => setRuntimeError(null)}
-                    >
-                        <span aria-hidden='true'>×</span>
-                    </button>
-                </div>
-            )}
+            {runtimeErrorToast && slotsReady && slotsRef.current
+                ? createPortal(runtimeErrorToast, slotsRef.current.root)
+                : runtimeErrorToast}
         </>
     )
 }

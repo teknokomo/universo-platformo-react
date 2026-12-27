@@ -4,7 +4,7 @@ import stableStringify from 'json-stable-stringify'
 import { applyRlsContext } from '@universo-react/auth-backend'
 import { buildSnapshotEnvelope, computeSnapshotHash, generateUuidV7, getRequestDbExecutor, isValidUuid } from '@universo-react/utils'
 import { buildLocalizedContent } from '@universo-react/utils/vlc'
-import { LocalizedStringSchema, uuidV7Schema, type VersionedLocalizedContent } from '@universo-react/types'
+import { NonBlankLocalizedStringSchema, uuidV7Schema, type VersionedLocalizedContent } from '@universo-react/types'
 import type { DbExecutor } from '@universo-react/utils'
 import type { MetahubSnapshotTransportEnvelope } from '@universo-react/types'
 import { createMetahubSourceDependency, insertMetahubSourceDependencyAudit, listMetahubSourceDependencies } from '../../../persistence'
@@ -293,7 +293,8 @@ const validateNodes = (nodes: readonly SuiteArchiveMetahubSnapshotInput[]): Vali
         if (!snapshot) throw new Error('METAHUB_ARCHIVE_SNAPSHOT_INVALID')
         const restoreSnapshot = entry.restoreSnapshot === undefined ? undefined : asRecord(entry.restoreSnapshot)
         if (entry.restoreSnapshot !== undefined && !restoreSnapshot) throw new Error('METAHUB_ARCHIVE_RESTORE_SNAPSHOT_INVALID')
-        const sourceDisplayName = entry.sourceDisplayName === undefined ? undefined : LocalizedStringSchema.parse(entry.sourceDisplayName)
+        const sourceDisplayName =
+            entry.sourceDisplayName === undefined ? undefined : NonBlankLocalizedStringSchema.parse(entry.sourceDisplayName)
         if (
             restoreSnapshot &&
             (restoreSnapshot.metahubId !== snapshot.metahubId ||

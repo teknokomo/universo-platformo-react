@@ -24,7 +24,7 @@ export const completeMmoommFirstFlight = async (page: Page, label: string, brief
     const fieldLabels =
         locale === 'ru' ? ['Аватар робота', 'Стартовый корабль', 'Начальный мир'] : ['Robot avatar', 'Starter ship', 'Starting world']
     const briefing = page.locator('[data-mmoomm-first-flight-briefing]')
-    const briefingDialog = briefing.getByRole('dialog')
+    const briefingDialog = briefing.getByRole('dialog', { includeHidden: true })
     const workspace = page.locator('[data-product-ui="mmoomm"] .mmoomm-browser-ui__workspace')
     const flightActions = page.locator('[data-product-ui="mmoomm"] .mmoomm-browser-ui__flight-actions')
     if (briefingExpectation === 'required') {

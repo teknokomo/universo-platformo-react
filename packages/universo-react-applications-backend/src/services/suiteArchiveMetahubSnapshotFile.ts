@@ -1,8 +1,10 @@
-import { LocalizedStringSchema, type VersionedLocalizedContent } from '@universo-react/types'
+import { LocalizedStringSchema, NonBlankLocalizedStringSchema, type VersionedLocalizedContent } from '@universo-react/types'
 
 export const SUITE_ARCHIVE_METAHUB_SNAPSHOT_FILE_FORMAT = 'universo-suite-metahub-snapshot' as const
-export const SUITE_ARCHIVE_METAHUB_SNAPSHOT_FILE_VERSION = 1 as const
-const sourceDisplayNameSchema = LocalizedStringSchema.superRefine((value, context) => {
+export const SUITE_ARCHIVE_METAHUB_SNAPSHOT_FILE_VERSION = 2 as const
+const LEGACY_SUITE_ARCHIVE_METAHUB_SNAPSHOT_FILE_VERSION = 1 as const
+const sourceDisplayNameSchema = NonBlankLocalizedStringSchema
+const legacySourceDisplayNameSchema = LocalizedStringSchema.superRefine((value, context) => {
     const entries = Object.entries(value.locales)
     if (entries.length > 16) {
         context.addIssue({ code: 'custom', message: 'Source display name has too many locales' })
@@ -28,13 +30,21 @@ export const createSuiteArchiveMetahubSnapshotFile = (
     restoreSnapshot?: Readonly<Record<string, unknown>>,
     sourceDisplayName?: VersionedLocalizedContent<string> | null
 ): Readonly<Record<string, unknown>> => {
-    if (!restoreSnapshot && !sourceDisplayName) return publicationSnapshot
+    const parsedSourceDisplayName = sourceDisplayName ? sourceDisplayNameSchema.safeParse(sourceDisplayName) : null
+    const validSourceDisplayName = parsedSourceDisplayName?.success ? parsedSourceDisplayName.data : undefined
+    const legacySourceDisplayName = validSourceDisplayName ? legacySourceDisplayNameSchema.safeParse(validSourceDisplayName) : null
+    if (!restoreSnapshot && !validSourceDisplayName) return publicationSnapshot
+
     return {
         archiveFormat: SUITE_ARCHIVE_METAHUB_SNAPSHOT_FILE_FORMAT,
-        archiveFormatVersion: SUITE_ARCHIVE_METAHUB_SNAPSHOT_FILE_VERSION,
+        archiveFormatVersion: validSourceDisplayName
+            ? legacySourceDisplayName?.success
+                ? LEGACY_SUITE_ARCHIVE_METAHUB_SNAPSHOT_FILE_VERSION
+                : SUITE_ARCHIVE_METAHUB_SNAPSHOT_FILE_VERSION
+            : LEGACY_SUITE_ARCHIVE_METAHUB_SNAPSHOT_FILE_VERSION,
         publicationSnapshot,
         restoreSnapshot: restoreSnapshot ?? null,
-        ...(sourceDisplayName ? { sourceDisplayName } : {})
+        ...(validSourceDisplayName ? { sourceDisplayName: validSourceDisplayName } : {})
     }
 }
 
@@ -56,31 +66,46 @@ export const parseSuiteArchiveMetahubSnapshotFile = (value: unknown): SuiteArchi
         return { publicationSnapshot: record, restoreSnapshot: null }
     }
 
-    const allowedKeys = new Set(['archiveFormat', 'archiveFormatVersion', 'publicationSnapshot', 'restoreSnapshot', 'sourceDisplayName'])
+    const archiveFormatVersion = record.archiveFormatVersion
+    const hasSourceDisplayName = Object.prototype.hasOwnProperty.call(record, 'sourceDisplayName')
+    const allowedKeys =
+        archiveFormatVersion === LEGACY_SUITE_ARCHIVE_METAHUB_SNAPSHOT_FILE_VERSION
+            ? new Set(['archiveFormat', 'archiveFormatVersion', 'publicationSnapshot', 'restoreSnapshot', 'sourceDisplayName'])
+            : archiveFormatVersion === SUITE_ARCHIVE_METAHUB_SNAPSHOT_FILE_VERSION
+            ? new Set(['archiveFormat', 'archiveFormatVersion', 'publicationSnapshot', 'restoreSnapshot', 'sourceDisplayName'])
+            : null
     if (
         record.archiveFormat !== SUITE_ARCHIVE_METAHUB_SNAPSHOT_FILE_FORMAT ||
-        record.archiveFormatVersion !== SUITE_ARCHIVE_METAHUB_SNAPSHOT_FILE_VERSION ||
-        Object.keys(record).some((key) => !allowedKeys.has(key))
+        !allowedKeys ||
+        Object.keys(record).some((key) => !allowedKeys.has(key)) ||
+        (archiveFormatVersion === SUITE_ARCHIVE_METAHUB_SNAPSHOT_FILE_VERSION && !hasSourceDisplayName)
     ) {
         return null
     }
 
     const publicationSnapshot = asRecord(record.publicationSnapshot)
     const restoreSnapshot = record.restoreSnapshot === null ? null : asRecord(record.restoreSnapshot)
-    const sourceDisplayName = Object.prototype.hasOwnProperty.call(record, 'sourceDisplayName')
-        ? sourceDisplayNameSchema.safeParse(record.sourceDisplayName)
+    const sourceDisplayName = hasSourceDisplayName
+        ? (archiveFormatVersion === LEGACY_SUITE_ARCHIVE_METAHUB_SNAPSHOT_FILE_VERSION
+              ? legacySourceDisplayNameSchema
+              : sourceDisplayNameSchema
+          ).safeParse(record.sourceDisplayName)
         : null
+    const legacyDisplayNameIsBlank =
+        archiveFormatVersion === LEGACY_SUITE_ARCHIVE_METAHUB_SNAPSHOT_FILE_VERSION &&
+        sourceDisplayName?.success === true &&
+        Object.values(sourceDisplayName.data.locales).every(({ content }) => content.trim().length === 0)
     if (
         !publicationSnapshot ||
         (record.restoreSnapshot !== null && !restoreSnapshot) ||
         (sourceDisplayName && !sourceDisplayName.success) ||
-        (!restoreSnapshot && !sourceDisplayName)
+        (!restoreSnapshot && !sourceDisplayName?.success)
     ) {
         return null
     }
     return {
         publicationSnapshot,
         restoreSnapshot,
-        ...(sourceDisplayName?.success ? { sourceDisplayName: sourceDisplayName.data } : {})
+        ...(sourceDisplayName?.success && !legacyDisplayNameIsBlank ? { sourceDisplayName: sourceDisplayName.data } : {})
     }
 }

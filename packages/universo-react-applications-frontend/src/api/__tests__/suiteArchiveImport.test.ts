@@ -52,7 +52,7 @@ describe('suite archive apply response', () => {
     afterEach(() => vi.restoreAllMocks())
 
     it('treats a previously completed import as an idempotent success', async () => {
-        vi.spyOn(apiClient, 'post').mockResolvedValue({
+        const post = vi.spyOn(apiClient, 'post').mockResolvedValue({
             data: {
                 status: 'already-imported',
                 applications: [{ sourceApplicationId, targetApplicationId }]
@@ -62,6 +62,27 @@ describe('suite archive apply response', () => {
         const result = await applySuiteArchive(new File([], 'suite.zip'), sourceApplicationId, 'a'.repeat(64), false, 1)
 
         expect(result).toEqual({ status: 'already-imported', applicationsImported: 1 })
+        expect(post).toHaveBeenCalledWith(
+            expect.stringContaining('/applications/suite-archive/import/'),
+            expect.any(File),
+            expect.objectContaining({ params: expect.objectContaining({ confirmImport: 'true' }) })
+        )
+    })
+
+    it('rejects an apply response whose imported application count differs from the preview', async () => {
+        vi.spyOn(apiClient, 'post').mockResolvedValue({
+            data: {
+                status: 'imported',
+                applications: [
+                    { sourceApplicationId, targetApplicationId },
+                    { sourceApplicationId: '00000000-0000-7000-8000-000000000003', targetApplicationId }
+                ]
+            }
+        } as never)
+
+        await expect(applySuiteArchive(new File([], 'suite.zip'), sourceApplicationId, 'a'.repeat(64), false, 1)).rejects.toMatchObject({
+            kind: 'invalidResponse'
+        })
     })
 })
 

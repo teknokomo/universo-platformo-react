@@ -28,9 +28,7 @@ Do not bump metahub schema or template versions. Keep this checklist active unti
 
 ## Superseded user-test archive and import retest — 2026-12-24
 
--   The current user-test archive is `tools/testing/e2e/.artifacts/mmoomm-mvp-plus-suite/mmoomm-critical-20261224-pool5-fresh-02/suite-export.zip` (741,936 bytes; SHA-256 `b8745d03dca30265e51ec89cb4ab9a182a4c7ef0f76043379c03cc524ae02eb0`). Its inner manifest contains 24 applications, 24 metahubs, one application link, and 48 files; the product artifact pins MMOOMM revision `d2a64bcfd9b21eba5e10223169894b5e0f3c3479`. All 24 English/Russian application display names come from the product catalog and contain no E2E or run-ID prefix. This archive supersedes `mmoomm-critical-20261215-final-01` for manual testing.
--   The exact archive passed the full clean-target import and primary MMOOMM journey on dedicated minimal E2E Supabase with backend `poolMax=5`: Playwright 2/2, with the import journey completing in 8.1 minutes. Inspect, preview, explicit apply, restored app/metahub graph, Ringo, MMOOMM runtime/gameplay, and durable-operation checks passed; wrapper cleanup dropped 54 E2E schemas and removed three E2E auth users. No connection-pool exhaustion recurred.
--   The previous rerun reached the final logistics durability query and failed on a test-only undefined identifier. The assertion now uses the declared `logisticsDeliveryOperationId`; the clean-target journey passed afterward. Prettier, targeted ESLint, `git diff --check`, scoped Thermos autoreview, and OntoIndex `verify_diff` passed for this test change.
+-   Historical archive identity and acceptance evidence are recorded in [progress.md](progress.md#2026-12-24--superseded-suite-archive-and-clean-target-import). This archive is not the current user-test artifact.
 
 ## User-visible MMOOMM acceptance follow-up — 2026-12-25
 
